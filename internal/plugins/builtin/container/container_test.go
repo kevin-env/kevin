@@ -507,6 +507,29 @@ func TestUpWithFakeEngine(t *testing.T) {
 		assert.Less(t, time.Since(start), 2*time.Second, "Up must give up at the deadline, not hang")
 	})
 
+	t.Run("a slow image pull does not count against the start_timeout", func(t *testing.T) {
+		useFakeRuntime(t, fakeRuntime{
+			run: func(context.Context, container.RunSpec) (string, error) {
+				// Run pulls the image first, and the pull takes longer than start_timeout.
+				time.Sleep(100 * time.Millisecond)
+				return "abc123", nil
+			},
+			inspect: func(ctx context.Context, _ string) (container.Container, error) {
+				// Like the real engine, fail when the deadline has passed.
+				if err := ctx.Err(); err != nil {
+					return container.Container{}, err
+				}
+				return container.Container{Running: true}, nil
+			},
+		})
+
+		_, err := typed(Container{}).Up(t.Context(), &plugin.UpRequest{
+			Step:   "slowpull",
+			Config: withDefaults(t, `{"image":"nginx","start_timeout":"20ms"}`),
+		}, &noopEmitter{})
+		require.NoError(t, err)
+	})
+
 	t.Run("passes user, workdir, and limits to the engine", func(t *testing.T) {
 		var gotSpec container.RunSpec
 		useFakeRuntime(t, fakeRuntime{

@@ -121,7 +121,6 @@ func (Container) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out 
 		}
 		out.Progress("starting", 0, 0)
 	}
-	deadline := time.Now().Add(timeout)
 
 	spec := container.RunSpec{
 		Image:      image,
@@ -152,6 +151,11 @@ func (Container) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out 
 	if err != nil {
 		return nil, err
 	}
+
+	// The deadline starts once the engine has created the container. Run
+	// pulls a missing image first, and a slow pull must not use up the time
+	// that start_timeout gives the container to start.
+	deadline := time.Now().Add(timeout)
 
 	info, err := waitRunning(ctx, runtime, name, deadline, out)
 	if err != nil {
