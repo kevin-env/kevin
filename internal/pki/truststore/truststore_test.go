@@ -398,6 +398,15 @@ func TestInstallAndRemoveStopAtTheStoreThatNeedsRoot(t *testing.T) {
 	// returns before it runs any command, thus this test changes nothing.
 	req := Request{CertPath: "/tmp/ca.crt", CommonName: "kevin demo CA", System: true}
 
+	// Point the layout at a directory that holds the anchor, so that the
+	// result does not depend on this machine's trust store. Remove skips an
+	// authority that is absent before it checks for root.
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, FileNameFor(req)+anchorSuffix), []byte("x"), 0o600))
+	restore := anchorLayouts
+	anchorLayouts = []anchorLayout{{dir: dir, suffix: anchorSuffix, rebuild: "update-ca-certificates"}}
+	t.Cleanup(func() { anchorLayouts = restore })
+
 	for _, tc := range []struct {
 		name string
 		fn   func() ([]Result, error)

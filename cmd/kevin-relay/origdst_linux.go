@@ -93,7 +93,7 @@ func getsockopt(fd, level, opt int, buf unsafe.Pointer, bufLen uint32) error {
 	_, _, errno := unix.Syscall6(unix.SYS_GETSOCKOPT, uintptr(fd), uintptr(level), uintptr(opt),
 		uintptr(buf), uintptr(unsafe.Pointer(&bufLen)), 0) //nolint:gosec // bufLen is a local stack variable read back by the same syscall that writes into buf; its address never escapes
 	if errno != 0 {
-		return errno
+		return fmt.Errorf("relay: origdst: syscall: %w", errno)
 	}
 	return nil
 }

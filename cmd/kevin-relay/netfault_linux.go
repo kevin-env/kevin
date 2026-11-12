@@ -48,7 +48,7 @@ func buildFaultQdisc(handle *netlink.Handle, cfg faultConfig) error {
 
 	attrs := netlink.QdiscAttrs{LinkIndex: link.Attrs().Index, Handle: faultQdiscHandle, Parent: netlink.HANDLE_ROOT}
 	netem := netlink.NewNetem(attrs, netlink.NetemQdiscAttrs{
-		Latency:     uint32(cfg.DelayMS) * 1000, //nolint:gosec // delay_ms is a small, user-supplied duration, not attacker-controlled
+		Latency:     uint32(cfg.DelayMS) * 1000,  //nolint:gosec // delay_ms is a small, user-supplied duration, not attacker-controlled
 		Jitter:      uint32(cfg.JitterMS) * 1000, //nolint:gosec // same as above
 		Loss:        float32(cfg.LossPercent),
 		Duplicate:   float32(cfg.DuplicatePercent),

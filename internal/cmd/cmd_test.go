@@ -87,9 +87,10 @@ func TestRun(t *testing.T) {
 			name string
 			args []string
 		}{
-			{name: "run", args: []string{"-C", t.TempDir(), "run"}},
-			{name: "setup", args: []string{"-C", t.TempDir(), "setup"}},
-			{name: "teardown", args: []string{"-C", t.TempDir(), "teardown"}},
+			// --engine docker skips engine detection, which needs a daemon.
+			{name: "run", args: []string{"--engine", "docker", "-C", t.TempDir(), "run"}},
+			{name: "setup", args: []string{"--engine", "docker", "-C", t.TempDir(), "setup"}},
+			{name: "teardown", args: []string{"--engine", "docker", "-C", t.TempDir(), "teardown"}},
 		}
 
 		for _, tt := range tests {
@@ -109,7 +110,7 @@ func TestRun(t *testing.T) {
 	t.Run("reports a command failure without the usage text", func(t *testing.T) {
 		// The teardown body runs, then fails on the missing file. That is a
 		// failure of the command, not a usage error.
-		err := cmd.Run(t.Context(), []string{"-C", t.TempDir(), "teardown"})
+		err := cmd.Run(t.Context(), []string{"--engine", "docker", "-C", t.TempDir(), "teardown"})
 		require.ErrorIs(t, err, config.ErrNotFound)
 
 		var cmdErr *cmd.CommandError
@@ -122,7 +123,7 @@ func TestRun(t *testing.T) {
 		// No staging.kevin.cue in dir, so the engine's search for it (not
 		// the default one) must be what fails. That proves KEVIN_ENV reached
 		// the engine.
-		err := cmd.Run(t.Context(), []string{"-C", t.TempDir(), "teardown"})
+		err := cmd.Run(t.Context(), []string{"--engine", "docker", "-C", t.TempDir(), "teardown"})
 		require.ErrorIs(t, err, config.ErrNotFound)
 	})
 

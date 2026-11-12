@@ -75,8 +75,10 @@ func TestBuildEnv(t *testing.T) {
 		})
 		m := envMap(result)
 		assert.Equal(t, "bar", m["FOO"])
-		assert.NotContains(t, m, "HTTP_PROXY")
-		assert.NotContains(t, m, "SSL_CERT_FILE")
+		// The host may set these itself (a machine behind a proxy), so check
+		// only that the proxy defaults were not added.
+		assert.NotEqual(t, "http://127.0.0.1:8080", m["HTTP_PROXY"])
+		assert.NotEqual(t, "/ca.crt", m["SSL_CERT_FILE"])
 	})
 
 	t.Run("proxy on builds HTTP_PROXY/HTTPS_PROXY from HTTPProxyAddr, not ProxyEnv", func(t *testing.T) {
