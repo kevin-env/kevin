@@ -221,6 +221,20 @@ func TestMinikubeDriverNodes(t *testing.T) {
 // stubbedMinikube builds a driver whose minikube calls only record
 // themselves, with a workspace and a cache under t.TempDir. A non-nil start
 // replaces the recording start call.
+// engineRuntime is a fakeRuntime that also runs engine commands, as the
+// docker client does. It records each command, and fails it with err.
+type engineRuntime struct {
+	fakeRuntime
+
+	commands []string
+	err      error
+}
+
+func (e *engineRuntime) Output(_ context.Context, _ io.Reader, args ...string) (string, error) {
+	e.commands = append(e.commands, strings.Join(args, " "))
+	return "", e.err
+}
+
 func stubbedMinikube(t *testing.T, rt driverRuntime, start func() error) (*minikubeDriver, *[]string) {
 	t.Helper()
 	root := t.TempDir()
@@ -299,6 +313,37 @@ func TestMinikubeDriverCreate(t *testing.T) {
 
 		_, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.NoError(t, err)
+	})
+
+	t.Run("every node gets the cpus limit from the engine", func(t *testing.T) {
+		rt := &engineRuntime{fakeRuntime: nodesRuntime(nil)}
+		d, _ := stubbedMinikube(t, rt, nil)
+		d.cfg.Minikube.CPUs = 2
+
+		_, err := d.Create(t.Context(), createSpec{}, &capture{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"update --cpus 2 demo", "update --cpus 2 demo-m02"}, rt.commands)
+	})
+
+	t.Run("no cpus limit runs no engine command", func(t *testing.T) {
+		rt := &engineRuntime{fakeRuntime: nodesRuntime(nil)}
+		d, _ := stubbedMinikube(t, rt, nil)
+
+		_, err := d.Create(t.Context(), createSpec{}, &capture{})
+		require.NoError(t, err)
+		assert.Empty(t, rt.commands)
+	})
+
+	t.Run("an engine that refuses the limit leaves the cluster running", func(t *testing.T) {
+		rt := &engineRuntime{fakeRuntime: nodesRuntime(nil), err: errors.New("update refused")}
+		d, _ := stubbedMinikube(t, rt, nil)
+		d.cfg.Minikube.CPUs = 2
+		out := &capture{}
+
+		nodes, err := d.Create(t.Context(), createSpec{}, out)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"demo", "demo-m02"}, nodes)
+		assert.Contains(t, strings.Join(out.stderr, "\n"), "update refused")
 	})
 
 	t.Run("the proxy reaches containerd only when there is one", func(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/kevin-env/kevin/internal/command"
@@ -297,6 +298,8 @@ func (d *minikubeDriver) createNodes(ctx context.Context, spec createSpec, out p
 		return nil, fmt.Errorf("kubernetes: minikube: cluster %q: %w", d.name, ErrNoNodes)
 	}
 
+	d.limitCPUs(ctx, nodes, out)
+
 	if proxy := proxyEnv(d.cfg, d.env.ProxyEnv); len(proxy) > 0 {
 		for _, node := range nodes {
 			if err = d.setContainerdProxy(ctx, node, proxy); err != nil {
@@ -305,6 +308,30 @@ func (d *minikubeDriver) createNodes(ctx context.Context, spec createSpec, out p
 		}
 	}
 	return nodes, nil
+}
+
+// engineCommander is a runtime that runs a command of its engine binary, as
+// the docker and podman clients do.
+type engineCommander interface {
+	Output(ctx context.Context, stdin io.Reader, args ...string) (string, error)
+}
+
+// limitCPUs gives every node the cpus limit of the cluster. On some hosts,
+// such as Debian 13, minikube skips the limit and only warns that the kernel
+// has no CPU cfs period/quota, although the engine supports the limit. A
+// node that already carries the limit is not changed. A runtime that cannot
+// run engine commands, or an engine that refuses, leaves the node unlimited
+// and the cluster running.
+func (d *minikubeDriver) limitCPUs(ctx context.Context, nodes []string, out plugin.Emitter) {
+	engine, ok := d.rt.(engineCommander)
+	if !ok || d.cfg.Minikube.CPUs <= 0 {
+		return
+	}
+	for _, node := range nodes {
+		if _, err := engine.Output(ctx, nil, "update", "--cpus", strconv.Itoa(d.cfg.Minikube.CPUs), node); err != nil {
+			out.Log("stderr", fmt.Sprintf("kubernetes: minikube: limit %s to %d cpus: %v", node, d.cfg.Minikube.CPUs, err))
+		}
+	}
 }
 
 // Delete removes the cluster, the workers that outlive it, and the network

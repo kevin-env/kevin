@@ -1,0 +1,3 @@
+kind: Fixed
+body: The `cpus` setting of a `builtin:kubernetes` step with the minikube driver limits every node. Before, minikube skipped the limit on some hosts, such as Debian 13, and only printed a warning.
+time: 2026-11-13T13:01:00.000000-08:00
