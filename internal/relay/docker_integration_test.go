@@ -65,7 +65,7 @@ func TestStartAndClose(t *testing.T) {
 		Project:   "relay-test",
 		Network:   network,
 		Domain:    "kevin.home",
-		ProxyAddr: "host.docker.internal:18080",
+		ProxyAddr: "127.0.0.1:18080",
 		Image:     image,
 		Authority: newTestAuthority(t),
 	})
@@ -120,7 +120,7 @@ func TestStartReusesRunningContainer(t *testing.T) {
 		Project:   "relay-reuse-test",
 		Network:   network,
 		Domain:    "kevin.home",
-		ProxyAddr: "host.docker.internal:18080",
+		ProxyAddr: "127.0.0.1:18080",
 		Image:     image,
 		Authority: newTestAuthority(t),
 	}
@@ -142,10 +142,7 @@ func TestStartReusesRunningContainer(t *testing.T) {
 }
 
 // TestStartReplacesADriftedContainer proves that Start does not reuse a
-// running relay whose recorded ProxyAddr no longer matches - the situation
-// a reused relay is in on every process after the one that created it,
-// since the host proxy's own address is an ephemeral port chosen fresh
-// each process.
+// running relay whose recorded Domain no longer matches.
 func TestStartReplacesADriftedContainer(t *testing.T) {
 	requireDocker(t)
 	image := fixtureImage(t)
@@ -166,7 +163,7 @@ func TestStartReplacesADriftedContainer(t *testing.T) {
 		Project:   "relay-drift-test",
 		Network:   network,
 		Domain:    "kevin.home",
-		ProxyAddr: "host.docker.internal:18080",
+		ProxyAddr: "127.0.0.1:18080",
 		Image:     image,
 		Authority: authority,
 	})
@@ -177,8 +174,8 @@ func TestStartReplacesADriftedContainer(t *testing.T) {
 	second, err := relay.Start(t.Context(), dockerClient, relay.Options{
 		Project:   "relay-drift-test",
 		Network:   network,
-		Domain:    "kevin.home",
-		ProxyAddr: "host.docker.internal:29090", // a different process's proxy port
+		Domain:    "kevin.other",
+		ProxyAddr: "127.0.0.1:18080",
 		Image:     image,
 		Authority: authority,
 	})
@@ -186,7 +183,7 @@ func TestStartReplacesADriftedContainer(t *testing.T) {
 
 	secondID, err := dockerClient.Inspect(t.Context(), name)
 	require.NoError(t, err)
-	assert.NotEqual(t, firstID.ID, secondID.ID, "a drifted ProxyAddr must replace the container, not reuse it")
+	assert.NotEqual(t, firstID.ID, secondID.ID, "a drifted Domain must replace the container, not reuse it")
 
 	require.NoError(t, second.Close())
 }
@@ -214,7 +211,7 @@ func TestLookup(t *testing.T) {
 		Project:   "relay-lookup-test",
 		Network:   network,
 		Domain:    "kevin.home",
-		ProxyAddr: "host.docker.internal:18080",
+		ProxyAddr: "127.0.0.1:18080",
 		Image:     image,
 		Authority: newTestAuthority(t),
 	})

@@ -82,20 +82,21 @@ func TestFriendlyRunErr(t *testing.T) {
 func TestRunArgs(t *testing.T) {
 	t.Run("orders every flag before the image", func(t *testing.T) {
 		args := runArgs(container.RunSpec{
-			Image:    "nginx:1",
-			Name:     "kevin-demo-api",
-			Network:  "kevin-demo",
-			Alias:    "api",
-			Pull:     true,
-			Labels:   map[string]string{container.LabelURN: "demo:env:api", container.LabelProject: "demo"},
-			Env:      map[string]string{"B": "2", "A": "1"},
-			Ports:    []string{"8080:80"},
-			Volumes:  []string{"/ca:/etc/ssl/kevin:ro"},
-			DNS:      []string{"172.20.0.1", "127.0.0.11"},
-			AddHosts: []string{"web.kevin.home:172.20.0.5", "api.kevin.home:172.20.0.6"},
-			CapAdd:   []string{"NET_ADMIN", "SYS_ADMIN"},
-			PidHost:  true,
-			Cmd:      []string{"nginx", "-g", "daemon off;"},
+			Image:       "nginx:1",
+			Name:        "kevin-demo-api",
+			Network:     "kevin-demo",
+			Alias:       "api",
+			Pull:        true,
+			Labels:      map[string]string{container.LabelURN: "demo:env:api", container.LabelProject: "demo"},
+			Env:         map[string]string{"B": "2", "A": "1"},
+			Ports:       []string{"8080:80"},
+			Volumes:     []string{"/ca:/etc/ssl/kevin:ro"},
+			DNS:         []string{"172.20.0.1", "127.0.0.11"},
+			AddHosts:    []string{"web.kevin.home:172.20.0.5", "api.kevin.home:172.20.0.6"},
+			CapAdd:      []string{"NET_ADMIN", "SYS_ADMIN"},
+			PidHost:     true,
+			SecurityOpt: []string{"apparmor=unconfined"},
+			Cmd:         []string{"nginx", "-g", "daemon off;"},
 		})
 
 		assert.Equal(t, []string{
@@ -116,6 +117,7 @@ func TestRunArgs(t *testing.T) {
 			"--cap-add", "NET_ADMIN",
 			"--cap-add", "SYS_ADMIN",
 			"--pid", "host",
+			"--security-opt", "apparmor=unconfined",
 			"nginx:1",
 			"nginx", "-g", "daemon off;",
 		}, args)

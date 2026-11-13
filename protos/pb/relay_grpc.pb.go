@@ -23,6 +23,7 @@ const (
 	RelayControl_SetIntercepts_FullMethodName   = "/kevin.relay.v1.RelayControl/SetIntercepts"
 	RelayControl_ApplyFault_FullMethodName      = "/kevin.relay.v1.RelayControl/ApplyFault"
 	RelayControl_ClearFault_FullMethodName      = "/kevin.relay.v1.RelayControl/ClearFault"
+	RelayControl_ProxyTunnel_FullMethodName     = "/kevin.relay.v1.RelayControl/ProxyTunnel"
 )
 
 // RelayControlClient is the client API for RelayControl service.
@@ -71,6 +72,15 @@ type RelayControlClient interface {
 	// teardown always calls this, whether or not its last Up ever applied
 	// one.
 	ClearFault(ctx context.Context, in *ClearFaultRequest, opts ...grpc.CallOption) (*ClearFaultResponse, error)
+	// ProxyTunnel carries the relay's traffic to kevin's proxy. The engine
+	// opens it right after it connects. Both sides then run yamux over the two
+	// byte streams of this call, with the relay as the yamux client: the relay
+	// opens one yamux stream for each connection that it forwards, and the
+	// engine dials the proxy for each stream. So the relay reaches the proxy
+	// without any address of the host: the engine dials the relay, never the
+	// other way round. A second call replaces the first. The call ends when
+	// either side closes it.
+	ProxyTunnel(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[TunnelData, TunnelData], error)
 }
 
 type relayControlClient struct {
@@ -121,6 +131,19 @@ func (c *relayControlClient) ClearFault(ctx context.Context, in *ClearFaultReque
 	return out, nil
 }
 
+func (c *relayControlClient) ProxyTunnel(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[TunnelData, TunnelData], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &RelayControl_ServiceDesc.Streams[0], RelayControl_ProxyTunnel_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[TunnelData, TunnelData]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type RelayControl_ProxyTunnelClient = grpc.BidiStreamingClient[TunnelData, TunnelData]
+
 // RelayControlServer is the server API for RelayControl service.
 // All implementations should embed UnimplementedRelayControlServer
 // for forward compatibility.
@@ -167,6 +190,15 @@ type RelayControlServer interface {
 	// teardown always calls this, whether or not its last Up ever applied
 	// one.
 	ClearFault(context.Context, *ClearFaultRequest) (*ClearFaultResponse, error)
+	// ProxyTunnel carries the relay's traffic to kevin's proxy. The engine
+	// opens it right after it connects. Both sides then run yamux over the two
+	// byte streams of this call, with the relay as the yamux client: the relay
+	// opens one yamux stream for each connection that it forwards, and the
+	// engine dials the proxy for each stream. So the relay reaches the proxy
+	// without any address of the host: the engine dials the relay, never the
+	// other way round. A second call replaces the first. The call ends when
+	// either side closes it.
+	ProxyTunnel(grpc.BidiStreamingServer[TunnelData, TunnelData]) error
 }
 
 // UnimplementedRelayControlServer should be embedded to have
@@ -187,6 +219,9 @@ func (UnimplementedRelayControlServer) ApplyFault(context.Context, *ApplyFaultRe
 }
 func (UnimplementedRelayControlServer) ClearFault(context.Context, *ClearFaultRequest) (*ClearFaultResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ClearFault not implemented")
+}
+func (UnimplementedRelayControlServer) ProxyTunnel(grpc.BidiStreamingServer[TunnelData, TunnelData]) error {
+	return status.Error(codes.Unimplemented, "method ProxyTunnel not implemented")
 }
 func (UnimplementedRelayControlServer) testEmbeddedByValue() {}
 
@@ -280,6 +315,13 @@ func _RelayControl_ClearFault_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RelayControl_ProxyTunnel_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(RelayControlServer).ProxyTunnel(&grpc.GenericServerStream[TunnelData, TunnelData]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type RelayControl_ProxyTunnelServer = grpc.BidiStreamingServer[TunnelData, TunnelData]
+
 // RelayControl_ServiceDesc is the grpc.ServiceDesc for RelayControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -304,6 +346,13 @@ var RelayControl_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _RelayControl_ClearFault_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "ProxyTunnel",
+			Handler:       _RelayControl_ProxyTunnel_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+	},
 	Metadata: "pb/relay.proto",
 }

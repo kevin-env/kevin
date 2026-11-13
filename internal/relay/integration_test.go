@@ -52,7 +52,7 @@ func (s *RelaySuite) SetupSuite() {
 		Project:   relayProject,
 		Network:   s.network,
 		Domain:    relayDomain,
-		ProxyAddr: "host.docker.internal:18080",
+		ProxyAddr: "127.0.0.1:18080",
 		Image:     relay.Ref(""),
 		Authority: newTestAuthority(t),
 	})

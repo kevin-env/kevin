@@ -2,13 +2,15 @@
 //
 // The relay runs cmd/kevin-relay inside the shared docker network. A
 // workload reaches a step under the environment domain through the relay,
-// with no proxy environment variables of its own.
+// with no proxy environment variables of its own. The relay has no address of
+// the host: Start opens a tunnel to the relay's control endpoint, and the
+// relay sends its proxy traffic back over it.
 //
 //	r, err := relay.Start(ctx, docker.Client{}, relay.Options{
 //		Project:   "demo",
 //		Network:   "kevin-demo",
 //		Domain:    "kevin.home",
-//		ProxyAddr: "host.docker.internal:18080",
+//		ProxyAddr: "127.0.0.1:18080",
 //		Image:     relay.Ref(""),
 //		Authority: authority,
 //	})
@@ -23,8 +25,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -72,17 +76,17 @@ const TagEnvVar = "KEVIN_RELAY_TAG"
 // [container.LabelRole].
 const Role = "relay"
 
-// hostGateway is the name that Docker resolves to the host from inside a
-// container.
-const hostGateway = "host.docker.internal"
+// ProxyPort is the port on which the relay serves kevin's proxy to a workload
+// on the project network.
+const ProxyPort = "3128"
 
-// domainLabel and proxyAddrLabel record the Domain/ProxyAddr a relay
-// container was started with, so a later Start can tell whether they
-// still match its own opts before reusing the container.
-const (
-	domainLabel    = "kevin.relay.domain"
-	proxyAddrLabel = "kevin.relay.proxy"
-)
+// domainLabel records the Domain a relay container was started with, so a
+// later Start can tell whether it still matches its own opts before reusing
+// the container.
+const domainLabel = "kevin.relay.domain"
+
+// tunnelRetry is how long the tunnel waits before it opens the call again.
+const tunnelRetry = time.Second
 
 // Ref resolves the relay image to run. [ImageEnvVar] in the process
 // environment wins outright over everything else. Otherwise, configured
@@ -135,8 +139,9 @@ type Options struct {
 	// query for a name under this domain with its own address.
 	Domain string
 
-	// ProxyAddr is the address of the host proxy that the relay forwards
-	// traffic to.
+	// ProxyAddr is where kevin's proxy listens on the host. The engine dials
+	// it for each connection that the relay forwards through the tunnel; the
+	// relay never sees this address.
 	ProxyAddr string
 
 	// Image is the relay image to run. Call [Ref] to resolve it.
@@ -201,11 +206,16 @@ type Relay struct {
 
 	conn   *grpc.ClientConn
 	client pb.RelayControlClient
+
+	// stopTunnel ends the tunnel that openTunnel started, or is nil.
+	stopTunnel context.CancelFunc
 }
 
 // Start creates the relay container, or reuses one already running for
-// opts.Project whose recorded Domain/ProxyAddr still match (see reusable),
-// then dials its control channel. rt is the project's configured engine.
+// opts.Project whose recorded Domain still matches (see reusable), then dials
+// its control channel and, when opts.ProxyAddr is set, opens the tunnel that
+// carries the relay's proxy traffic to it. rt is the project's configured
+// engine.
 func Start(ctx context.Context, rt container.Containers, opts Options) (*Relay, error) {
 	name := containerName(opts.Project)
 
@@ -222,6 +232,9 @@ func Start(ctx context.Context, rt container.Containers, opts Options) (*Relay, 
 
 	if err := r.dialControl(opts.Authority); err != nil {
 		return nil, err
+	}
+	if opts.ProxyAddr != "" {
+		r.openTunnel(ctx, opts.ProxyAddr)
 	}
 	return r, nil
 }
@@ -259,11 +272,7 @@ func create(ctx context.Context, client container.Containers, name string, opts 
 			container.LabelRole:    Role,
 			container.LabelScope:   container.ScopeLabel(opts.Project, opts.Scope.String()),
 			domainLabel:            opts.Domain,
-			proxyAddrLabel:         opts.ProxyAddr,
 		},
-		// Docker Desktop resolves host.docker.internal on its own. Plain Linux
-		// Docker does not, so the relay needs the entry to reach the host proxy.
-		AddHosts: []string{hostGateway + ":host-gateway"},
 		// CAP_SYS_ADMIN lets the relay setns() into a target container's own
 		// network namespace; CAP_NET_ADMIN lets it install nftables rules
 		// once there. PidHost is what makes a namespace reachable by path at
@@ -285,12 +294,17 @@ func create(ctx context.Context, client container.Containers, name string, opts 
 		// channel.
 		CapAdd:  []string{"NET_ADMIN", "SYS_ADMIN", "SYS_PTRACE"},
 		PidHost: true,
+		// Docker's default AppArmor profile (docker-default) denies the
+		// ptrace-style access that opening /proc/<pid>/ns/net of an
+		// unconfined, privileged target needs, whatever capabilities the
+		// relay has. Ubuntu and Debian hosts enforce it.
+		SecurityOpt: []string{"apparmor=unconfined"},
 		Env: map[string]string{
 			tlsCertEnv:     serverCert,
 			tlsKeyEnv:      serverKey,
 			tlsClientCAEnv: opts.Authority.RootPEM(),
 		},
-		Cmd: udpRelayPortsArg(poolSize, fakeIPArgs(opts, []string{"forward", "--domain", opts.Domain, "--proxy", opts.ProxyAddr})),
+		Cmd: udpRelayPortsArg(poolSize, fakeIPArgs(opts, []string{"forward", "--domain", opts.Domain})),
 		// The SOCKS5 gateway, the control endpoint, and the UDP relay pool
 		// are what a host process needs to dial directly - everything else
 		// (DNS, HTTP/HTTPS forwarding) is reached only from inside the
@@ -345,13 +359,13 @@ func lookup(ctx context.Context, client container.Containers, name, network stri
 }
 
 // reusable reports the relay container already running for name when its
-// recorded Domain/ProxyAddr match opts, or (nil, nil) otherwise.
+// recorded Domain matches opts, or (nil, nil) otherwise.
 func reusable(ctx context.Context, client container.Containers, name string, opts Options) (*Relay, error) {
 	info, err := inspectRunning(ctx, client, name)
 	if err != nil || info == nil {
 		return nil, err
 	}
-	if info.Labels[domainLabel] != opts.Domain || info.Labels[proxyAddrLabel] != opts.ProxyAddr {
+	if info.Labels[domainLabel] != opts.Domain {
 		return nil, nil //nolint:nilnil // a drifted container is not reusable, same as an absent one
 	}
 	return relayFromInfo(client, name, opts.Network, *info)
@@ -399,6 +413,10 @@ func relayFromInfo(rt container.Containers, name, network string, info container
 // workload uses it for DNS.
 func (r *Relay) Addr() string { return r.addr }
 
+// ProxyEndpoint is the host:port at which a workload on the shared network
+// reaches kevin's proxy through the relay.
+func (r *Relay) ProxyEndpoint() string { return net.JoinHostPort(r.addr, ProxyPort) }
+
 // SOCKS5Addr is the host-reachable address of the relay's SOCKS5 gateway. A
 // step's Up sets a relay upstream target with it to reach a docker-network
 // address through a single host port instead of a dedicated published port.
@@ -412,6 +430,9 @@ func (r *Relay) SOCKS5UDPAddrs() map[int]string { return r.socks5UDPAddrs }
 // Close removes the relay container, and the control channel's client
 // connection, if one was dialed. Close is idempotent.
 func (r *Relay) Close() error {
+	if r.stopTunnel != nil {
+		r.stopTunnel()
+	}
 	if r.conn != nil {
 		_ = r.conn.Close()
 	}

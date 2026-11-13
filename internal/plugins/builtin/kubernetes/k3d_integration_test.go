@@ -109,7 +109,7 @@ func (s *K3dSuite) SetupSuite() {
 		Project:   k3dProject,
 		Network:   s.network,
 		Domain:    k3dDomain,
-		ProxyAddr: "host.docker.internal:18080",
+		ProxyAddr: "127.0.0.1:18080",
 		Image:     relay.Ref(""),
 		Authority: intermediate,
 	})

@@ -300,6 +300,9 @@ func runArgs(spec container.RunSpec) []string {
 	if spec.PidHost {
 		args = append(args, "--pid", "host")
 	}
+	for _, o := range spec.SecurityOpt {
+		args = append(args, "--security-opt", o)
+	}
 
 	args = append(args, spec.Image)
 	if len(spec.Entrypoint) > 1 {

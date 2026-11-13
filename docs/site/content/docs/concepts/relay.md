@@ -19,13 +19,13 @@ The relay has no routing table. The proxy is the only place that routes. The rel
 
 The relay container has a fixed name, `kevin-<project>-relay`. If it is already running, kevin uses it. A `setup` step can depend on the relay's address, such as the DNS forward that a `builtin:kubernetes` cluster keeps. That address must stay the same after the `kevin setup` process exits. `kevin setup` leaves the relay running, `kevin run` uses it, and `kevin teardown` removes it when neither scope needs it.
 
-kevin compares the domain and proxy address of a running relay with its own. If they differ, it replaces the relay, which would otherwise forward to an address where no proxy listens. This happens only when `domain` or `proxy.gateway_port` changes.
+kevin compares the domain of a running relay with its own. If they differ, it replaces the relay. A new `kevin run` process opens a new tunnel to a relay that it reuses (see below), so a changed proxy address does not replace it.
 
 ## Reaching the proxy
 
-The proxy has a second listener on the gateway address of the project network, at `proxy.gateway_port`. Containers reach the proxy there.
+The relay has no address of the host. When kevin starts, it calls the relay's control endpoint, which is published on the loopback of the host, and keeps that call open as a tunnel. For each connection that the relay forwards, it opens a stream in the tunnel, and kevin dials the proxy on the host. This works in the same way on Linux, on Docker Desktop, and with Podman. It does not use `host.docker.internal`, and it does not depend on a gateway address.
 
-Docker Desktop on macOS and Windows runs the daemon in a virtual machine, and the gateway address exists only there. Binding it from the host fails with `EADDRNOTAVAIL`. The relay then reaches the proxy through `host.docker.internal`. On Linux, the daemon runs on the host, the bind succeeds, and the relay uses it.
+A container or cluster node that needs an HTTP proxy uses the relay, at port 3128 on the project network. The relay sends that traffic through the tunnel to the proxy. The proxy's own listener on the gateway address of the project network, at `proxy.gateway_port`, is not used by the relay.
 
 ## Name resolution in Kubernetes clusters
 

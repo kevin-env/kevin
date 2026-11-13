@@ -75,6 +75,10 @@ type RunSpec struct {
 	// regardless of when that container was created.
 	PidHost bool
 
+	// SecurityOpt sets a security option of the container, such as
+	// "apparmor=unconfined".
+	SecurityOpt []string
+
 	// Cmd replaces the command of the image.
 	Cmd []string
 

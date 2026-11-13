@@ -115,7 +115,7 @@ func (s *MinikubeSuite) SetupSuite() {
 		Project:   minikubeProject,
 		Network:   s.network,
 		Domain:    minikubeDomain,
-		ProxyAddr: "host.docker.internal:18080",
+		ProxyAddr: "127.0.0.1:18080",
 		Image:     relay.Ref(""),
 		Authority: intermediate,
 	})
@@ -420,7 +420,7 @@ func TestMinikubeOnPodman(t *testing.T) {
 		Project:   "minikube-podman-it",
 		Network:   network,
 		Domain:    minikubeDomain,
-		ProxyAddr: "host.containers.internal:18080",
+		ProxyAddr: "127.0.0.1:18080",
 		Image:     relay.Ref(""),
 		Authority: intermediate,
 	})

@@ -137,18 +137,16 @@ func startProxy(ctx context.Context, rt gatewayLookup, authority *ca.CA, opts pr
 		case errors.Is(bindErr, syscall.EADDRNOTAVAIL):
 			// Docker Desktop on macOS and Windows runs the daemon inside a VM.
 			// The gateway address exists only inside that VM, and the host
-			// cannot bind it there. host.docker.internal already reaches a
-			// listener on the host loopback, so the primary listener covers
-			// the relay too.
+			// cannot bind it there. The relay does not need this listener:
+			// it reaches the primary listener through its tunnel.
 		default:
 			closeAll()
 			return nil, bindErr
 		}
 	}
 	if gateway.V6.IsValid() {
-		// Best-effort: a relay reaches the proxy over host.docker.internal
-		// or the v4 gateway bind above regardless, so a v6 bind failure here
-		// is not fatal.
+		// Best-effort: the relay reaches the proxy through its tunnel
+		// regardless, so a v6 bind failure here is not fatal.
 		if gatewayLn, bindErr := bindGatewayAddr(ctx, &lc, gateway.V6, opts.GatewayPort); bindErr == nil {
 			listeners = append(listeners, gatewayLn)
 		}

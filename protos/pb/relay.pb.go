@@ -21,6 +21,51 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// TunnelData is one chunk of the byte stream that ProxyTunnel carries.
+type TunnelData struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TunnelData) Reset() {
+	*x = TunnelData{}
+	mi := &file_pb_relay_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TunnelData) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TunnelData) ProtoMessage() {}
+
+func (x *TunnelData) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_relay_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TunnelData.ProtoReflect.Descriptor instead.
+func (*TunnelData) Descriptor() ([]byte, []int) {
+	return file_pb_relay_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *TunnelData) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
 type RegisterCaptureRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// ID names the step (and, for a multi-node step, the node) this
@@ -35,7 +80,7 @@ type RegisterCaptureRequest struct {
 
 func (x *RegisterCaptureRequest) Reset() {
 	*x = RegisterCaptureRequest{}
-	mi := &file_pb_relay_proto_msgTypes[0]
+	mi := &file_pb_relay_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -47,7 +92,7 @@ func (x *RegisterCaptureRequest) String() string {
 func (*RegisterCaptureRequest) ProtoMessage() {}
 
 func (x *RegisterCaptureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_relay_proto_msgTypes[0]
+	mi := &file_pb_relay_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -60,7 +105,7 @@ func (x *RegisterCaptureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterCaptureRequest.ProtoReflect.Descriptor instead.
 func (*RegisterCaptureRequest) Descriptor() ([]byte, []int) {
-	return file_pb_relay_proto_rawDescGZIP(), []int{0}
+	return file_pb_relay_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *RegisterCaptureRequest) GetId() string {
@@ -85,7 +130,7 @@ type RegisterCaptureResponse struct {
 
 func (x *RegisterCaptureResponse) Reset() {
 	*x = RegisterCaptureResponse{}
-	mi := &file_pb_relay_proto_msgTypes[1]
+	mi := &file_pb_relay_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -97,7 +142,7 @@ func (x *RegisterCaptureResponse) String() string {
 func (*RegisterCaptureResponse) ProtoMessage() {}
 
 func (x *RegisterCaptureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_relay_proto_msgTypes[1]
+	mi := &file_pb_relay_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -110,7 +155,7 @@ func (x *RegisterCaptureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterCaptureResponse.ProtoReflect.Descriptor instead.
 func (*RegisterCaptureResponse) Descriptor() ([]byte, []int) {
-	return file_pb_relay_proto_rawDescGZIP(), []int{1}
+	return file_pb_relay_proto_rawDescGZIP(), []int{2}
 }
 
 type InterceptRoute struct {
@@ -126,7 +171,7 @@ type InterceptRoute struct {
 
 func (x *InterceptRoute) Reset() {
 	*x = InterceptRoute{}
-	mi := &file_pb_relay_proto_msgTypes[2]
+	mi := &file_pb_relay_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -138,7 +183,7 @@ func (x *InterceptRoute) String() string {
 func (*InterceptRoute) ProtoMessage() {}
 
 func (x *InterceptRoute) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_relay_proto_msgTypes[2]
+	mi := &file_pb_relay_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -151,7 +196,7 @@ func (x *InterceptRoute) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InterceptRoute.ProtoReflect.Descriptor instead.
 func (*InterceptRoute) Descriptor() ([]byte, []int) {
-	return file_pb_relay_proto_rawDescGZIP(), []int{2}
+	return file_pb_relay_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *InterceptRoute) GetHost() string {
@@ -181,7 +226,7 @@ type SetInterceptsRequest struct {
 
 func (x *SetInterceptsRequest) Reset() {
 	*x = SetInterceptsRequest{}
-	mi := &file_pb_relay_proto_msgTypes[3]
+	mi := &file_pb_relay_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -193,7 +238,7 @@ func (x *SetInterceptsRequest) String() string {
 func (*SetInterceptsRequest) ProtoMessage() {}
 
 func (x *SetInterceptsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_relay_proto_msgTypes[3]
+	mi := &file_pb_relay_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -206,7 +251,7 @@ func (x *SetInterceptsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetInterceptsRequest.ProtoReflect.Descriptor instead.
 func (*SetInterceptsRequest) Descriptor() ([]byte, []int) {
-	return file_pb_relay_proto_rawDescGZIP(), []int{3}
+	return file_pb_relay_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SetInterceptsRequest) GetOwner() string {
@@ -231,7 +276,7 @@ type SetInterceptsResponse struct {
 
 func (x *SetInterceptsResponse) Reset() {
 	*x = SetInterceptsResponse{}
-	mi := &file_pb_relay_proto_msgTypes[4]
+	mi := &file_pb_relay_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -243,7 +288,7 @@ func (x *SetInterceptsResponse) String() string {
 func (*SetInterceptsResponse) ProtoMessage() {}
 
 func (x *SetInterceptsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_relay_proto_msgTypes[4]
+	mi := &file_pb_relay_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -256,7 +301,7 @@ func (x *SetInterceptsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetInterceptsResponse.ProtoReflect.Descriptor instead.
 func (*SetInterceptsResponse) Descriptor() ([]byte, []int) {
-	return file_pb_relay_proto_rawDescGZIP(), []int{4}
+	return file_pb_relay_proto_rawDescGZIP(), []int{5}
 }
 
 type ApplyFaultRequest struct {
@@ -270,7 +315,7 @@ type ApplyFaultRequest struct {
 
 func (x *ApplyFaultRequest) Reset() {
 	*x = ApplyFaultRequest{}
-	mi := &file_pb_relay_proto_msgTypes[5]
+	mi := &file_pb_relay_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -282,7 +327,7 @@ func (x *ApplyFaultRequest) String() string {
 func (*ApplyFaultRequest) ProtoMessage() {}
 
 func (x *ApplyFaultRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_relay_proto_msgTypes[5]
+	mi := &file_pb_relay_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -295,7 +340,7 @@ func (x *ApplyFaultRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyFaultRequest.ProtoReflect.Descriptor instead.
 func (*ApplyFaultRequest) Descriptor() ([]byte, []int) {
-	return file_pb_relay_proto_rawDescGZIP(), []int{5}
+	return file_pb_relay_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ApplyFaultRequest) GetFault() *NetworkFault {
@@ -313,7 +358,7 @@ type ApplyFaultResponse struct {
 
 func (x *ApplyFaultResponse) Reset() {
 	*x = ApplyFaultResponse{}
-	mi := &file_pb_relay_proto_msgTypes[6]
+	mi := &file_pb_relay_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -325,7 +370,7 @@ func (x *ApplyFaultResponse) String() string {
 func (*ApplyFaultResponse) ProtoMessage() {}
 
 func (x *ApplyFaultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_relay_proto_msgTypes[6]
+	mi := &file_pb_relay_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -338,7 +383,7 @@ func (x *ApplyFaultResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyFaultResponse.ProtoReflect.Descriptor instead.
 func (*ApplyFaultResponse) Descriptor() ([]byte, []int) {
-	return file_pb_relay_proto_rawDescGZIP(), []int{6}
+	return file_pb_relay_proto_rawDescGZIP(), []int{7}
 }
 
 type ClearFaultRequest struct {
@@ -352,7 +397,7 @@ type ClearFaultRequest struct {
 
 func (x *ClearFaultRequest) Reset() {
 	*x = ClearFaultRequest{}
-	mi := &file_pb_relay_proto_msgTypes[7]
+	mi := &file_pb_relay_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -364,7 +409,7 @@ func (x *ClearFaultRequest) String() string {
 func (*ClearFaultRequest) ProtoMessage() {}
 
 func (x *ClearFaultRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_relay_proto_msgTypes[7]
+	mi := &file_pb_relay_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -377,7 +422,7 @@ func (x *ClearFaultRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearFaultRequest.ProtoReflect.Descriptor instead.
 func (*ClearFaultRequest) Descriptor() ([]byte, []int) {
-	return file_pb_relay_proto_rawDescGZIP(), []int{7}
+	return file_pb_relay_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ClearFaultRequest) GetId() string {
@@ -395,7 +440,7 @@ type ClearFaultResponse struct {
 
 func (x *ClearFaultResponse) Reset() {
 	*x = ClearFaultResponse{}
-	mi := &file_pb_relay_proto_msgTypes[8]
+	mi := &file_pb_relay_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -407,7 +452,7 @@ func (x *ClearFaultResponse) String() string {
 func (*ClearFaultResponse) ProtoMessage() {}
 
 func (x *ClearFaultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_relay_proto_msgTypes[8]
+	mi := &file_pb_relay_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -420,14 +465,17 @@ func (x *ClearFaultResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearFaultResponse.ProtoReflect.Descriptor instead.
 func (*ClearFaultResponse) Descriptor() ([]byte, []int) {
-	return file_pb_relay_proto_rawDescGZIP(), []int{8}
+	return file_pb_relay_proto_rawDescGZIP(), []int{9}
 }
 
 var File_pb_relay_proto protoreflect.FileDescriptor
 
 const file_pb_relay_proto_rawDesc = "" +
 	"\n" +
-	"\x0epb/relay.proto\x12\x0ekevin.relay.v1\x1a\x0fpb/plugin.proto\"V\n" +
+	"\x0epb/relay.proto\x12\x0ekevin.relay.v1\x1a\x0fpb/plugin.proto\" \n" +
+	"\n" +
+	"TunnelData\x12\x12\n" +
+	"\x04data\x18\x01 \x01(\fR\x04data\"V\n" +
 	"\x16RegisterCaptureRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12,\n" +
 	"\x05netns\x18\x02 \x01(\v2\x16.kevin.plugin.v1.NetnsR\x05netns\"\x19\n" +
@@ -446,14 +494,15 @@ const file_pb_relay_proto_rawDesc = "" +
 	"\x12ApplyFaultResponse\"#\n" +
 	"\x11ClearFaultRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"\x14\n" +
-	"\x12ClearFaultResponse2\xfa\x02\n" +
+	"\x12ClearFaultResponse2\xc5\x03\n" +
 	"\fRelayControl\x12b\n" +
 	"\x0fRegisterCapture\x12&.kevin.relay.v1.RegisterCaptureRequest\x1a'.kevin.relay.v1.RegisterCaptureResponse\x12\\\n" +
 	"\rSetIntercepts\x12$.kevin.relay.v1.SetInterceptsRequest\x1a%.kevin.relay.v1.SetInterceptsResponse\x12S\n" +
 	"\n" +
 	"ApplyFault\x12!.kevin.relay.v1.ApplyFaultRequest\x1a\".kevin.relay.v1.ApplyFaultResponse\x12S\n" +
 	"\n" +
-	"ClearFault\x12!.kevin.relay.v1.ClearFaultRequest\x1a\".kevin.relay.v1.ClearFaultResponseB)Z'github.com/kevin-env/kevin/protos/pb;pbb\x06proto3"
+	"ClearFault\x12!.kevin.relay.v1.ClearFaultRequest\x1a\".kevin.relay.v1.ClearFaultResponse\x12I\n" +
+	"\vProxyTunnel\x12\x1a.kevin.relay.v1.TunnelData\x1a\x1a.kevin.relay.v1.TunnelData(\x010\x01B)Z'github.com/kevin-env/kevin/protos/pb;pbb\x06proto3"
 
 var (
 	file_pb_relay_proto_rawDescOnce sync.Once
@@ -467,34 +516,37 @@ func file_pb_relay_proto_rawDescGZIP() []byte {
 	return file_pb_relay_proto_rawDescData
 }
 
-var file_pb_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_pb_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_pb_relay_proto_goTypes = []any{
-	(*RegisterCaptureRequest)(nil),  // 0: kevin.relay.v1.RegisterCaptureRequest
-	(*RegisterCaptureResponse)(nil), // 1: kevin.relay.v1.RegisterCaptureResponse
-	(*InterceptRoute)(nil),          // 2: kevin.relay.v1.InterceptRoute
-	(*SetInterceptsRequest)(nil),    // 3: kevin.relay.v1.SetInterceptsRequest
-	(*SetInterceptsResponse)(nil),   // 4: kevin.relay.v1.SetInterceptsResponse
-	(*ApplyFaultRequest)(nil),       // 5: kevin.relay.v1.ApplyFaultRequest
-	(*ApplyFaultResponse)(nil),      // 6: kevin.relay.v1.ApplyFaultResponse
-	(*ClearFaultRequest)(nil),       // 7: kevin.relay.v1.ClearFaultRequest
-	(*ClearFaultResponse)(nil),      // 8: kevin.relay.v1.ClearFaultResponse
-	(*Netns)(nil),                   // 9: kevin.plugin.v1.Netns
-	(*NetworkFault)(nil),            // 10: kevin.plugin.v1.NetworkFault
+	(*TunnelData)(nil),              // 0: kevin.relay.v1.TunnelData
+	(*RegisterCaptureRequest)(nil),  // 1: kevin.relay.v1.RegisterCaptureRequest
+	(*RegisterCaptureResponse)(nil), // 2: kevin.relay.v1.RegisterCaptureResponse
+	(*InterceptRoute)(nil),          // 3: kevin.relay.v1.InterceptRoute
+	(*SetInterceptsRequest)(nil),    // 4: kevin.relay.v1.SetInterceptsRequest
+	(*SetInterceptsResponse)(nil),   // 5: kevin.relay.v1.SetInterceptsResponse
+	(*ApplyFaultRequest)(nil),       // 6: kevin.relay.v1.ApplyFaultRequest
+	(*ApplyFaultResponse)(nil),      // 7: kevin.relay.v1.ApplyFaultResponse
+	(*ClearFaultRequest)(nil),       // 8: kevin.relay.v1.ClearFaultRequest
+	(*ClearFaultResponse)(nil),      // 9: kevin.relay.v1.ClearFaultResponse
+	(*Netns)(nil),                   // 10: kevin.plugin.v1.Netns
+	(*NetworkFault)(nil),            // 11: kevin.plugin.v1.NetworkFault
 }
 var file_pb_relay_proto_depIdxs = []int32{
-	9,  // 0: kevin.relay.v1.RegisterCaptureRequest.netns:type_name -> kevin.plugin.v1.Netns
-	2,  // 1: kevin.relay.v1.SetInterceptsRequest.intercepts:type_name -> kevin.relay.v1.InterceptRoute
-	10, // 2: kevin.relay.v1.ApplyFaultRequest.fault:type_name -> kevin.plugin.v1.NetworkFault
-	0,  // 3: kevin.relay.v1.RelayControl.RegisterCapture:input_type -> kevin.relay.v1.RegisterCaptureRequest
-	3,  // 4: kevin.relay.v1.RelayControl.SetIntercepts:input_type -> kevin.relay.v1.SetInterceptsRequest
-	5,  // 5: kevin.relay.v1.RelayControl.ApplyFault:input_type -> kevin.relay.v1.ApplyFaultRequest
-	7,  // 6: kevin.relay.v1.RelayControl.ClearFault:input_type -> kevin.relay.v1.ClearFaultRequest
-	1,  // 7: kevin.relay.v1.RelayControl.RegisterCapture:output_type -> kevin.relay.v1.RegisterCaptureResponse
-	4,  // 8: kevin.relay.v1.RelayControl.SetIntercepts:output_type -> kevin.relay.v1.SetInterceptsResponse
-	6,  // 9: kevin.relay.v1.RelayControl.ApplyFault:output_type -> kevin.relay.v1.ApplyFaultResponse
-	8,  // 10: kevin.relay.v1.RelayControl.ClearFault:output_type -> kevin.relay.v1.ClearFaultResponse
-	7,  // [7:11] is the sub-list for method output_type
-	3,  // [3:7] is the sub-list for method input_type
+	10, // 0: kevin.relay.v1.RegisterCaptureRequest.netns:type_name -> kevin.plugin.v1.Netns
+	3,  // 1: kevin.relay.v1.SetInterceptsRequest.intercepts:type_name -> kevin.relay.v1.InterceptRoute
+	11, // 2: kevin.relay.v1.ApplyFaultRequest.fault:type_name -> kevin.plugin.v1.NetworkFault
+	1,  // 3: kevin.relay.v1.RelayControl.RegisterCapture:input_type -> kevin.relay.v1.RegisterCaptureRequest
+	4,  // 4: kevin.relay.v1.RelayControl.SetIntercepts:input_type -> kevin.relay.v1.SetInterceptsRequest
+	6,  // 5: kevin.relay.v1.RelayControl.ApplyFault:input_type -> kevin.relay.v1.ApplyFaultRequest
+	8,  // 6: kevin.relay.v1.RelayControl.ClearFault:input_type -> kevin.relay.v1.ClearFaultRequest
+	0,  // 7: kevin.relay.v1.RelayControl.ProxyTunnel:input_type -> kevin.relay.v1.TunnelData
+	2,  // 8: kevin.relay.v1.RelayControl.RegisterCapture:output_type -> kevin.relay.v1.RegisterCaptureResponse
+	5,  // 9: kevin.relay.v1.RelayControl.SetIntercepts:output_type -> kevin.relay.v1.SetInterceptsResponse
+	7,  // 10: kevin.relay.v1.RelayControl.ApplyFault:output_type -> kevin.relay.v1.ApplyFaultResponse
+	9,  // 11: kevin.relay.v1.RelayControl.ClearFault:output_type -> kevin.relay.v1.ClearFaultResponse
+	0,  // 12: kevin.relay.v1.RelayControl.ProxyTunnel:output_type -> kevin.relay.v1.TunnelData
+	8,  // [8:13] is the sub-list for method output_type
+	3,  // [3:8] is the sub-list for method input_type
 	3,  // [3:3] is the sub-list for extension type_name
 	3,  // [3:3] is the sub-list for extension extendee
 	0,  // [0:3] is the sub-list for field type_name
@@ -512,7 +564,7 @@ func file_pb_relay_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pb_relay_proto_rawDesc), len(file_pb_relay_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -51,6 +51,21 @@ service RelayControl {
   // teardown always calls this, whether or not its last Up ever applied
   // one.
   rpc ClearFault(ClearFaultRequest) returns (ClearFaultResponse);
+
+  // ProxyTunnel carries the relay's traffic to kevin's proxy. The engine
+  // opens it right after it connects. Both sides then run yamux over the two
+  // byte streams of this call, with the relay as the yamux client: the relay
+  // opens one yamux stream for each connection that it forwards, and the
+  // engine dials the proxy for each stream. So the relay reaches the proxy
+  // without any address of the host: the engine dials the relay, never the
+  // other way round. A second call replaces the first. The call ends when
+  // either side closes it.
+  rpc ProxyTunnel(stream TunnelData) returns (stream TunnelData);
+}
+
+// TunnelData is one chunk of the byte stream that ProxyTunnel carries.
+message TunnelData {
+  bytes data = 1;
 }
 
 message RegisterCaptureRequest {

@@ -4,7 +4,11 @@
 // traffic to the host proxy, and runs a SOCKS5 gateway. It runs inside a
 // container on the shared docker network. A workload reaches a step under
 // the domain with no proxy configuration, because the relay resolves the
-// domain and forwards the traffic to the proxy on the host; the host, in
+// domain and forwards the traffic to the proxy on the host. The relay has
+// no address of the host: the engine opens the ProxyTunnel call on the
+// control channel, and the relay sends its proxy traffic back over it. A
+// workload can also use the relay as its HTTP proxy, on --proxy-listen. The
+// host, in
 // the opposite direction, reaches an arbitrary TCP address on the docker
 // network (such as a builtin:container step's expose entry with
 // relay: true) through the SOCKS5 gateway's one published port, or a UDP
@@ -22,7 +26,7 @@
 // Flags configure the relay, because the container or pod that runs it
 // carries no config file:
 //
-//	kevin-relay forward --domain kevin.home --proxy host.docker.internal:18080 --socks5-listen :1080
+//	kevin-relay forward --domain kevin.home --socks5-listen :1080
 //	kevin-relay socks5-gateway --listen :1080
 //	kevin-relay port-forward --target <host> --tcp 1080 --udp-relay-ports 40000-40015
 package main
@@ -43,6 +47,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/kevin-env/kevin/internal/logging"
+	proxytunnel "github.com/kevin-env/kevin/internal/relay/tunnel"
 	"github.com/kevin-env/kevin/protos/pb"
 )
 
@@ -69,6 +74,7 @@ const (
 type config struct {
 	domain        string
 	proxyAddr     string
+	proxyListen   string
 	self          string
 	dnsListen     string
 	httpListen    string
@@ -129,10 +135,8 @@ func forwardCommand() *cobra.Command {
 	}
 
 	bindForwardFlags(cmd.Flags(), &cfg)
-	for _, name := range []string{"domain", "proxy"} {
-		if err := cmd.MarkFlagRequired(name); err != nil {
-			panic(err)
-		}
+	if err := cmd.MarkFlagRequired("domain"); err != nil {
+		panic(err)
 	}
 
 	return cmd
@@ -144,7 +148,8 @@ func forwardCommand() *cobra.Command {
 // also run the command body.
 func bindForwardFlags(fs *pflag.FlagSet, cfg *config) {
 	fs.StringVar(&cfg.domain, "domain", "", "the environment domain, such as kevin.home (required)")
-	fs.StringVar(&cfg.proxyAddr, "proxy", "", "the host proxy address, such as host.docker.internal:18080 (required)")
+	fs.StringVar(&cfg.proxyAddr, "proxy", "", "dial this proxy address directly (default: the proxy that the engine tunnels in through the control channel)")
+	fs.StringVar(&cfg.proxyListen, "proxy-listen", ":3128", "the address the tunnelled proxy listens on, for a workload on the network that uses the relay as its HTTP proxy")
 	fs.StringVar(&cfg.self, "self", "", "the address the DNS server answers with (default: resolved from the network interfaces)")
 	fs.StringVar(&cfg.dnsListen, "dns-listen", ":53", "the address the DNS server listens on")
 	fs.StringVar(&cfg.httpListen, "http-listen", ":80", "the address the HTTP forwarder listens on")
@@ -207,9 +212,15 @@ type relayProcess struct {
 	controlLn  net.Listener
 	controlSrv *grpc.Server
 	proxyAddr  string
-	self       selfAddrs
-	intercept  *dnsRelay
-	udpPorts   []int
+
+	// proxyLn and bridge carry the engine's proxy into the network. Both are
+	// nil when the relay dials proxyAddr directly.
+	proxyLn net.Listener
+	bridge  *proxytunnel.Bridge
+
+	self      selfAddrs
+	intercept *dnsRelay
+	udpPorts  []int
 
 	// runCtx and runGrp let a control RPC handler (RegisterCapture,
 	// SetIntercepts), dispatched on its own goroutine by controlSrv, join
@@ -274,6 +285,13 @@ func newRelayProcess(ctx context.Context, cfg config) (*relayProcess, error) {
 		return nil, err
 	}
 
+	tunnelProxy, err := listenProxy(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	proxyLn, bridge := tunnelProxy.ln, tunnelProxy.bridge
+	cfg.proxyAddr = tunnelProxy.addr
+
 	controlTLS, err := controlTLSConfig()
 	if err != nil {
 		return nil, err
@@ -299,6 +317,7 @@ func newRelayProcess(ctx context.Context, cfg config) (*relayProcess, error) {
 	p := &relayProcess{
 		dns: dnsSrv, httpsLn: httpsLn, httpLn: httpLn, socks5Ln: socks5Ln,
 		controlLn: controlLn, controlSrv: controlSrv, proxyAddr: cfg.proxyAddr,
+		proxyLn: proxyLn, bridge: bridge,
 		self: self, intercept: relay, udpPorts: udpPorts,
 	}
 	pb.RegisterRelayControlServer(controlSrv, p)
@@ -321,6 +340,9 @@ func (p *relayProcess) run(ctx context.Context) error {
 			dispatch(ctx, conn, p.proxyAddr, 80, p.intercept.fakeIPs, func(c net.Conn) { handleHTTP(ctx, c, p.proxyAddr) })
 		})
 	})
+	if p.proxyLn != nil {
+		grp.Go(func() error { return p.bridge.Serve(ctx, p.proxyLn) })
+	}
 	grp.Go(func() error { return serveSOCKS5(ctx, p.socks5Ln, p.udpPorts) })
 	grp.Go(func() error { return p.runControl(ctx) })
 	return grp.Wait() //nolint:wrapcheck // each sub-server already wraps its own error; wrapping again here would double it

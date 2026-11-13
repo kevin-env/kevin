@@ -441,16 +441,16 @@ func TestRunOnEvent(t *testing.T) {
 }
 
 func TestProxyEnvKeepsInternalTrafficOffTheProxy(t *testing.T) {
-	env := proxyEnv("127.0.0.1:18080", "kevin-demo", []string{"web", "api"})
+	env := proxyEnv("172.18.0.2:3128", "kevin-demo", []string{"web", "api"})
 
-	endpoint := "http://" + hostGateway + ":18080"
+	endpoint := "http://172.18.0.2:3128"
 	assert.Equal(t, endpoint, env["HTTP_PROXY"])
 	assert.Equal(t, endpoint, env["HTTPS_PROXY"])
 	assert.Equal(t, env["HTTP_PROXY"], env["http_proxy"], "some images read the lowercase name only")
 
-	// A workload reaches the proxy on the gateway of the host, not on its own
-	// loopback.
-	assert.NotContains(t, env["HTTP_PROXY"], "127.0.0.1")
+	// A workload reaches the proxy through the relay, and no name of the host
+	// takes part.
+	assert.NotContains(t, env["NO_PROXY"], "host.docker.internal")
 
 	for _, direct := range []string{"localhost", "127.0.0.1", "kevin-demo", ".svc", ".cluster.local"} {
 		assert.Contains(t, env["NO_PROXY"], direct,
@@ -473,7 +473,7 @@ func TestNetworkNameCarriesTheProject(t *testing.T) {
 
 func TestEnvironment(t *testing.T) {
 	cfg := &config.Config{Project: "demo", Dir: t.TempDir(), Domain: "kevin.test"}
-	live := &liveServices{ProxyAddr: "127.0.0.1:8080", ConsoleAddr: "127.0.0.1:9090", Relay: "10.0.0.2:1"}
+	live := &liveServices{ProxyAddr: "127.0.0.1:8080", ConsoleAddr: "127.0.0.1:9090", Relay: "10.0.0.2:1", RelayProxy: "10.0.0.2:3128"}
 
 	t.Run("a session adds only the live fields", func(t *testing.T) {
 		bare := environment(cfg, step.EnginePodman, config.ScopeEnv, nil)

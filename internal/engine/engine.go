@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -170,6 +169,7 @@ func Run(ctx context.Context, opts Options) error {
 		ProxyAddr:           svc.proxy.addr,
 		ConsoleAddr:         svc.web.addr,
 		Relay:               rl.Addr(),
+		RelayProxy:          rl.ProxyEndpoint(),
 		RelaySOCKS5Addr:     rl.SOCKS5Addr(),
 		RelaySOCKS5UDPAddrs: rl.SOCKS5UDPAddrs(),
 	})
@@ -286,9 +286,9 @@ func (r *run) finalStepErr() error {
 
 // relayStart is what startRelay needs beyond the environment file.
 type relayStart struct {
-	// GatewayAddr is where the proxy listens on the project network's
-	// gateway.
-	GatewayAddr string
+	// ProxyAddr is where the proxy listens on the host. The relay reaches it
+	// through the tunnel that Start opens.
+	ProxyAddr string
 
 	// Scope is the DAG scope that starts the relay.
 	Scope config.Scope
@@ -303,7 +303,7 @@ func startRelay(ctx context.Context, rt container.Containers, cfg *config.Config
 		Project:       cfg.Project,
 		Network:       networkName(cfg.Project),
 		Domain:        cfg.Domain,
-		ProxyAddr:     hostGateway + ":" + portOf(start.GatewayAddr),
+		ProxyAddr:     start.ProxyAddr,
 		Image:         relay.Ref(cfg.Relay.Image),
 		Scope:         start.Scope,
 		Authority:     start.Authority,
@@ -324,16 +324,6 @@ func notifyEnvironment(opts Options, env step.Env) {
 	if opts.OnEnvironment != nil {
 		opts.OnEnvironment(env)
 	}
-}
-
-// portOf returns the port of addr, or addr itself when addr carries no
-// host part.
-func portOf(addr string) string {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr
-	}
-	return port
 }
 
 // prepare creates the workspace, the shared network, and the authority. It
@@ -382,18 +372,14 @@ func stepNames(cfg *config.Config) []string {
 // networkName is the docker network of one project.
 func networkName(project string) string { return "kevin-" + project }
 
-// proxyEnv is the proxy environment for a workload. NO_PROXY keeps traffic
-// between two workloads, and traffic to the host, away from the proxy. Pass
-// every step name: a step reaches another by that name on the docker network,
-// and the proxy runs outside the network and cannot resolve it.
-func proxyEnv(proxyAddr, network string, steps []string) map[string]string {
-	// A workload reaches the proxy on the gateway of the network, not on the
-	// loopback of the host.
-	_, port, err := net.SplitHostPort(proxyAddr)
-	if err != nil {
-		port = proxyAddr
-	}
-	endpoint := "http://" + net.JoinHostPort(hostGateway, port)
+// proxyEnv is the proxy environment for a workload. relayProxy is the
+// host:port of the relay's proxy port: a workload reaches the proxy through
+// the relay, and never on the host. NO_PROXY keeps traffic between two
+// workloads away from the proxy. Pass every step name: a step reaches another
+// by that name on the docker network, and the proxy runs outside the network
+// and cannot resolve it.
+func proxyEnv(relayProxy, network string, steps []string) map[string]string {
+	endpoint := "http://" + relayProxy
 
 	return map[string]string{
 		"HTTP_PROXY":  endpoint,
@@ -407,12 +393,11 @@ func proxyEnv(proxyAddr, network string, steps []string) map[string]string {
 
 // noProxy lists the destinations that a workload reaches directly.
 func noProxy(network string, steps []string) string {
-	direct := make([]string, 0, 7+len(steps))
+	direct := make([]string, 0, 6+len(steps))
 	direct = append(direct,
 		"localhost",
 		"127.0.0.1",
 		"::1",
-		hostGateway,
 		network,
 		".svc",
 		".cluster.local",
@@ -421,10 +406,6 @@ func noProxy(network string, steps []string) string {
 	// the network and nowhere else.
 	return strings.Join(append(direct, steps...), ",")
 }
-
-// hostGateway is the name that Docker resolves to the host from inside a
-// container.
-const hostGateway = "host.docker.internal"
 
 // progressTick is how often trackProgress reports an estimate to the
 // console while a step runs.
@@ -439,6 +420,7 @@ type liveServices struct {
 	ProxyAddr           string
 	ConsoleAddr         string
 	Relay               string
+	RelayProxy          string
 	RelaySOCKS5Addr     string
 	RelaySOCKS5UDPAddrs map[int]string
 }
@@ -461,7 +443,7 @@ func environment(cfg *config.Config, engine step.Engine, scope config.Scope, liv
 	if live != nil {
 		env.HTTPProxyAddr = live.ProxyAddr
 		env.ConsoleAddr = live.ConsoleAddr
-		env.ProxyEnv = proxyEnv(live.ProxyAddr, network, stepNames(cfg))
+		env.ProxyEnv = proxyEnv(live.RelayProxy, network, stepNames(cfg))
 		env.Relay = live.Relay
 		env.RelaySOCKS5Addr = live.RelaySOCKS5Addr
 		env.RelaySOCKS5UDPAddrs = live.RelaySOCKS5UDPAddrs
@@ -647,7 +629,7 @@ func (r *run) startServices(ctx context.Context, h *host, opts Options, p prepar
 	}()
 	log.Ctx(ctx).Info("proxy listening", "addr", server.addr)
 
-	rl, err := startRelay(ctx, h.Runtime, cfg, relayStart{GatewayAddr: server.gatewayAddr, Scope: opts.Scope, Authority: p.Authority})
+	rl, err := startRelay(ctx, h.Runtime, cfg, relayStart{ProxyAddr: server.addr, Scope: opts.Scope, Authority: p.Authority})
 	if err != nil {
 		return nil, err
 	}
