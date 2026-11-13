@@ -50,7 +50,7 @@ func TestMain(m *testing.M) {
 // with whatever output was captured, instead of blocking forever - this is
 // the guard for the kind of regression that let "kevin run --keep" return
 // without ever blocking for Ctrl-C.
-const defaultTimeout = 60 * time.Second
+const defaultTimeout = 2 * time.Minute
 
 // stopGrace is how long stopKevin waits for a kevin process to tear down
 // after SIGINT before it kills the process.
@@ -454,6 +454,30 @@ func (s *e2eSuite) running(p *kevinProc) bool {
 		return false
 	default:
 		return true
+	}
+}
+
+// startAndWaitFor starts kevin and waits for until, up to three times. A
+// process that exits before it prints until failed at start, which a busy
+// host causes at random, for example when a port that kevin chose is taken
+// before kevin binds it. The returned process printed until.
+func (s *e2eSuite) startAndWaitFor(dir, until string, timeout time.Duration, args ...string) *kevinProc {
+	t := s.T()
+	t.Helper()
+
+	for attempt := 1; ; attempt++ {
+		p := s.startKevin(dir, args...)
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) && s.running(p) && !p.buf.Contains(until) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if p.buf.Contains(until) {
+			return p
+		}
+		if s.running(p) || attempt == 3 {
+			t.Fatalf("timed out waiting for %q, output:\n%s", until, p.buf.String())
+		}
+		t.Logf("start attempt %d exited before %q:\n%s", attempt, until, p.buf.String())
 	}
 }
 

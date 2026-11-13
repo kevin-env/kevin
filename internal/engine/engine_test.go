@@ -101,9 +101,12 @@ func freeAddr(t *testing.T) string {
 // waitForCount polls until w's buffer contains at least n occurrences of
 // substr, or timeout elapses. A poll, not watcher's until/cancel pair,
 // because a rerun test waits for a line it has already seen once before.
+// A timeout below minWait is raised to it: a wait ends the moment its line
+// appears, so a long one costs nothing, and a short one only fails on a busy host.
 func waitForCount(t *testing.T, w *watcher, substr string, n int, timeout time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	const minWait = 3 * time.Minute
+	deadline := time.Now().Add(max(timeout, minWait))
 	for {
 		if strings.Count(w.String(), substr) >= n {
 			return

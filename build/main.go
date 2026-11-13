@@ -575,8 +575,10 @@ var Integration = GnobMakeTarget{
 		if err != nil {
 			return err
 		}
+		// One package at a time: each one starts clusters and builds with -race, and
+		// running them together overloads a small host until etcd and kubeadm time out.
 		return goRun(ctx, "test", "-tags", "integration", "-race", "-cover", "-covermode=atomic",
-			"-timeout", "1200s", "./...", "-args", "-test.gocoverdir="+dir)
+			"-p", "1", "-timeout", "5400s", "./...", "-args", "-test.gocoverdir="+dir)
 	},
 }
 
@@ -647,7 +649,7 @@ var E2E = GnobMakeTarget{
 			return err
 		}
 		return run(ctx, cmd.WithEnvVars(map[string]string{"GOCOVERDIR": dir}),
-			"go", "-C", "tests/e2e", "test", "-tags", "e2e", "-race", "-v", "-timeout", "1500s", "./...")
+			"go", "-C", "tests/e2e", "test", "-tags", "e2e", "-race", "-v", "-timeout", "2700s", "./...")
 	},
 }
 

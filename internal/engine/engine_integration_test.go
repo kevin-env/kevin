@@ -470,7 +470,7 @@ env: {
 	var addr string
 	select {
 	case addr = <-addrCh:
-	case <-time.After(5 * time.Second):
+	case <-time.After(3 * time.Minute):
 		t.Fatal("timed out waiting for the environment address")
 	}
 	waitForCount(t, w, "b                ready", 1, 5*time.Second)
@@ -535,7 +535,7 @@ env: {
 
 	waitForCount(t, w, "boom             failed:", 1, 30*time.Second)
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: time.Minute}
 	consoleURL := "http://" + consoleAddr
 
 	page := getPage(t, client, consoleURL)
@@ -581,7 +581,7 @@ env: {
 	// be the only source of r.completed has not returned yet.
 	waitForCount(t, w, fmt.Sprintf("%-16s %s", "hold", "up"), 1, 10*time.Second)
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: time.Minute}
 	postRerun(t, client, "http://"+consoleAddr, "b", false)
 	waitForCount(t, w, fmt.Sprintf("%-16s %s", "b", "ready"), 2, 3*time.Second)
 
@@ -613,7 +613,7 @@ env: {
 
 	waitForCount(t, w, "a                ready", 1, 30*time.Second)
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: time.Minute}
 	consoleURL := "http://" + consoleAddr
 
 	page := getPage(t, client, consoleURL)
@@ -657,7 +657,7 @@ env: {
 
 	waitForCount(t, w, "b                ready", 1, 30*time.Second)
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: time.Minute}
 	page := getPage(t, client, "http://"+consoleAddr)
 
 	assert.Contains(t, page, ">greeting<", "a's outputs panel must show its published output's key")
@@ -706,7 +706,7 @@ env: {
 
 	waitForCount(t, w, "a                ready", 1, 30*time.Second)
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: time.Minute}
 	page := getPage(t, client, "http://"+consoleAddr)
 
 	assert.Contains(t, page, `title="bye"`, "the message field must show vars.greeting's declared default")

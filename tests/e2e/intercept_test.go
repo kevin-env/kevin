@@ -32,7 +32,7 @@ env: {
 		label: "S3 Ready"
 		needs: ["fake_s3"]
 		with: {
-			timeout: "15s"
+			timeout: "2m"
 			http: url: "http://${needs.fake_s3.out.host_4566}/"
 		}
 	}

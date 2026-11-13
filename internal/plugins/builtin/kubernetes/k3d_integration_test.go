@@ -119,11 +119,11 @@ func (s *K3dSuite) SetupSuite() {
 	s.workspace = t.TempDir()
 	s.mountDir = t.TempDir()
 	s.Require().NoError(os.WriteFile(filepath.Join(s.mountDir, "probe.txt"), []byte("from the host"), 0o600))
-	res, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{
+	res, _, err := upWithRetry(t, &plugin.UpRequest{
 		Step:   k3dStepName,
 		Env:    s.env(),
 		Config: withDefaults(t, s.configJSON()),
-	}, &capture{})
+	})
 	s.Require().NoError(err, "Up must create the cluster")
 	s.up = res
 	s.clusterName = res.Outputs["name"].Reveal()

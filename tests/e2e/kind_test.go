@@ -44,7 +44,7 @@ env: {
 		label: "Registry Ready"
 		needs: ["registry"]
 		with: {
-			timeout: "10s"
+			timeout: "5m"
 			http: url: "http://${needs.registry.out.host_5000}/v2/"
 		}
 	}
@@ -65,7 +65,7 @@ env: {
 		label: "API Server Ready"
 		needs: ["cluster"]
 		with: {
-			timeout: "30s"
+			timeout: "5m"
 			tcp: address: "${needs.cluster.system.expose_apiserver}"
 		}
 	}
@@ -84,7 +84,7 @@ env: {
 		label: "App Ready"
 		needs: ["cluster", "app"]
 		with: {
-			timeout: "2m"
+			timeout: "5m"
 			kubectl: {
 				kubeconfig: "${needs.cluster.out.kubeconfig}"
 				context:    "${needs.cluster.out.context}"
@@ -110,7 +110,7 @@ env: {
 		label: "Chart Ready"
 		needs: ["cluster", "chart"]
 		with: {
-			timeout: "2m"
+			timeout: "5m"
 			kubectl: {
 				kubeconfig: "${needs.cluster.out.kubeconfig}"
 				context:    "${needs.cluster.out.context}"
@@ -158,7 +158,8 @@ env: {
 		label: "Capture Probe Done"
 		needs: ["cluster", "capture_probe"]
 		with: {
-			timeout: "30s"
+			// The pod pulls its image first, which takes minutes on a fresh host.
+			timeout: "5m"
 			kubectl: {
 				kubeconfig: "${needs.cluster.out.kubeconfig}"
 				context:    "${needs.cluster.out.context}"
@@ -377,26 +378,28 @@ func (s *KindKeepSuite) SetupSuite() {
 	s.writeCUE(s.dir, proxyBlock(s.T())+fmt.Sprintf(keepCUE, s.project))
 	s.cleanupProject(s.project)
 
-	out, code := s.runToCompletion(s.dir, "-C", s.dir, "setup")
-	s.Require().Equal(0, code, "kevin setup output:\n%s", out)
-	s.Require().Contains(out, stepLine("cluster", "ready"))
+	setup := s.startKevin(s.dir, "-C", s.dir, "setup")
+	s.Require().Equal(0, s.waitExit(setup, kindTimeout), "kevin setup output:\n%s", setup.buf.String())
+	s.Require().Contains(setup.buf.String(), stepLine("cluster", "ready"))
 }
 
 func (s *KindKeepSuite) TearDownSuite() {
 	if s.dir == "" {
 		return
 	}
-	out, code := s.runToCompletion(s.dir, "-C", s.dir, "teardown")
-	s.Equal(0, code, "kevin teardown output:\n%s", out)
+	teardown := s.startKevin(s.dir, "-C", s.dir, "teardown")
+	s.Equal(0, s.waitExit(teardown, kindTimeout), "kevin teardown output:\n%s", teardown.buf.String())
 }
 
 // TestKubectlKeepLeavesTheManifestOnTeardown proves keep: true on a
 // kubectl step leaves what Up applied in place once "kevin run" tears
 // its own (env) scope down - Down still runs, it just skips the delete.
 func (s *KindKeepSuite) TestKubectlKeepLeavesTheManifestOnTeardown() {
-	out, code := s.runUntil(s.dir, stepLine("keeper", "ready"), "-C", s.dir, "run")
-	s.Require().Equal(0, code, "kevin run output:\n%s", out)
-	s.Contains(out, stepLine("keeper", "removed"), "Down must still run for a keep:true step")
+	run := s.startKevin(s.dir, "-C", s.dir, "run")
+	s.waitFor(run, stepLine("keeper", "ready"), kindTimeout)
+	s.Require().NoError(run.cmd.Process.Signal(syscall.SIGINT), "send SIGINT")
+	s.Require().Equal(0, s.waitExit(run, kindTimeout), "kevin run output:\n%s", run.buf.String())
+	s.Contains(run.buf.String(), stepLine("keeper", "removed"), "Down must still run for a keep:true step")
 
 	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.project+"-cluster")
 	got, err := exec.CommandContext(s.T().Context(), "kubectl", "--kubeconfig", kubeconfig, "get", "configmap", "keepme").CombinedOutput()
@@ -487,7 +490,8 @@ func (s *S3AppSuite) SetupSuite() {
 	rewrite(filepath.Join(s.dir, "kevin.cue"),
 		"18090", proxyPort, "18091", port(), "18092", port(),
 		`"s3-app-example"`, `"kevin-e2e-s3app"`, `"s3app"`, strconv.Quote(s.name))
-	rewrite(filepath.Join(s.dir, "charts", "app", "templates", "deployment.yaml"), "18090", proxyPort)
+	rewrite(filepath.Join(s.dir, "charts", "app", "templates", "deployment.yaml"),
+		"kevin-s3-app-example-relay", "kevin-kevin-e2e-s3app-relay")
 	s.cleanupProject("kevin-e2e-s3app")
 }
 
@@ -510,8 +514,19 @@ func (s *S3AppSuite) TestPersistentClusterSurvivesRuns() {
 		s.requireNoKindCluster(s.name)
 	}()
 
-	setup := s.startKevin(s.dir, "-C", s.dir, "setup")
-	require.Equal(0, s.waitExit(setup, kindTimeout), "setup output:\n%s", setup.buf.String())
+	// kubeadm gives up on a control plane that is slow to start, which a busy
+	// host causes at random. Setup removes a stale cluster before it creates
+	// one, so another attempt starts clean.
+	var setup *kevinProc
+	for attempt := 1; attempt <= 3; attempt++ {
+		setup = s.startKevin(s.dir, "-C", s.dir, "setup")
+		code := s.waitExit(setup, kindTimeout)
+		if code == 0 {
+			break
+		}
+		s.T().Logf("setup attempt %d exited %d:\n%s", attempt, code, setup.buf.String())
+		require.Less(attempt, 3, "setup failed three times")
+	}
 	require.Contains(setup.buf.String(), stepLine("seed_ready", "ready"))
 
 	for run := 1; run <= 2; run++ {

@@ -12,8 +12,8 @@ spec:
       labels:
         app: app
     spec:
-      # Puts this pod on the node's own network/DNS, so host.docker.internal
-      # resolves the way it already does for a builtin:container step.
+      # Puts this pod on the node's own network/DNS, so the relay's container
+      # name resolves the way it does for a builtin:container step.
       hostNetwork: true
       dnsPolicy: Default
       volumes:
@@ -46,12 +46,14 @@ spec:
               value: us-east-1
             - name: AWS_CA_BUNDLE
               value: /etc/kevin/ca.crt
-            # nothing auto-injects proxy env for a plain pod; 18090 is this
-            # file's own proxy.listen port
+            # nothing auto-injects proxy env for a plain pod. The relay
+            # container is named kevin-<project>-relay on the project network
+            # (the project is s3-app-example in kevin.cue), and serves the
+            # proxy on port 3128 there.
             - name: HTTP_PROXY
-              value: http://host.docker.internal:18090
+              value: http://kevin-s3-app-example-relay:3128
             - name: HTTPS_PROXY
-              value: http://host.docker.internal:18090
+              value: http://kevin-s3-app-example-relay:3128
             - name: NO_PROXY
               value: localhost,127.0.0.1
           volumeMounts:

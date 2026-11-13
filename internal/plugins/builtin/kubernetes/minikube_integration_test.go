@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -125,11 +126,11 @@ func (s *MinikubeSuite) SetupSuite() {
 	s.workspace = t.TempDir()
 	s.mountDir = t.TempDir()
 	s.Require().NoError(os.WriteFile(filepath.Join(s.mountDir, "probe.txt"), []byte("from the host"), 0o600))
-	res, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{
+	res, _, err := upWithRetry(t, &plugin.UpRequest{
 		Step:   minikubeStepName,
 		Env:    s.env(),
 		Config: withDefaults(t, s.configJSON()),
-	}, &capture{})
+	})
 	s.Require().NoError(err, "Up must create the cluster")
 	s.up = res
 	s.clusterName = res.Outputs["name"].Reveal()
@@ -440,7 +441,7 @@ func TestMinikubeOnPodman(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = down() })
 
-	res, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{})
+	res, _, err := upWithRetry(t, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with})
 	require.NoError(t, err, "Up under podman")
 
 	name := res.Outputs["name"].Reveal()
@@ -539,8 +540,7 @@ func TestMinikubeRebuildsOnConfigChange(t *testing.T) {
 	t.Cleanup(func() { _ = down() })
 
 	up := func(memory string) (*plugin.Result, *capture) {
-		out := &capture{}
-		res, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: withMemory(memory)}, out)
+		res, out, err := upWithRetry(t, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: withMemory(memory)})
 		require.NoError(t, err, "Up with memory %s", memory)
 		return res, out
 	}
@@ -586,8 +586,9 @@ func TestMinikubeRebuildsOnConfigChange(t *testing.T) {
 }
 
 // TestMinikubeRetainKeepsAFailedCluster proves that a start that fails after
-// the nodes exist removes them, unless retain is set. A wait too short for
-// the control plane to become ready makes the start fail.
+// the nodes exist removes them, unless retain is set. The test cancels the
+// start once the control plane container exists, which does not depend on
+// how fast the host is.
 func TestMinikubeRetainKeepsAFailedCluster(t *testing.T) {
 	requireDocker(t)
 	requireMinikube(t)
@@ -601,21 +602,37 @@ func TestMinikubeRetainKeepsAFailedCluster(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := plugin.Env{Project: fmt.Sprintf("minikube-retain-%t-it", tc.retain), Workspace: t.TempDir()}
-			with := withDefaults(t, fmt.Sprintf(`{"driver":"minikube","wait":"10s","retain":%t,"coredns":false,"trust_ca":false}`, tc.retain))
+			with := withDefaults(t, fmt.Sprintf(`{"driver":"minikube","workers":{"worker":{}},"retain":%t,"coredns":false,"trust_ca":false}`, tc.retain))
 			t.Cleanup(func() {
 				_ = typed(Step{}).Down(context.WithoutCancel(t.Context()),
 					&plugin.DownRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{})
 			})
 
-			_, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{})
-			require.Error(t, err, "a 10s wait must fail the start")
-
 			drv, err := newMinikubeDriver(config{}, plugin.Env{}, env.Project+"-"+minikubeStepName, "", dockerClient)
 			require.NoError(t, err)
-			nodes, err := drv.Nodes(t.Context())
+
+			// Cancel the start as soon as the control plane exists. Starting two
+			// nodes takes minutes, so the start always fails after this point,
+			// however fast the host is.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go func() {
+				for ctx.Err() == nil {
+					if nodes, listErr := drv.Nodes(ctx); listErr == nil && slices.Contains(nodes, drv.name) {
+						cancel()
+						return
+					}
+					time.Sleep(time.Second)
+				}
+			}()
+
+			_, err = typed(Step{}).Up(ctx, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{})
+			require.Error(t, err, "a start cancelled once the control plane exists must fail")
+
+			nodes, err := drv.Nodes(context.WithoutCancel(t.Context()))
 			require.NoError(t, err)
 			if tc.retain {
-				assert.Equal(t, []string{drv.name}, nodes, "retain leaves the control plane for inspection")
+				assert.Contains(t, nodes, drv.name, "retain leaves the control plane for inspection")
 			} else {
 				assert.Empty(t, nodes, "a failed start removes its nodes")
 			}

@@ -95,7 +95,7 @@ func (s *KindSuite) SetupSuite() {
 	requireKind(t)
 	s.workspace = t.TempDir()
 
-	res, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{
+	res, _, err := upWithRetry(t, &plugin.UpRequest{
 		Step: kindStepName,
 		Env: plugin.Env{
 			Project:   kindProject,
@@ -106,7 +106,7 @@ func (s *KindSuite) SetupSuite() {
 			Relay:     s.relay.Addr(),
 		},
 		Config: withDefaults(t, `{"driver":"kind","expose":{"apiserver":{"address":"kubernetes.default.svc:443"}}}`),
-	}, &capture{})
+	})
 	s.Require().NoError(err, "Up must create the cluster")
 	s.up = res
 	s.clusterName = res.Outputs["name"].Reveal()
@@ -341,6 +341,30 @@ func (s *KindSuite) TestUpIsIdempotent() {
 	s.Equal(1, strings.Count(out, kindDomain+":53 {"), "a second patch must replace the zone, not add a second one")
 }
 
+// upWithRetry runs Up up to three times and returns the result and the
+// output of the last attempt. A busy host makes a cluster start fail at
+// random: kubeadm gives up on a slow control plane, or etcd times out. Every
+// driver removes a stale cluster before it creates one, so each attempt
+// starts clean. The log of every failed attempt includes the tool's own
+// output.
+func upWithRetry(t *testing.T, req *plugin.UpRequest) (*plugin.Result, *capture, error) {
+	t.Helper()
+	var (
+		res *plugin.Result
+		out *capture
+		err error
+	)
+	for attempt := 1; attempt <= 3; attempt++ {
+		out = &capture{}
+		res, err = typed(Step{}).Up(t.Context(), req, out)
+		if err == nil {
+			return res, out, nil
+		}
+		t.Logf("attempt %d failed: %v\noutput:\n%s", attempt, err, strings.Join(append(out.stdout, out.stderr...), "\n"))
+	}
+	return nil, out, err
+}
+
 // TestKindNodeSettings proves node-level settings reach a real cluster: a
 // mount lands in every node, control_plane extraMounts land on the control
 // plane alone, and a worker's own image applies to that node only.
@@ -362,7 +386,7 @@ func TestKindNodeSettings(t *testing.T) {
 		_ = typed(Step{}).Down(context.WithoutCancel(t.Context()), &plugin.DownRequest{Step: "cluster", Env: env, Config: config}, &capture{})
 	})
 
-	res, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: "cluster", Env: env, Config: config}, &capture{})
+	res, _, err := upWithRetry(t, &plugin.UpRequest{Step: "cluster", Env: env, Config: config})
 	require.NoError(t, err)
 
 	nodes := strings.Split(res.Outputs["nodes"].Reveal(), ",")

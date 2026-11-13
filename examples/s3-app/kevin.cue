@@ -97,7 +97,8 @@ setup: {
 		label: "Seed Complete"
 		needs: ["cluster", "seed"]
 		with: {
-			timeout: "90s"
+			// The job's first run pulls the aws-cli image (a few hundred MB) into the cluster.
+			timeout: "300s"
 			kubectl: {
 				kubeconfig: "${needs.cluster.out.kubeconfig}"
 				context:    "${needs.cluster.out.context}"

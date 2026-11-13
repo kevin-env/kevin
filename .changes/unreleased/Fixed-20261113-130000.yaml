@@ -1,0 +1,3 @@
+kind: Fixed
+body: The console draws each dependency arrow on its step's row. Before, an arrow ended above its row when widening the arrow gutter made a step's message wrap onto more lines.
+time: 2026-11-13T13:00:00.000000-08:00

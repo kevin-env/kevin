@@ -65,8 +65,7 @@ func (s *DoSuite) TestDoRunsCommandsAgainstALiveEnvironment() {
 	project := "kevin-e2e-do-container"
 	dir := s.project(project, doContainerCUE)
 
-	p := s.startKevin(dir, "-C", dir, "run")
-	s.waitFor(p, stepLine("b", "ready"), defaultTimeout)
+	p := s.startAndWaitFor(dir, stepLine("b", "ready"), defaultTimeout, "-C", dir, "run")
 
 	out, code := s.runToCompletion(dir, "-C", dir, "do", "whoami")
 	s.Require().Equal(0, code, "output:\n%s", out)

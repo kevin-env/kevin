@@ -1099,6 +1099,8 @@ templ scripts() {
 			document.querySelectorAll('#steps li').forEach(function (li, i) {
 				order[li.id.slice('step-'.length)] = i;
 			});
+			// collect measures every edge from the rows as laid out right now.
+			var collect = function () {
 			var edges = [];
 			document.querySelectorAll('#steps li[data-needs]').forEach(function (li) {
 				// A collapsed group's members are display:none - getClientRects
@@ -1123,11 +1125,22 @@ templ scripts() {
 					});
 				});
 			});
+			return edges;
+			};
 
 			var baseDepth = 14, laneGap = 7;
+			var edges = collect();
 			var laneCount = laneOf(edges);
 			var gutter = baseDepth + Math.max(0, laneCount - 1) * laneGap + 8;
-			steps.style.marginLeft = gutter + 'px';
+			// A new gutter narrows or widens every row, which can rewrap a
+			// step's message and move the rows below it - so measure again
+			// once the margin is in place, or the arrows end where the rows
+			// used to be.
+			if (steps.style.marginLeft !== gutter + 'px') {
+				steps.style.marginLeft = gutter + 'px';
+				edges = collect();
+				laneCount = laneOf(edges);
+			}
 
 			var svgNS = 'http://www.w3.org/2000/svg';
 			var cornerRadius = 4;
