@@ -1,0 +1,3 @@
+kind: Fixed
+body: A kubernetes step waits up to three minutes for CoreDNS to roll out, so a cluster on a busy host no longer fails while CoreDNS is still starting.
+time: 2026-11-15T09:00:00.000000000Z

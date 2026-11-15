@@ -42,7 +42,7 @@ func patchCoreDNS(ctx context.Context, drv driver, allNodes []string, domain, re
 		return fmt.Errorf("kubernetes: restart coredns: %w", err)
 	}
 	if _, err := drv.Kubectl(ctx, "-n", "kube-system", "rollout", "status",
-		"deployment/coredns", "--timeout=60s"); err != nil {
+		"deployment/coredns", "--timeout=180s"); err != nil {
 		return fmt.Errorf("kubernetes: wait for coredns: %w", err)
 	}
 
