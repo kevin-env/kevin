@@ -62,7 +62,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	mf := makefile.New(Default, Generate, Build, PackagePlugin, PublishEchoPlugin, Test, Integration, Lint, Fmt, Tidy, Clean, E2E, Coverage, RelayImage, Release, Docs, DocsServe, DocsCheck, GHPages)
+	mf := makefile.New(Default, Generate, Build, PackagePlugin, PublishEchoPlugin, Test, Integration, Lint, Fmt, Tidy, Clean, E2E, Coverage, RelayImage, ReleasePrepare, ReleasePublish, Docs, DocsServe, DocsCheck, GHPages)
 	mf.Run(context.Background())
 }
 
@@ -360,77 +360,145 @@ const (
 	changelogFile = "CHANGELOG.md"
 )
 
-var Release = GnobMakeTarget{
-	Name: "release",
-	Desc: "cut a version release with GoReleaser",
-	LongDesc: "Usage: `./build/gnob release v1.2.3`. Tags, builds, and\n" +
-		"publishes the release: cross-built kevin, the multi-arch\n" +
-		"kevin-relay image on ghcr.io, and the GitHub release. Requires\n" +
-		"GITHUB_TOKEN (repo + write:packages scope) exported and `docker\n" +
-		"login ghcr.io` already done - gnob does neither for you. Fails\n" +
-		"if .changes/unreleased has no changie entries.",
+// releaseVersionArg returns the one version argument of target, such as v1.2.3.
+func releaseVersionArg(mf *GnobMakefile, target string) (string, error) {
+	args := mf.TargetArgs()
+	if len(args) != 1 || !releaseVersionPattern.MatchString(args[0]) {
+		return "", fmt.Errorf("%s: usage: ./build/gnob %s vX.Y.Z", target, target)
+	}
+	return args[0], nil
+}
+
+// requireCleanTree fails when the working tree has uncommitted changes.
+func requireCleanTree(ctx context.Context, target string) error {
+	var status strings.Builder
+	if err := cmd.ExecOpt(ctx, cmd.WithStdout(&status), "git", "status", "--porcelain").Run(); err != nil {
+		return fmt.Errorf("%s: git status: %w", target, err)
+	}
+	if strings.TrimSpace(status.String()) != "" {
+		return fmt.Errorf("%s: working tree is dirty, commit or stash first", target)
+	}
+	return nil
+}
+
+var ReleasePrepare = GnobMakeTarget{
+	Name: "release-prepare",
+	Desc: "batch the changelog and commit the version files for a release",
+	LongDesc: "Usage: `./build/gnob release-prepare v1.2.3`. Batches\n" +
+		".changes/unreleased into .changes/v1.2.3.md, regenerates CHANGELOG.md,\n" +
+		"writes internal/version/VERSION and docs/site/data/version.yaml, and\n" +
+		"commits them as \"Release v1.2.3\". It makes no tag and pushes nothing:\n" +
+		"run it on a branch, open a pull request, and tag the merged commit.\n" +
+		"Fails if .changes/unreleased has no changie entries.",
 	Body: func(ctx context.Context, mf *GnobMakefile) error {
-		args := mf.TargetArgs()
-		if len(args) != 1 || !releaseVersionPattern.MatchString(args[0]) {
-			return fmt.Errorf("release: usage: ./build/gnob release vX.Y.Z")
+		version, err := releaseVersionArg(mf, "release-prepare")
+		if err != nil {
+			return err
 		}
-		version := args[0]
-
-		if os.Getenv("GITHUB_TOKEN") == "" {
-			return fmt.Errorf("release: GITHUB_TOKEN is not set")
-		}
-
-		var status strings.Builder
-		if err := cmd.ExecOpt(ctx, cmd.WithStdout(&status), "git", "status", "--porcelain").Run(); err != nil {
-			return fmt.Errorf("release: git status: %w", err)
-		}
-		if strings.TrimSpace(status.String()) != "" {
-			return fmt.Errorf("release: working tree is dirty, commit or stash first")
+		if err = requireCleanTree(ctx, "release-prepare"); err != nil {
+			return err
 		}
 
 		if cmd.ExecOpt(ctx, nil, "git", "rev-parse", "--verify", "--quiet", "refs/tags/"+version).Run() == nil {
-			return fmt.Errorf("release: tag %s already exists", version)
+			return fmt.Errorf("release-prepare: tag %s already exists", version)
 		}
 
-		if err := tool(ctx, "changie", "batch", version, "--allow-no-changes=false", "--dry-run"); err != nil {
-			return fmt.Errorf("release: no changie entries to release: %w", err)
+		if err = tool(ctx, "changie", "batch", version, "--allow-no-changes=false", "--dry-run"); err != nil {
+			return fmt.Errorf("release-prepare: no changie entries to release: %w", err)
 		}
 
-		if err := tool(ctx, "changie", "batch", version); err != nil {
-			return fmt.Errorf("release: batch changie entries: %w", err)
+		if err = tool(ctx, "changie", "batch", version); err != nil {
+			return fmt.Errorf("release-prepare: batch changie entries: %w", err)
 		}
-		if err := tool(ctx, "changie", "merge"); err != nil {
-			return fmt.Errorf("release: merge %s: %w", changelogFile, err)
+		if err = tool(ctx, "changie", "merge"); err != nil {
+			return fmt.Errorf("release-prepare: merge %s: %w", changelogFile, err)
 		}
-		releaseNotes := filepath.Join(changesDir, version+".md")
 
-		if err := os.WriteFile(versionFile, []byte(version+"\n"), 0o644); err != nil {
-			return fmt.Errorf("release: write %s: %w", versionFile, err)
+		if err = os.WriteFile(versionFile, []byte(version+"\n"), 0o644); err != nil {
+			return fmt.Errorf("release-prepare: write %s: %w", versionFile, err)
 		}
 		docsVersion := fmt.Sprintf("version: %q\n", strings.TrimPrefix(version, "v"))
-		if err := os.WriteFile(docsVersionFile, []byte(docsVersion), 0o644); err != nil {
-			return fmt.Errorf("release: write %s: %w", docsVersionFile, err)
+		if err = os.WriteFile(docsVersionFile, []byte(docsVersion), 0o644); err != nil {
+			return fmt.Errorf("release-prepare: write %s: %w", docsVersionFile, err)
 		}
-		if err := run(ctx, nil, "git", "add", changesDir, versionFile, docsVersionFile, changelogFile); err != nil {
-			return fmt.Errorf("release: stage release files: %w", err)
+		if err = run(ctx, nil, "git", "add", changesDir, versionFile, docsVersionFile, changelogFile); err != nil {
+			return fmt.Errorf("release-prepare: stage release files: %w", err)
 		}
-		if err := run(ctx, nil, "git", "commit", "-m", "Release "+version); err != nil {
-			return fmt.Errorf("release: commit %s: %w", versionFile, err)
+		if err = run(ctx, nil, "git", "commit", "-m", "Release "+version); err != nil {
+			return fmt.Errorf("release-prepare: commit %s: %w", versionFile, err)
 		}
-		if err := run(ctx, nil, "git", "tag", "-a", version, "-m", "Release "+version); err != nil {
-			return fmt.Errorf("release: create tag %s: %w", version, err)
+		return nil
+	},
+}
+
+var ReleasePublish = GnobMakeTarget{
+	Name: "release-publish",
+	Desc: "publish the release that HEAD is tagged for with GoReleaser",
+	LongDesc: "Usage: `./build/gnob release-publish [dry-run]`. HEAD must carry\n" +
+		"exactly one vX.Y.Z tag, made by hand after release-prepare's commit was\n" +
+		"merged, and the tree must be clean. Builds everything once with no network\n" +
+		"writes, then publishes: cross-built kevin, the multi-arch kevin-relay image\n" +
+		"on ghcr.io, and the GitHub release. With `dry-run` it stops after the\n" +
+		"build. Publishing needs GITHUB_TOKEN (repo + write:packages scope), `docker\n" +
+		"login ghcr.io` and a docker-container buildx builder already in place, and\n" +
+		"the release commit already on GitHub: GoReleaser creates the tag there\n" +
+		"against that commit, so it must exist first. gnob does none of this for you.",
+	Body: func(ctx context.Context, mf *GnobMakefile) error {
+		args := mf.TargetArgs()
+		dryRun := len(args) == 1 && args[0] == "dry-run"
+		if len(args) > 1 || (len(args) == 1 && !dryRun) {
+			return fmt.Errorf("release-publish: usage: ./build/gnob release-publish [dry-run]")
 		}
 
-		if err := tool(ctx, "goreleaser", "release", "--clean", "--skip=publish", "--release-notes", releaseNotes); err != nil {
-			return fmt.Errorf("release: dry-run build failed, nothing pushed, tag %s left local-only: %w", version, err)
+		version, err := releaseTagAtHead(ctx)
+		if err != nil {
+			return err
+		}
+		if err = requireCleanTree(ctx, "release-publish"); err != nil {
+			return err
+		}
+		recorded, err := os.ReadFile(versionFile)
+		if err != nil {
+			return fmt.Errorf("release-publish: read %s: %w", versionFile, err)
+		}
+		if strings.TrimSpace(string(recorded)) != version {
+			return fmt.Errorf("release-publish: %s says %q but HEAD is tagged %s", versionFile, strings.TrimSpace(string(recorded)), version)
+		}
+		releaseNotes := filepath.Join(changesDir, version+".md")
+		if _, err = os.Stat(releaseNotes); err != nil {
+			return fmt.Errorf("release-publish: release notes: %w", err)
 		}
 
-		if err := run(ctx, nil, "git", "push", "origin", "HEAD"); err != nil {
-			return fmt.Errorf("release: push the release commit: %w", err)
+		if err = tool(ctx, "goreleaser", "release", "--clean", "--skip=publish", "--release-notes", releaseNotes); err != nil {
+			return fmt.Errorf("release-publish: build failed, nothing published: %w", err)
+		}
+		if dryRun {
+			return nil
 		}
 
+		if os.Getenv("GITHUB_TOKEN") == "" {
+			return fmt.Errorf("release-publish: GITHUB_TOKEN is not set")
+		}
 		return tool(ctx, "goreleaser", "release", "--clean", "--release-notes", releaseNotes)
 	},
+}
+
+// releaseTagAtHead returns the one release tag that points at HEAD.
+func releaseTagAtHead(ctx context.Context) (string, error) {
+	var out strings.Builder
+	if err := cmd.ExecOpt(ctx, cmd.WithStdout(&out), "git", "tag", "--points-at", "HEAD", "--list", "v*").Run(); err != nil {
+		return "", fmt.Errorf("release-publish: list the tags at HEAD: %w", err)
+	}
+	var versions []string
+	for _, tag := range strings.Fields(out.String()) {
+		if releaseVersionPattern.MatchString(tag) {
+			versions = append(versions, tag)
+		}
+	}
+	if len(versions) != 1 {
+		return "", fmt.Errorf("release-publish: HEAD needs exactly one vX.Y.Z tag, found %d", len(versions))
+	}
+	return versions[0], nil
 }
 
 const (

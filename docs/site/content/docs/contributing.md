@@ -56,7 +56,7 @@ go tool -modfile=tools.mod changie new
 
 Pick a kind (Breaking, Added, Changed, or Fixed) and write one line for a reader of the release notes. The entry lands in `.changes/unreleased/`. Commit it with the change.
 
-`./build/gnob release vX.Y.Z` batches the entries into `.changes/vX.Y.Z.md`, regenerates `CHANGELOG.md`, and uses that file as the GitHub release notes. The release fails when there are no entries. `CHANGELOG.md` is generated, so edit the entries instead.
+`./build/gnob release-prepare vX.Y.Z` batches the entries into `.changes/vX.Y.Z.md`, regenerates `CHANGELOG.md`, and commits them with the version files. `./build/gnob release-publish` then uses that file as the GitHub release notes. The release fails when there are no entries. `CHANGELOG.md` is generated, so edit the entries instead.
 
 ## This site
 

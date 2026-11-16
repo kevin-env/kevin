@@ -64,42 +64,47 @@ goreleaser) are pinned in `tools.mod`/`tools.sum` via Go's tool directive,
 not installed globally.
 
 Add a changie entry (`go tool -modfile=tools.mod changie new`) for each
-user-visible change; `release` batches `.changes/unreleased/` into
+user-visible change; `release-prepare` batches `.changes/unreleased/` into
 `CHANGELOG.md` and the GitHub release notes, and fails if it is empty.
 
+A release has two steps, so that a pull request can carry the version
+change and a maintainer decides when to publish:
+
 ```sh
-GITHUB_TOKEN=$(gh auth token) ./build/gnob release vX.Y.Z
+./build/gnob release-prepare vX.Y.Z   # on a branch; then open a pull request
+./build/gnob release-publish          # on the merged commit, tagged vX.Y.Z
 ```
 
-`release` needs `GITHUB_TOKEN` (repo + `write:packages` scope) exported,
-`docker login ghcr.io` already done, and the active buildx builder on a
-`docker-container` driver (or the containerd image store enabled) - the
-`kevin-relay` image build emits an SBOM attestation, which the plain
-`docker` driver can't produce. Set up once with
-`docker buildx create --name relay-builder --driver docker-container
---bootstrap --use` (or `docker buildx use <existing docker-container
-builder>` if one already exists idle; or enable containerd image storage
-in Docker Desktop/OrbStack's settings instead, which lets the default
-`docker` driver do it too). gnob does none of this for you. It writes and
-commits `internal/version/VERSION` (embedded by `internal/version`, which
+`release-prepare` writes `.changes/vX.Y.Z.md`, regenerates `CHANGELOG.md`,
+writes `internal/version/VERSION` (embedded by `internal/version`, which
 `internal/cmd` reads for `kevin --version` and `internal/relay` reads to
 build the default relay image tag - `ghcr.io/kevin-env/kevin/relay:` +
 that version, or the locally-built `kevin-relay:dev` while still
 unreleased - so both read correctly even from a `go install`/module-proxy
-build, not just a goreleaser one) before tagging, locally only. It then
-does a full local `goreleaser release --clean --skip=publish`
-build (config: `.goreleaser.yaml`, which also sets `-trimpath` and a
+build, not just a goreleaser one) and `docs/site/data/version.yaml`, and
+commits them as "Release vX.Y.Z". It makes no tag and pushes nothing.
+
+A maintainer merges that pull request and tags the merged commit
+`vX.Y.Z`; CI then runs `release-publish`. It needs HEAD to carry exactly
+one `vX.Y.Z` tag, a clean tree, and `internal/version/VERSION` equal to the
+tag. It first does a full `goreleaser release --clean --skip=publish` build
+(config: `.goreleaser.yaml`, which also sets `-trimpath` and a
 commit-derived `mod_timestamp` for reproducible builds) to catch build
-failures with no network writes at all. Only once that succeeds does it
-`git push origin HEAD` - the commit only, no tag: GitHub's release API
-can't attach a release to a commit it's never received, so it has to land
-on the remote before that call, but the tag itself should still only
-exist once the release actually succeeds. `release.target_commitish` in
+failures with no network writes at all; `release-publish dry-run` stops
+there. Only then does it publish. Publishing needs `GITHUB_TOKEN` (repo +
+`write:packages` scope) exported, `docker login ghcr.io` already done, and
+the active buildx builder on a `docker-container` driver (or the
+containerd image store enabled) - the `kevin-relay` image build emits an
+SBOM attestation, which the plain `docker` driver can't produce. Set up
+with `docker buildx create --name relay-builder --driver docker-container
+--bootstrap --use`. gnob does none of this for you. The release commit
+must already be on GitHub: GitHub's release API can't attach a release to
+a commit it has never received. `release.target_commitish` in
 `.goreleaser.yaml` is set to `{{ .FullCommit }}` so GoReleaser creates the
-real `vX.Y.Z` tag against that exact commit as part of publishing -
+`vX.Y.Z` tag on GitHub against that exact commit as part of publishing -
 GoReleaser pushes the `kevin-relay` image before creating the GitHub
 release and aborts on the first failure, so a docker push failure still
-leaves no tag or GitHub release behind.
+leaves no tag or GitHub release on GitHub.
 
 ## Commit Discipline
 
