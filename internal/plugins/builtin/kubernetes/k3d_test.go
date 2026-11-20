@@ -263,6 +263,14 @@ func TestK3dDriverDockerEnv(t *testing.T) {
 		assert.Equal(t, map[string]string{"DOCKER_HOST": "tcp://127.0.0.1:2375"}, got)
 	})
 
+	t.Run("a unix host with no path sets no DOCKER_SOCK", func(t *testing.T) {
+		d := &k3dDriver{rt: hostRuntime{host: "unix://"}}
+
+		got, err := d.dockerEnv(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"DOCKER_HOST": "unix://"}, got)
+	})
+
 	t.Run("no runtime needs no variables", func(t *testing.T) {
 		got, err := (&k3dDriver{}).dockerEnv(t.Context())
 		require.NoError(t, err)

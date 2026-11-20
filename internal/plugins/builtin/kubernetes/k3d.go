@@ -91,8 +91,7 @@ func newK3dDriver(cfg config, env plugin.Env, name, kubeconfig string, rt k3dRun
 // dockerEnv reports the variables that point a k3d call at the engine's Docker
 // API socket, or nothing for an engine on the default one. DOCKER_HOST is the
 // address k3d dials. DOCKER_SOCK is the socket path that k3d mounts into its
-// tools container; without it k3d mounts /var/run/docker.sock, which a
-// rootless engine cannot create as a volume mount point.
+// tools container.
 func (d *k3dDriver) dockerEnv(ctx context.Context) (map[string]string, error) {
 	host, ok := d.rt.(container.DockerAPIHost)
 	if !ok {
@@ -103,6 +102,8 @@ func (d *k3dDriver) dockerEnv(ctx context.Context) (map[string]string, error) {
 		return nil, fmt.Errorf("kubernetes: k3d: %w", err)
 	}
 	env := map[string]string{"DOCKER_HOST": url}
+	// Without DOCKER_SOCK, k3d mounts /var/run/docker.sock, which a rootless
+	// engine cannot create as a volume mount point.
 	if path, isUnix := strings.CutPrefix(url, "unix://"); isUnix && path != "" {
 		env["DOCKER_SOCK"] = path
 	}
