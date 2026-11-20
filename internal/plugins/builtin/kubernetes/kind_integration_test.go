@@ -64,7 +64,7 @@ func TestKindSuite(t *testing.T) {
 func (s *KindSuite) SetupSuite() {
 	t := s.T()
 	requireDocker(t)
-	relaytest.UseDevImage(t)
+	relaytest.UseDevImage(t, plugin.EngineDocker)
 
 	s.network = "kevin-" + kindProject
 	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{

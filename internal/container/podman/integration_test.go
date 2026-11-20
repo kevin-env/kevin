@@ -71,12 +71,19 @@ func TestNetworkConnect(t *testing.T) {
 	require.NoError(t, c.NetworkCreate(t.Context(), network, container.NetworkOptions{}))
 	t.Cleanup(func() { _ = c.NetworkRemove(context.WithoutCancel(t.Context()), network) })
 
+	// Rootless Podman defaults to pasta, which cannot join a second network.
+	// Start on a bridge, as a cluster tool's node does.
+	initial := "kevin-podman-network-connect-test-initial"
+	require.NoError(t, c.NetworkCreate(t.Context(), initial, container.NetworkOptions{}))
+	t.Cleanup(func() { _ = c.NetworkRemove(context.WithoutCancel(t.Context()), initial) })
+
 	name := "kevin-podman-network-connect-test-container"
 	_, err := c.Run(t.Context(), container.RunSpec{
-		Image:  "busybox:stable",
-		Name:   name,
-		Cmd:    []string{"sh", "-c", "sleep 300"},
-		CapAdd: []string{"NET_ADMIN"},
+		Image:   "busybox:stable",
+		Name:    name,
+		Network: initial,
+		Cmd:     []string{"sh", "-c", "sleep 300"},
+		CapAdd:  []string{"NET_ADMIN"},
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Remove(context.WithoutCancel(t.Context()), name) })
@@ -87,6 +94,7 @@ func TestNetworkConnect(t *testing.T) {
 	info, err := c.Inspect(t.Context(), name)
 	require.NoError(t, err)
 	assert.Contains(t, info.IPs, network, "the container must carry an address on the connected network")
+	assert.Contains(t, info.IPs, initial, "the container must keep its address on the initial network")
 
 	gw, err := c.NetworkGateway(t.Context(), network)
 	require.NoError(t, err)

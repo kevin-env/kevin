@@ -88,7 +88,7 @@ func (s *K3dSuite) SetupSuite() {
 	t := s.T()
 	requireDocker(t)
 	requireK3d(t)
-	relaytest.UseDevImage(t)
+	relaytest.UseDevImage(t, plugin.EngineDocker)
 
 	s.network = "kevin-" + k3dProject
 	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{

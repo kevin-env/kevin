@@ -95,7 +95,7 @@ func (s *MinikubeSuite) SetupSuite() {
 	t := s.T()
 	requireDocker(t)
 	requireMinikube(t)
-	relaytest.UseDevImage(t)
+	relaytest.UseDevImage(t, plugin.EngineDocker)
 
 	s.network = "kevin-" + minikubeProject
 	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{
@@ -398,7 +398,7 @@ func TestMinikubeOnPodman(t *testing.T) {
 	if err := client.Available(t.Context()); err != nil {
 		t.Skip("podman is unavailable:", err)
 	}
-	relaytest.UseDevImage(t)
+	relaytest.UseDevImage(t, plugin.EnginePodman)
 
 	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
 	t.Setenv(statedir.ProjectStateDirEnv, t.TempDir())

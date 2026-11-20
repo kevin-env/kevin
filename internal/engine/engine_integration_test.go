@@ -26,6 +26,7 @@ import (
 	"github.com/kevin-env/kevin/internal/statedir"
 	"github.com/kevin-env/kevin/internal/step"
 	"github.com/kevin-env/kevin/internal/ui/mcpserver"
+	"github.com/kevin-env/kevin/plugin"
 )
 
 // requireRelay skips a test when Docker does not answer, then builds the
@@ -33,7 +34,7 @@ import (
 func requireRelay(t *testing.T) {
 	t.Helper()
 	requireDocker(t)
-	relaytest.UseDevImage(t)
+	relaytest.UseDevImage(t, plugin.EngineDocker)
 }
 
 func TestRun(t *testing.T) {

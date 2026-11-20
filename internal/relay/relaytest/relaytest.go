@@ -3,6 +3,7 @@
 package relaytest
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -14,34 +15,57 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kevin-env/kevin/internal/container"
+	"github.com/kevin-env/kevin/internal/container/engines"
 	"github.com/kevin-env/kevin/internal/relay"
+	"github.com/kevin-env/kevin/plugin"
 )
 
-// Tag is the image that Build produces. It matches RelayImageTag in
+// Tag is the docker image that Build produces. It matches RelayImageTag in
 // build/main.go.
 const Tag = "kevin-relay:dev"
 
-var buildOnce = sync.OnceValues(build)
-
-// Build cross-compiles kevin-relay for linux/GOARCH and builds it into Tag,
-// the same way as the relay-image build target. It builds once per test
-// binary, and always from source, so a test never runs an older image that
-// happens to carry the same tag.
-func Build() (string, error) {
-	return buildOnce()
+// TagFor returns the image name that Build produces with engine e.
+func TagFor(e plugin.Engine) string {
+	if e == plugin.EnginePodman {
+		// Podman stores a built image as localhost/<tag>, and the cluster
+		// node keeps that name when it loads the saved archive. The relay
+		// pod never pulls, so it must name the image the same way.
+		return "localhost/" + Tag
+	}
+	return Tag
 }
 
-// UseDevImage builds Tag with Build and points relay.Ref at it for the rest
-// of t. It fails t when the image does not build.
-func UseDevImage(t *testing.T) {
+var (
+	buildDocker = sync.OnceValues(func() (string, error) { return build(plugin.EngineDocker) })
+	buildPodman = sync.OnceValues(func() (string, error) { return build(plugin.EnginePodman) })
+)
+
+// Build builds the relay image from this checkout with engine e, once per
+// engine per test binary, and returns its [TagFor] name. It returns
+// [ErrUnsupportedEngine] when e is neither docker nor podman.
+func Build(e plugin.Engine) (string, error) {
+	switch e {
+	case plugin.EngineDocker:
+		return buildDocker()
+	case plugin.EnginePodman:
+		return buildPodman()
+	default:
+		return "", fmt.Errorf("%w: %d", ErrUnsupportedEngine, e)
+	}
+}
+
+// UseDevImage builds the relay image with engine e and points relay.Ref at
+// it for the rest of t. It fails t when the image does not build.
+func UseDevImage(t *testing.T, e plugin.Engine) {
 	t.Helper()
 
-	tag, err := Build()
+	tag, err := Build(e)
 	require.NoError(t, err)
 	t.Setenv(relay.ImageEnvVar, tag)
 }
 
-func build() (string, error) {
+func build(e plugin.Engine) (string, error) {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		return "", ErrNoRepoRoot
@@ -62,13 +86,15 @@ func build() (string, error) {
 		return "", fmt.Errorf("relaytest: build kevin-relay: %w: %s", err, out)
 	}
 
-	//nolint:gosec // every argument is fixed or derived from this checkout
-	dockerBuild := exec.CommandContext(context.Background(), "docker", "build",
-		"-f", filepath.Join(root, "build", "relay.Dockerfile"),
-		"--build-arg", "TARGETARCH="+runtime.GOARCH,
-		"-t", Tag, dir)
-	if out, err := dockerBuild.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("relaytest: docker build %s: %w: %s", Tag, err, out)
+	tag := TagFor(e)
+	var out bytes.Buffer
+	if err := engines.Of(e).Build(context.Background(), container.BuildSpec{
+		Context:    dir,
+		Dockerfile: filepath.Join(root, "build", "relay.Dockerfile"),
+		Tag:        tag,
+		Args:       map[string]string{"TARGETARCH": runtime.GOARCH},
+	}, &out); err != nil {
+		return "", fmt.Errorf("relaytest: build %s: %w: %s", tag, err, out.String())
 	}
-	return Tag, nil
+	return tag, nil
 }

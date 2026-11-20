@@ -8,3 +8,7 @@ func (e Error) Error() string { return string(e) }
 // ErrNoRepoRoot reports that Build cannot find the repository root to build
 // kevin-relay from.
 const ErrNoRepoRoot = Error("relaytest: cannot locate the repository root")
+
+// ErrUnsupportedEngine reports that Build was asked for an engine it cannot
+// build with.
+const ErrUnsupportedEngine = Error("relaytest: unsupported engine")

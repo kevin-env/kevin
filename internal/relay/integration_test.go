@@ -11,6 +11,7 @@ import (
 	"github.com/kevin-env/kevin/internal/container"
 	"github.com/kevin-env/kevin/internal/relay"
 	"github.com/kevin-env/kevin/internal/relay/relaytest"
+	"github.com/kevin-env/kevin/plugin"
 )
 
 // relayProject names every docker resource that this suite creates. The name
@@ -41,7 +42,7 @@ func (s *RelaySuite) SetupSuite() {
 	if err := dockerClient.Available(t.Context()); err != nil {
 		t.Skip("docker is unavailable:", err)
 	}
-	relaytest.UseDevImage(t)
+	relaytest.UseDevImage(t, plugin.EngineDocker)
 
 	s.network = "kevin-" + relayProject
 	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{
