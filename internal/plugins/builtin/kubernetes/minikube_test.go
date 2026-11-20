@@ -99,6 +99,15 @@ func TestMinikubeDriverStartSpec(t *testing.T) {
 	})
 }
 
+func TestMinikubeKubectlArgsClearTheProxy(t *testing.T) {
+	args := minikubeKubectlArgs([]string{"get", "nodes"})
+
+	assert.Contains(t, args[2], "unset HTTP_PROXY HTTPS_PROXY")
+	assert.Contains(t, args[2], "http_proxy https_proxy")
+	assert.Equal(t, []string{"sh", "-c"}, args[:2])
+	assert.Equal(t, []string{"kubectl", "get", "nodes"}, args[3:])
+}
+
 func TestMinikubeDriverFingerprint(t *testing.T) {
 	t.Run("built from the exact start arguments", func(t *testing.T) {
 		d := &minikubeDriver{name: "demo"}
@@ -507,7 +516,8 @@ func TestMinikubeDriverKubectl(t *testing.T) {
 		assert.Equal(t, "demo", gotNode)
 		assert.Equal(t, []string{
 			"sh", "-c",
-			`exec /var/lib/minikube/binaries/*/kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"`,
+			`unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; ` +
+				`exec /var/lib/minikube/binaries/*/kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"`,
 			"kubectl", "get", "nodes",
 		}, gotArgs)
 	})

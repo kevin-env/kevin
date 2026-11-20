@@ -24,8 +24,10 @@ import (
 const minikubeNodeLabel = "created_by.minikube.sigs.k8s.io"
 
 // minikubeKubectlScript runs the kubectl that minikube installs in a node,
-// whose path holds the Kubernetes version.
-const minikubeKubectlScript = `exec /var/lib/minikube/binaries/*/kubectl --kubeconfig ` + adminKubeconfig + ` "$@"`
+// whose path holds the Kubernetes version. It clears the proxy variables,
+// which a container engine can set in every container.
+const minikubeKubectlScript = `unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; ` +
+	`exec /var/lib/minikube/binaries/*/kubectl --kubeconfig ` + adminKubeconfig + ` "$@"`
 
 // minikubeCLI is the part of the minikube command line that minikubeDriver
 // calls.
