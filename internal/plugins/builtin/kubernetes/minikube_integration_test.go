@@ -85,6 +85,7 @@ func (s *MinikubeSuite) env() plugin.Env {
 		CAPath:    statedir.ForUser().RootCert(),
 		Domain:    minikubeDomain,
 		Relay:     s.relay.Addr(),
+		ProxyEnv:  kevinProxyEnv(s.relay.ProxyEndpoint(), s.network),
 	}
 }
 
@@ -116,7 +117,7 @@ func (s *MinikubeSuite) SetupSuite() {
 		Project:   minikubeProject,
 		Network:   s.network,
 		Domain:    minikubeDomain,
-		ProxyAddr: "127.0.0.1:18080",
+		ProxyAddr: startKevinProxy(t, intermediate, minikubeDomain),
 		Image:     relay.Ref(""),
 		Authority: intermediate,
 	})

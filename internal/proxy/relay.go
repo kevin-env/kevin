@@ -26,20 +26,23 @@ func socks5RelayFromContext(ctx context.Context) (string, bool) {
 }
 
 // dialContext is p.rp's Transport.DialContext, and also what serveUpgrade
-// dials through. For an ordinary route it is a plain TCP dial to addr. For a
-// route that has a Relay, addr is already the
-// real target - forward left r.URL.Host alone - and ctx carries the relay
-// to CONNECT through.
+// and the tunnels dial through. For a route that has a Relay, addr is already
+// the real target - forward left r.URL.Host alone - and ctx carries the relay
+// to CONNECT through. A route without a relay is a plain TCP dial to addr. A
+// request that no route claims goes through dialUnrouted, which honors the
+// proxy variables of the environment.
 func (p *Proxy) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	relay, ok := socks5RelayFromContext(ctx)
-	if !ok {
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
-		if err != nil {
-			return nil, fmt.Errorf("proxy: dial %s: %w", addr, err)
-		}
-		return conn, nil
+	if relay, ok := socks5RelayFromContext(ctx); ok {
+		return dialViaSOCKS5(ctx, network, relay, addr)
 	}
-	return dialViaSOCKS5(ctx, network, relay, addr)
+	if !routedFromContext(ctx) {
+		return p.dialUnrouted(ctx, network, addr)
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, fmt.Errorf("proxy: dial %s: %w", addr, err)
+	}
+	return conn, nil
 }
 
 // dialViaSOCKS5 dials relayAddr and asks it to CONNECT to target. Mirrors

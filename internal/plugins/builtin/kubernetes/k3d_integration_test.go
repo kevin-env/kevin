@@ -78,6 +78,7 @@ func (s *K3dSuite) env() plugin.Env {
 		CAPath:    statedir.ForUser().RootCert(),
 		Domain:    k3dDomain,
 		Relay:     s.relay.Addr(),
+		ProxyEnv:  kevinProxyEnv(s.relay.ProxyEndpoint(), s.network),
 	}
 }
 
@@ -109,7 +110,7 @@ func (s *K3dSuite) SetupSuite() {
 		Project:   k3dProject,
 		Network:   s.network,
 		Domain:    k3dDomain,
-		ProxyAddr: "127.0.0.1:18080",
+		ProxyAddr: startKevinProxy(t, intermediate, k3dDomain),
 		Image:     relay.Ref(""),
 		Authority: intermediate,
 	})

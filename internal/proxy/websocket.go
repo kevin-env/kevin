@@ -50,7 +50,11 @@ func (p *Proxy) serveUpgrade(w http.ResponseWriter, r *http.Request) int {
 		// cert lists.
 		dial = p.dialTLSContext
 	}
-	upstream, err := dial(r.Context(), "tcp", r.URL.Host)
+	// An upgrade is written to the connection in origin form, so an upstream
+	// proxy gets a CONNECT for it: a proxy does not reliably pass the
+	// hop-by-hop Upgrade headers of an absolute-form request. The scheme picks
+	// HTTP_PROXY or HTTPS_PROXY for that CONNECT.
+	upstream, err := dial(withDialScheme(r.Context(), r.URL.Scheme), "tcp", r.URL.Host)
 	if err != nil {
 		log.Ctx(r.Context()).Debug("upgrade dial failed", "host", r.URL.Host, "error", err)
 		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n")

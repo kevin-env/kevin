@@ -17,7 +17,7 @@ func (p *Proxy) tunnelRoute(w http.ResponseWriter, r *http.Request, target Route
 	start := time.Now()
 
 	dialAddr := target.Upstream
-	ctx := r.Context()
+	ctx := withRouted(r.Context())
 	if target.Relay != "" {
 		// The upstream is reachable only through the relay: dialAddr stays the
 		// real target, and the relay itself goes on the context for

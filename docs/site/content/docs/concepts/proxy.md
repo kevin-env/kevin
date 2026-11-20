@@ -44,6 +44,8 @@ By default, the proxy terminates TLS for every host with no route, allowed or no
 
 With `proxy.egress.passthrough: true`, the proxy checks the host in the `CONNECT` request before any TLS. It forwards an allowed host's connection unchanged, and answers a blocked host with `403` in the `CONNECT` response. A client that does not trust the kevin CA can then reach allowed hosts. Routes are not affected.
 
+The outbound connections of the proxy itself follow `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` in the environment of the `kevin` command. A plain HTTP request goes to that proxy as it is. TLS, `passthrough`, and WebSocket connections use `CONNECT`. A route, a loopback address, and a host in `NO_PROXY` are reached directly. See [Use a host HTTP proxy]({{< relref "/docs/guides/proxy-and-egress#use-a-host-http-proxy" >}}).
+
 ## Which traffic reaches the proxy
 
 The relay sends all TCP traffic of a `builtin:container` step on ports 80 and 443 to the proxy, whatever the container resolved and whatever proxy variables it has. See [Relay]({{< relref "/docs/concepts/relay#traffic-capture" >}}). Egress control therefore applies to every container.

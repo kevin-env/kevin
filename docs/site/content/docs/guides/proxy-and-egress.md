@@ -8,6 +8,8 @@ weight: 1
 
 kevin does not change files on your machine, such as `/etc/hosts`. You reach the services of an environment through the kevin proxy.
 
+If your machine reaches the internet only through an HTTP proxy, see [Use a host HTTP proxy](#use-a-host-http-proxy).
+
 ## Set the proxy and console addresses
 
 Every environment file sets both addresses:
@@ -128,6 +130,22 @@ routes: [{host: "db", address: "${needs.db.out.host_5432}", mode: "raw"}]
 ```
 
 The proxy forwards the connection unchanged. A client connects with an HTTP `CONNECT` request to the proxy for `db.kevin.home:5432`.
+
+## Use a host HTTP proxy
+
+If your machine reaches the internet only through an HTTP proxy, set `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` for the `kevin` command:
+
+```sh
+HTTPS_PROXY=http://proxy.example:3128 NO_PROXY=localhost,.corp.example kevin run
+```
+
+The kevin proxy sends its own outbound requests through that proxy, so workloads that use the kevin proxy can reach the internet. The URL of the proxy must start with `http://`.
+
+Some requests do not use it: requests to a route, to a loopback address, and to a host in `NO_PROXY`. The [Proxy]({{< relref "/docs/concepts/proxy#egress-control" >}}) concept page explains how each kind of connection goes through it.
+
+The kevin proxy checks the certificate of a host against the system certificate store of your machine. If your proxy intercepts TLS, make sure that the store trusts the certificate of your proxy.
+
+The console lists each request that the kevin proxy forwards.
 
 ## Related
 

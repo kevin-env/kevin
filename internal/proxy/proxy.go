@@ -28,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -43,6 +44,9 @@ import (
 )
 
 var log = logging.New("proxy")
+
+// schemeHTTP is the URL scheme of a request without TLS.
+const schemeHTTP = "http"
 
 // schemeHTTPS is the URL scheme forward sets when a route's upstream itself
 // speaks TLS.
@@ -173,6 +177,15 @@ type Proxy struct {
 	// changes after.
 	passthrough bool
 
+	// upstreamProxy picks the proxy that an unrouted outbound connection goes
+	// through, from the proxy variables of the environment. New sets it once,
+	// and it never changes after.
+	upstreamProxy func(*url.URL) (*url.URL, error)
+
+	// upstreamHosts holds the host:port of every upstream proxy. A dial to one
+	// of them goes direct: a proxy does not CONNECT to itself.
+	upstreamHosts map[string]struct{}
+
 	mu sync.RWMutex
 
 	// baseAllow is Options.Allow, which no step owns.
@@ -244,11 +257,13 @@ func New(authority *ca.CA, opt Options) (*Proxy, error) {
 		domain:      opt.Domain,
 		deny:        opt.Deny,
 		passthrough: opt.Passthrough,
-		onRecord:    opt.OnRecord,
-		baseAllow:   slices.Clone(opt.Allow),
-		steps:       map[string]stepRules{},
-		h2srv:       &http2.Server{IdleTimeout: idleTimeout},
+
+		onRecord:  opt.OnRecord,
+		baseAllow: slices.Clone(opt.Allow),
+		steps:     map[string]stepRules{},
+		h2srv:     &http2.Server{IdleTimeout: idleTimeout},
 	}
+	p.upstreamProxy, p.upstreamHosts = upstreamProxyFromEnvironment()
 	p.rebuild()
 
 	// A no-op Rewrite: forward already rewrites r.URL (scheme, host) to the
@@ -268,6 +283,10 @@ func New(authority *ca.CA, opt Options) (*Proxy, error) {
 	}
 	transport := defaultTransport.Clone()
 	transport.DialContext = p.dialContext
+	// Plain HTTP goes to the upstream proxy per request (see proxyForRequest).
+	// TLS goes through dialContext, which tunnels with CONNECT. Neither may
+	// send a route's traffic to a proxy, so the transport's own lookup is off.
+	transport.Proxy = p.proxyForRequest
 	transport.DialTLSContext = p.dialTLSContext
 	// The default ErrorHandler writes to stderr, which corrupts the TUI.
 	p.rp = &httputil.ReverseProxy{
@@ -599,6 +618,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if routed {
+		ctx := withRouted(r.Context())
 		// Keep the original Host header. The workload sees the name that the
 		// client asked for, and a virtual host on the upstream still works.
 		if target.Relay != "" {
@@ -607,19 +627,20 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			// address - so Transport's keep-alive pool (keyed off the request
 			// URL) can't confuse two routes that share one relay; carry the
 			// relay itself on the context for dialContext to CONNECT through.
-			r = r.WithContext(withSOCKS5Relay(r.Context(), target.Relay))
+			ctx = withSOCKS5Relay(ctx, target.Relay)
 		}
 		r.URL.Host = target.Upstream
-		r.URL.Scheme = "http"
+		r.URL.Scheme = schemeHTTP
 		if target.TLS {
 			r.URL.Scheme = schemeHTTPS
 			// Carry the name the client actually asked for on the context,
 			// for dialTLSContext to verify the certificate against - r.URL.Host
 			// is the target address, not necessarily a name a cert would list.
-			r = r.WithContext(withTLSServerName(r.Context(), hostOnly(r.Host)))
+			ctx = withTLSServerName(ctx, hostOnly(r.Host))
 		}
+		r = r.WithContext(ctx)
 		host = hostOnly(r.Host)
-		log.Ctx(r.Context()).Debug("routed", "host", target.Host, "upstream", target.Upstream)
+		log.Ctx(ctx).Debug("routed", "host", target.Host, "upstream", target.Upstream)
 	}
 
 	if isUpgrade(r) {
