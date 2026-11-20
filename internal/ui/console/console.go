@@ -139,6 +139,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+api.StatusPath, s.status)
 	mux.HandleFunc("POST "+api.RerunPath, s.apiRerun)
 	mux.HandleFunc("POST /steps/{name}/rerun", s.rerun)
+	mux.HandleFunc("GET /graph", s.graph)
 	mux.HandleFunc("GET /{$}", s.page)
 }
 
@@ -157,6 +158,22 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	v.Browser = browser.Detect(r.UserAgent())
 	if err := Page(v).Render(r.Context(), w); err != nil {
 		log.Ctx(r.Context()).Debug("render the page", "error", err)
+	}
+}
+
+// graph renders the Graph tab with the groups named in the comma-separated
+// open query parameter expanded. The page fetches it again on every step
+// change.
+func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
+	open := map[string]bool{}
+	for name := range strings.SplitSeq(r.URL.Query().Get("open"), ",") {
+		if name != "" {
+			open[name] = true
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := GraphView(layoutGraph(s.store.Snapshot().Steps, open)).Render(r.Context(), w); err != nil {
+		log.Ctx(r.Context()).Debug("render the graph", "error", err)
 	}
 }
 

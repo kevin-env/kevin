@@ -49,10 +49,9 @@ func TestStepItemKinds(t *testing.T) {
 		not  []string
 	}{
 		{
-			name: "a compact step is one muted line",
+			name: "a compact step is a muted row",
 			step: session.Step{Name: "probe", Label: "probe", Compact: true, State: session.Ready, Provider: "builtin", Message: "ok"},
-			want: []string{`class="compact state-ready"`, `class="msg"`},
-			not:  []string{"status-line"},
+			want: []string{`class="row compact state-ready"`, `class="msg"`},
 		},
 		{
 			name: "a plugin with an icon shows it",
@@ -82,7 +81,8 @@ func TestStepItemKinds(t *testing.T) {
 		{
 			name: "a step that reads setup outputs names them",
 			step: session.Step{Name: "web", Label: "web", Needs: []config.Need{{Step: "db"}, {Setup: true, Step: "cluster"}}},
-			want: []string{"reads setup: cluster", `data-needs="db"`},
+			want: []string{"reads setup: cluster"},
+			not:  []string{"reads setup: db"},
 		},
 		{
 			name: "a running step shows a progress bar",
@@ -98,7 +98,7 @@ func TestStepItemKinds(t *testing.T) {
 		{
 			name: "a failed step shows its message and one rerun button",
 			step: session.Step{Name: "web", Label: "web", State: session.Failed, Message: "boom"},
-			want: []string{"boom", "cascade-only"},
+			want: []string{"boom", `class="rerun-failed"`},
 		},
 	}
 	for _, tt := range tests {

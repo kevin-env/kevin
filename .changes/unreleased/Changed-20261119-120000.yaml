@@ -1,0 +1,3 @@
+kind: Changed
+body: The console sidebar shows each step as one row with a state dot, a kind icon, its name, and its state. A progress bar, a message, or a failed step's rerun button goes on a second line. A ready step's rerun controls show when you hover over or focus its row. Dependency arrows are on the Graph tab instead of the sidebar.
+time: 2026-11-19T12:00:00.000000-08:00

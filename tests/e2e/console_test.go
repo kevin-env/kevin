@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -120,7 +119,7 @@ func (s *ConsoleSuite) generateProxyTraffic(dir, proxyAddr string) {
 // machine, skipped when there is none): the parts the HTTP-only
 // ConsoleSuite cannot see, namely client-side rendering and the htmx/SSE
 // updates. It runs the groups environment, which needs no containers. It
-// covers the rerun button and the group sidebar.
+// covers the rerun button, the group sidebar, and the Graph tab.
 //
 // Tier: e2e.
 type ConsoleBrowserSuite struct {
@@ -158,7 +157,7 @@ func (s *ConsoleBrowserSuite) SetupSuite() {
 }
 
 // TestGroupCollapsesAndExpands proves the sidebar's group row hides its
-// members until clicked, and that the dependency arrows get drawn.
+// members until clicked.
 func (s *ConsoleBrowserSuite) TestGroupCollapsesAndExpands() {
 	member := `[id="step-db.primary"]`
 	toggle := `label[for="group-toggle-db"]`
@@ -166,15 +165,96 @@ func (s *ConsoleBrowserSuite) TestGroupCollapsesAndExpands() {
 		chromedp.WaitNotVisible(chromedp.CSS(member)),
 		chromedp.Click(chromedp.CSS(toggle)),
 		chromedp.WaitVisible(chromedp.CSS(member)),
-	))
-	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`#dep-edges path`))))
-	edges, err := chromedp.Run(s.tab, chromedp.Evaluate[int](`document.querySelectorAll('#dep-edges path').length`))
-	s.Require().NoError(err)
-	s.Require().NoError(chromedp.Do(s.tab,
 		chromedp.Click(chromedp.CSS(toggle)),
 		chromedp.WaitNotVisible(chromedp.CSS(member)),
 	))
-	s.Positive(edges, "dependency arrows must be drawn")
+}
+
+// TestGraphTabExpandsAGroup proves the Graph tab draws a group as one box
+// that expands into its members on click or Enter, and collapses again
+// from the button above the graph.
+func (s *ConsoleBrowserSuite) TestGraphTabExpandsAGroup() {
+	group := `#graph .graph-node[data-group="db"]`
+	member := `#graph .graph-node[data-step="db.primary"]`
+	s.T().Cleanup(func() { _, _ = chromedp.Run(s.tab, chromedp.Reload()) })
+	s.Require().NoError(chromedp.Do(s.tab,
+		chromedp.Click(chromedp.CSS(`label[for="tab-graph"]`)),
+		chromedp.WaitVisible(chromedp.CSS(group)),
+		chromedp.Click(chromedp.CSS(group)),
+		chromedp.WaitVisible(chromedp.CSS(member)),
+		chromedp.WaitNotPresent(chromedp.CSS(group)),
+		chromedp.Click(chromedp.CSS(`#graph .graph-collapse[data-group="db"]`)),
+		chromedp.WaitVisible(chromedp.CSS(group)),
+		chromedp.WaitNotPresent(chromedp.CSS(member)),
+		chromedp.Focus(chromedp.CSS(group)),
+		chromedp.KeyEvent("\r"),
+		chromedp.WaitVisible(chromedp.CSS(member)),
+	))
+}
+
+// TestGraphTabCatchesUpWhenOpened proves a step change while another tab
+// shows reaches the Graph tab once it opens.
+func (s *ConsoleBrowserSuite) TestGraphTabCatchesUpWhenOpened() {
+	const record = `window.graphRedraws = 0;
+		new MutationObserver(() => { window.graphRedraws++; })
+			.observe(document.getElementById('panel-graph'), {childList: true});
+		true`
+	redraws := func() int {
+		n, err := chromedp.Run(s.tab, chromedp.Evaluate[int](`window.graphRedraws`))
+		s.Require().NoError(err)
+		return n
+	}
+	lines := func() int {
+		n, err := chromedp.Run(s.tab, chromedp.Evaluate[int](`document.getElementById('log-web').children.length`))
+		s.Require().NoError(err)
+		return n
+	}
+	s.T().Cleanup(func() { _, _ = chromedp.Run(s.tab, chromedp.Reload()) })
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`#step-web.state-ready`))))
+	_, err := chromedp.Run(s.tab, chromedp.Evaluate[bool](record))
+	s.Require().NoError(err)
+	before := lines()
+
+	s.hoverWebRow()
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.Click(chromedp.CSS(`#step-web .split-btn`))))
+	s.Require().Eventually(func() bool { return lines() > before }, defaultTimeout, 100*time.Millisecond,
+		"the rerun must reach the page")
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`#step-web.state-ready`))))
+	s.Zero(redraws(), "the graph waits while its tab is hidden")
+
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.Click(chromedp.CSS(`label[for="tab-graph"]`))))
+	s.Require().Eventually(func() bool { return redraws() > 0 }, defaultTimeout, 100*time.Millisecond,
+		"opening the Graph tab must fetch the graph the hidden tab skipped")
+}
+
+// TestGraphTabRedrawsOnARerun proves the open Graph tab draws itself again
+// when a rerun changes a step, with no page reload, and keeps an expanded
+// group expanded. The rerun is too quick for the redraw to catch the step
+// mid-run, so this checks that a redraw happened and shows the end state.
+func (s *ConsoleBrowserSuite) TestGraphTabRedrawsOnARerun() {
+	const record = `window.graphRedraws = 0;
+		new MutationObserver(() => { window.graphRedraws++; })
+			.observe(document.getElementById('panel-graph'), {childList: true});
+		true`
+	s.Require().NoError(chromedp.Do(s.tab,
+		chromedp.Click(chromedp.CSS(`label[for="tab-graph"]`)),
+		chromedp.Click(chromedp.CSS(`#graph .graph-node[data-group="db"]`)),
+		chromedp.WaitVisible(chromedp.CSS(`#graph .graph-node[data-step="db.primary"]`)),
+	))
+	s.T().Cleanup(func() { _, _ = chromedp.Run(s.tab, chromedp.Reload()) })
+	_, err := chromedp.Run(s.tab, chromedp.Evaluate[bool](record))
+	s.Require().NoError(err)
+
+	s.hoverWebRow()
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.Click(chromedp.CSS(`#step-web .split-btn`))))
+	s.Require().Eventually(func() bool {
+		n, err := chromedp.Run(s.tab, chromedp.Evaluate[int](`window.graphRedraws`))
+		return err == nil && n > 0
+	}, defaultTimeout, 100*time.Millisecond, "the graph must redraw after the rerun")
+	s.Require().NoError(chromedp.Do(s.tab,
+		chromedp.WaitVisible(chromedp.CSS(`#graph .graph-node.state-ready[data-step="web"]`)),
+		chromedp.WaitVisible(chromedp.CSS(`#graph .graph-node[data-step="db.primary"]`)),
+	))
 }
 
 // TestGroupIsCollapsedAgainAfterReload proves an expanded group is not
@@ -190,54 +270,6 @@ func (s *ConsoleBrowserSuite) TestGroupIsCollapsedAgainAfterReload() {
 	))
 }
 
-// TestDependencyArrowsEndOnVisibleRows proves every arrow endpoint sits on
-// the row of a step that is shown, with the group expanded and collapsed: a
-// collapsed group's members are hidden, so no arrow may point at them.
-func (s *ConsoleBrowserSuite) TestDependencyArrowsEndOnVisibleRows() {
-	const arrows = `(() => {
-		const sb = document.getElementById('sidebar').getBoundingClientRect();
-		const rows = [...document.querySelectorAll('#steps li')]
-			.filter(li => li.getClientRects().length > 0)
-			.map(li => { const r = li.getBoundingClientRect(); return r.top - sb.top + r.height / 2; });
-		const ends = [...document.querySelectorAll('#dep-edges circle')].map(c => parseFloat(c.getAttribute('cy')));
-		return JSON.stringify({
-			paths: document.querySelectorAll('#dep-edges path').length,
-			circles: ends.length,
-			stray: ends.filter(y => !rows.some(r => Math.abs(r - y) < 1)).length,
-		});
-	})()`
-	type result struct {
-		Paths   int `json:"paths"`
-		Circles int `json:"circles"`
-		Stray   int `json:"stray"`
-	}
-	read := func() result {
-		var r result
-		raw, err := chromedp.Run(s.tab, chromedp.Evaluate[string](arrows))
-		s.Require().NoError(err)
-		s.Require().NoError(json.Unmarshal([]byte(raw), &r))
-		return r
-	}
-	toggle := `label[for="group-toggle-db"]`
-	member := `[id="step-db.primary"]`
-
-	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`#dep-edges path`))))
-	collapsed := read()
-	s.Positive(collapsed.Paths)
-	s.Equal(2*collapsed.Paths, collapsed.Circles, "every arrow has a dot at each end")
-	s.Zero(collapsed.Stray, "a collapsed group must not leave arrows on hidden members")
-
-	s.Require().NoError(chromedp.Do(s.tab, chromedp.Click(chromedp.CSS(toggle)), chromedp.WaitVisible(chromedp.CSS(member))))
-	s.T().Cleanup(func() { _, _ = chromedp.Run(s.tab, chromedp.Reload()) })
-	s.Require().Eventually(func() bool { return read().Paths > collapsed.Paths }, 5*time.Second, 100*time.Millisecond,
-		"expanding the group must add the arrow from replica to primary")
-	expanded := read()
-	s.Greater(expanded.Paths, collapsed.Paths, "expanding the group must add the arrow from replica to primary")
-	s.Zero(expanded.Stray, "every arrow must end on a visible row once the group is expanded")
-
-	s.Require().NoError(chromedp.Do(s.tab, chromedp.Click(chromedp.CSS(toggle)), chromedp.WaitNotVisible(chromedp.CSS(member))))
-}
-
 // TestStepLogsGrowWithoutAReload proves a rerun's log lines are appended to
 // the step's log panel over SSE: the page is never reloaded.
 func (s *ConsoleBrowserSuite) TestStepLogsGrowWithoutAReload() {
@@ -251,6 +283,7 @@ func (s *ConsoleBrowserSuite) TestStepLogsGrowWithoutAReload() {
 	s.Require().NoError(err)
 	before := lines()
 
+	s.hoverWebRow()
 	s.Require().NoError(chromedp.Do(s.tab,
 		chromedp.WaitVisible(chromedp.CSS(`#step-web .split-btn`)),
 		chromedp.Click(chromedp.CSS(`#step-web .split-btn`)),
@@ -262,6 +295,16 @@ func (s *ConsoleBrowserSuite) TestStepLogsGrowWithoutAReload() {
 	s.Require().NoError(err)
 	s.True(same, "the page must not have reloaded")
 	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`#step-web.state-ready`))))
+}
+
+// hoverWebRow moves the mouse to the center of the web step's sidebar row,
+// the way a user reveals its rerun controls.
+func (s *ConsoleBrowserSuite) hoverWebRow() {
+	xy, err := chromedp.Run(s.tab, chromedp.Evaluate[[]float64](
+		`(() => { const r = document.getElementById('step-web').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`))
+	s.Require().NoError(err)
+	s.Require().Len(xy, 2)
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.MouseEvent(chromedp.MouseMoved, xy[0], xy[1])))
 }
 
 // TestRerunButtonCyclesTheStep proves the sidebar's rerun button posts the
@@ -278,6 +321,7 @@ func (s *ConsoleBrowserSuite) TestRerunButtonCyclesTheStep() {
 	_, err := chromedp.Run(s.tab, chromedp.Evaluate[bool](record))
 	s.Require().NoError(err)
 
+	s.hoverWebRow()
 	s.Require().NoError(chromedp.Do(s.tab,
 		chromedp.WaitVisible(chromedp.CSS(`#step-web .split-btn`)),
 		chromedp.Click(chromedp.CSS(`#step-web .split-btn`)),

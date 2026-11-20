@@ -61,14 +61,6 @@ templ Page(v View) {
 			<div class="layout">
 				<aside id="sidebar">
 					<h2>Steps</h2>
-					<svg id="dep-lines" aria-hidden="true">
-						<defs>
-							<marker id="dep-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
-								<path d="M0,0 L10,5 L0,10 z" style="fill:context-stroke"></path>
-							</marker>
-						</defs>
-						<g id="dep-edges"></g>
-					</svg>
 					<ul id="steps">
 						for _, s := range v.Steps {
 							if s.Group == "" {
@@ -84,6 +76,7 @@ templ Page(v View) {
 				<main>
 					<div class="tabbar">
 						<label for="tab-services">Services</label>
+						<label for="tab-graph">Graph</label>
 						<label for="tab-logs">Logs</label>
 						<label for="tab-proxy">Proxy</label>
 						<label for="tab-mcp">MCP</label>
@@ -96,6 +89,10 @@ templ Page(v View) {
 							}
 							<p class="empty">No services exposed yet - a step shows up here once it publishes a route or address.</p>
 						</div>
+					</section>
+					<input type="radio" name="maintab" id="tab-graph" class="tabinput"/>
+					<section id="panel-graph" class="panel">
+						@GraphView(layoutGraph(v.Steps, nil))
 					</section>
 					<input type="radio" name="maintab" id="tab-logs" class="tabinput"/>
 					<section id="panel-logs" class="panel">
@@ -284,23 +281,10 @@ func stepsByGroup(steps []session.Step) map[string][]session.Step {
 	return m
 }
 
-// sameScopeNeeds returns the entries of needs the sidebar draws a line for -
-// crossScopeNeeds excluded.
-func sameScopeNeeds(needs []config.Need) []string {
-	out := make([]string, 0, len(needs))
-	for _, n := range needs {
-		if !n.Setup {
-			out = append(out, n.Step)
-		}
-	}
-	return out
-}
-
 // crossScopeNeeds returns the setup-scope step names needs reads via
-// ${setup.<name>.out.<key>}, unprefixed. Drawing one of these as a sidebar
-// line would draw an edge into a console the current scope never renders -
-// every step reading the same setup step gets a badge instead, so a setup
-// step with many readers doesn't converge into one cluttered hub.
+// ${setup.<name>.out.<key>}, unprefixed. These name steps in a scope the
+// console never renders, so each reader gets a badge instead of a graph
+// edge.
 func crossScopeNeeds(needs []config.Need) []string {
 	var out []string
 	for _, n := range needs {
@@ -313,9 +297,8 @@ func crossScopeNeeds(needs []config.Need) []string {
 
 // kindIcon marks a step's kind, and draws nothing for an unknown kind.
 templ kindIcon(kind string) {
-	switch kind {
-		case "resource", "action", "probe":
-			@icon(kind)
+	if hasKindIcon(kind) {
+		@icon(kind)
 	}
 }
 
@@ -376,33 +359,29 @@ templ pluginIcon(s session.Step) {
 	}
 }
 
-// StepItem is one step in the sidebar. It replaces itself out of band, thus
-// one message updates one entry. A compact step (a gate for some other
-// resource/action - a probe, or builtin:route) collapses to a single muted
-// line instead of the full card, so the resource/action steps that do the
-// real work keep the visual weight.
+// StepItem is one step's row in the sidebar: a state dot, its name, and
+// its state, with a second line only when there is something to read (a
+// progress bar, a message, a failed step's rerun button). It replaces
+// itself out of band, so one message updates one row. A compact step (a
+// gate for some other step - a probe, or builtin:route) reads muted, so
+// the steps that do the real work keep the visual weight.
 templ StepItem(s session.Step) {
-	if s.Compact {
-		@compactStepItem(s)
-	} else {
-		@fullStepItem(s)
-	}
-}
-
-templ fullStepItem(s session.Step) {
-	<li id={ "step-" + s.Name } hx-swap-oob="true" class={ "state-" + string(s.State) } data-needs={ strings.Join(sameScopeNeeds(s.Needs), ",") }>
+	<li id={ "step-" + s.Name } hx-swap-oob="true" class={ "row", templ.KV("compact", s.Compact), "state-" + string(s.State) }>
+		<span class="state-dot" aria-hidden="true"></span>
+		if s.Kind != "" {
+			<span class={ "kind-mark", "kind-" + s.Kind } title={ s.Kind } role="img" aria-label={ s.Kind }>@kindIcon(s.Kind)</span>
+		} else {
+			<span class="kind-mark"></span>
+		}
 		<span class="name" data-step={ s.Name } onclick="openDetail(this)" title="view details, inputs, and outputs">
 			@pluginIcon(s)
 			{ s.Label }
 		</span>
-		<span class="status-line">
-			if s.Kind != "" {
-				<span class={ "kind-text", "kind-" + s.Kind }>@kindIcon(s.Kind) { s.Kind }</span>
-				<span class="dot">·</span>
-			}
-			<span class="status-text">{ string(s.State) }</span>
+		<span class="row-end">
 			@idempotentBadge(s)
 			@crossScopeBadge(s)
+			<span class="status-text">{ string(s.State) }</span>
+			@readyActions(s)
 		</span>
 		if s.State == session.Running || s.State == session.Removing {
 			@progressBar(s.Name, s.Progress)
@@ -410,7 +389,7 @@ templ fullStepItem(s session.Step) {
 		if s.Message != "" {
 			<span class="msg">{ s.Message }</span>
 		}
-		@rerunActions(s)
+		@failedAction(s)
 	</li>
 }
 
@@ -431,21 +410,6 @@ templ oobProgress(p session.StepProgress) {
 	</hx-partial>
 }
 
-templ compactStepItem(s session.Step) {
-	<li id={ "step-" + s.Name } hx-swap-oob="true" class={ "compact", "state-" + string(s.State) } data-needs={ strings.Join(sameScopeNeeds(s.Needs), ",") }>
-		<span class="name" data-step={ s.Name } onclick="openDetail(this)" title="view details, inputs, and outputs">
-			@pluginIcon(s)
-			{ s.Label }
-		</span>
-		@crossScopeBadge(s)
-		<span class="status-text">{ string(s.State) }</span>
-		if s.Message != "" {
-			<span class="msg">{ s.Message }</span>
-		}
-		@rerunActions(s)
-	</li>
-}
-
 // GroupItem is a step group's own row: a checkbox+label toggle (the same
 // technique the tab bar uses, no JS needed for the show/hide itself) with
 // its members nested inside, collapsed by default. Unlike a plain step's
@@ -453,8 +417,8 @@ templ compactStepItem(s session.Step) {
 // its header (see groupHeader) - so a later state change never re-collapses
 // an already-expanded group by replacing its checkbox out from under it.
 templ GroupItem(s session.Step, members []session.Step) {
-	<li id={ "step-" + s.Name } class="group" data-needs={ strings.Join(sameScopeNeeds(s.Needs), ",") }>
-		<input type="checkbox" id={ "group-toggle-" + s.Name } class="group-toggle" onchange="drawDepLines()"/>
+	<li id={ "step-" + s.Name } class="group">
+		<input type="checkbox" id={ "group-toggle-" + s.Name } class="group-toggle"/>
 		<label for={ "group-toggle-" + s.Name } class="group-header">
 			@groupHeader(s)
 			@crossScopeBadge(s)
@@ -474,7 +438,7 @@ templ groupHeader(s session.Step) {
 	<span id={ "group-header-" + s.Name } hx-swap-oob="true" class={ "group-header-content", "state-" + string(s.State) }>
 		<span class="disclosure">@icon("chevron")</span>
 		<span class="name">{ s.Label }</span>
-		<span class="pill">{ string(s.State) }</span>
+		<span class="status-text">{ string(s.State) }</span>
 		if s.Message != "" {
 			<span class="msg">{ s.Message }</span>
 		}
@@ -491,47 +455,46 @@ templ idempotentBadge(s session.Step) {
 }
 
 // crossScopeBadge marks a step that reads one or more setup-scope steps'
-// outputs, naming them in the tooltip instead of drawing a line for each.
+// outputs, naming them in the tooltip.
 templ crossScopeBadge(s session.Step) {
 	if names := crossScopeNeeds(s.Needs); len(names) > 0 {
-		<span class="badge-cross-scope" title={ "reads setup: " + strings.Join(names, ", ") }>@icon("setup") setup</span>
+		<span class="badge-cross-scope" title={ "reads setup: " + strings.Join(names, ", ") } role="img" aria-label="reads setup">@icon("setup")</span>
 	}
 }
 
-// rerunActions is a step's rerun controls, shown in the sidebar so they
-// stay visible even for a step with no exposed details. A Failed step gets
-// one plain button that always cascades - it has nothing of its own to
-// preserve, only skipped dependents to fill in, so there's no choice to
-// offer. A Ready step gets a split button: the primary action reruns just
-// itself, and a caret (a hidden checkbox + label, the same technique
-// group-toggle already uses - no JS needed) opens a small menu for the
-// cascade option. Any other state has nothing to rerun yet.
-templ rerunActions(s session.Step) {
+// readyActions is a Ready step's rerun controls: a split button whose
+// primary action reruns just this step, and a caret (a hidden checkbox +
+// label, no JS needed) that opens a small menu for the cascade option. It
+// sits over the row's state text and shows on hover or keyboard focus, so
+// a quiet row stays one line. Any other state gets none.
+templ readyActions(s session.Step) {
+	if s.State == session.Ready {
+		<span class="row-actions">
+			<span class="split-controls">
+				<button type="button" class="split-btn" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;false&#34;}" hx-swap="none" title="rerun just this step" aria-label={ "rerun " + s.Label }>@icon("rerun")</button>
+				<label for={ "rerun-menu-" + s.Name } class="split-caret" title="more rerun options">@icon("caret")</label>
+			</span>
+			<!-- Outside .split-controls, as .rerun-menu's own sibling -
+			     "overflow: hidden" clips only the button pair, and the
+			     ":checked ~ .rerun-menu" rule below needs them to share
+			     one parent; the label still reaches this input by id,
+			     position doesn't matter for that. -->
+			<input type="checkbox" id={ "rerun-menu-" + s.Name } class="rerun-menu-toggle" aria-label="more rerun options"/>
+			<span class="rerun-menu">
+				<button type="button" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;false&#34;}" hx-swap="none">@icon("rerun") just this step</button>
+				<button type="button" class="cascade" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;true&#34;}" hx-swap="none">@icon("rerun-all") + idempotent deps</button>
+			</span>
+		</span>
+	}
+}
+
+// failedAction is a Failed step's rerun button, always shown on its row's
+// second line, since a failed row is the one most likely to need it. It
+// always cascades: the step has nothing of its own to preserve, only
+// skipped dependents to fill in, so there's no choice to offer.
+templ failedAction(s session.Step) {
 	if s.State == session.Failed {
-		<div class="rerun-actions">
-			<div class="split cascade-only">
-				<button type="button" class="split-btn" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;true&#34;}" hx-swap="none" title="rerun - also retries the steps this failure skipped">@icon("rerun-all") rerun + skipped</button>
-			</div>
-		</div>
-	} else if s.State == session.Ready {
-		<div class="rerun-actions">
-			<div class="split">
-				<div class="split-controls">
-					<button type="button" class="split-btn" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;false&#34;}" hx-swap="none" title="rerun just this step">@icon("rerun") rerun</button>
-					<label for={ "rerun-menu-" + s.Name } class="split-caret" title="more rerun options">@icon("caret")</label>
-				</div>
-				<!-- Outside .split-controls, as .rerun-menu's own sibling -
-				     "overflow: hidden" clips only the button pair, and the
-				     ":checked ~ .rerun-menu" rule below needs them to share
-				     one parent; the label still reaches this input by id,
-				     position doesn't matter for that. -->
-				<input type="checkbox" id={ "rerun-menu-" + s.Name } class="rerun-menu-toggle" aria-label="more rerun options"/>
-				<div class="rerun-menu">
-					<button type="button" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;false&#34;}" hx-swap="none">@icon("rerun") just this step</button>
-					<button type="button" class="cascade" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;true&#34;}" hx-swap="none">@icon("rerun-all") + idempotent deps</button>
-				</div>
-			</div>
-		</div>
+		<button type="button" class="rerun-failed" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;true&#34;}" hx-swap="none" title="rerun - also retries the steps this failure skipped">@icon("rerun-all") rerun + skipped</button>
 	}
 }
 
@@ -656,6 +619,95 @@ templ StepUpdate(s session.Step) {
 		@stepDetailPanels(s)
 	}
 	@StepCard(s)
+}
+
+// GraphView is the Graph tab: every step as a box, in rows by DAG depth,
+// with its dependencies drawn between them. Clicking a step opens its
+// detail dialog; clicking a collapsed group expands it in place (see
+// toggleGraphGroup in scripts()). The page fetches it again from /graph on
+// every step change, naming the groups it keeps expanded.
+templ GraphView(g graphLayout) {
+	<div id="graph">
+		if len(g.Open) > 0 {
+			<div class="graph-open">
+				for _, grp := range g.Open {
+					<button type="button" class="graph-collapse" data-group={ grp.Name } onclick="toggleGraphGroup(this)" title="collapse this group">
+						@icon("caret")
+						<span>{ grp.Label }</span>
+					</button>
+				}
+			</div>
+		}
+		if len(g.Nodes) == 0 {
+			<p class="empty">No steps yet.</p>
+		} else {
+			<div class="graph-scroll">
+				<svg class="graph" width={ strconv.Itoa(g.Width) } height={ strconv.Itoa(g.Height) } viewBox={ fmt.Sprintf("0 0 %d %d", g.Width, g.Height) } role="img" aria-label="step dependency graph">
+					<defs>
+						<marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+							<path d="M0,0 L10,5 L0,10 z" style="fill:context-stroke"></path>
+						</marker>
+					</defs>
+					for _, e := range g.Edges {
+						<path class={ graphEdgeClass(e) } d={ e.Path } marker-end="url(#graph-arrow)"></path>
+					}
+					for _, n := range g.Nodes {
+						@graphNodeView(n)
+					}
+				</svg>
+			</div>
+		}
+	</div>
+}
+
+// graphNodeView is one box in the Graph tab: a stripe and state word in
+// the step's state color; its kind icon, plugin icon (none for builtin),
+// and label, in the sidebar's order; and a second line for a group's ready
+// count or an expanded member's group. A group's box has a dashed border
+// and expands on click.
+templ graphNodeView(n graphNode) {
+	<g
+		class={ "graph-node", "state-" + string(n.Step.State), templ.KV("graph-group", n.Step.IsGroup) }
+		transform={ fmt.Sprintf("translate(%d %d)", n.X, n.Y) }
+		tabindex="0"
+		if n.Step.IsGroup {
+			data-group={ n.Step.Name }
+			onclick="toggleGraphGroup(this)"
+		} else {
+			data-step={ n.Step.Name }
+			onclick="openDetail(this)"
+		}
+	>
+		if hasKindIcon(n.Step.Kind) {
+			<title>{ n.Step.Label }, { n.Step.Kind } ({ string(n.Step.State) })</title>
+		} else {
+			<title>{ n.Step.Label } ({ string(n.Step.State) })</title>
+		}
+		<rect class="graph-box" width={ strconv.Itoa(graphNodeW) } height={ strconv.Itoa(graphNodeH) } rx="6"></rect>
+		<rect class="graph-stripe" width="3" height={ strconv.Itoa(graphNodeH) } rx="1.5"></rect>
+		if hasKindIcon(n.Step.Kind) {
+			<!-- A nested <svg> ignores a CSS width, so this outer one sizes the
+			     icon with attributes; the icon's own <svg> fills it. -->
+			<svg class={ "graph-kind", "kind-" + n.Step.Kind } x={ strconv.Itoa(graphInset) } y="6" width="14" height="14" viewBox="0 0 16 16">
+				@icon(n.Step.Kind)
+			</svg>
+		}
+		if hasPluginIcon(n.Step) {
+			if len(n.Step.Icon) > 0 {
+				<image class="graph-plugin" href={ templ.SafeURL(iconDataURI(n.Step.Icon)) } x={ strconv.Itoa(graphNameX(n.Step) - graphIconW) } y="6" width="14" height="14">
+					<title>{ n.Step.Provider }</title>
+				</image>
+			} else {
+				<svg class="graph-plugin" x={ strconv.Itoa(graphNameX(n.Step) - graphIconW) } y="6" width="14" height="14" viewBox="0 0 16 16">
+					<title>{ n.Step.Provider }</title>
+					@icon("plugin")
+				</svg>
+			}
+		}
+		<text class="graph-name" x={ strconv.Itoa(graphNameX(n.Step)) } y="17">{ graphName(n.Step) }</text>
+		<text class="graph-sub" x={ strconv.Itoa(graphInset) } y="31">{ graphText(n.Sub, graphSubN) }</text>
+		<text class="graph-state" x={ strconv.Itoa(graphNodeW - 8) } y="31" text-anchor="end">{ string(n.Step.State) }</text>
+	</g>
 }
 
 // LogLine is one line from a step.
@@ -783,24 +835,37 @@ templ styles() {
 		.state-removing .pill, .state-removing .status-text,
 		.state-removed .pill, .state-removed .status-text { color: var(--muted); }
 		.state-skipped .pill, .state-skipped .status-text { color: var(--warn); }
-		/* flex-shrink: 0 - a compact row's flex layout would otherwise
-		   squeeze this below its content's width once the row runs out of
-		   space, wrapping "rerun" under its icon instead of shrinking the
-		   row's other, more flexible content (its name, its message). */
-		.rerun-actions { display: inline-flex; flex-shrink: 0; margin-left: var(--sp-4); }
-		/* .split-controls (not .split itself) clips the button pair into
-		   one rounded pill - .rerun-menu is .split's other child, and an
-		   ancestor's "overflow: hidden" would clip its dropdown too, since
-		   it's positioned relative to .split. */
-		.split { display: inline-flex; position: relative; }
-		.split.cascade-only { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+		/* A ready row's rerun controls sit over its state text, hidden
+		   until the row is hovered or holds focus, so a quiet row stays one
+		   line. opacity, not display: a hidden control must stay reachable
+		   by Tab, and pointer-events: none keeps a click on the state text
+		   from rerunning by accident. .row-actions (not .split-controls) is
+		   the menu's positioning parent, since .split-controls clips its
+		   button pair with "overflow: hidden". */
+		.row-actions {
+			position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+			display: inline-flex; background: var(--bar); opacity: 0; pointer-events: none;
+		}
+		#sidebar li.row:hover .row-actions, #sidebar li.row:focus-within .row-actions,
+		#sidebar li.row:has(.rerun-menu-toggle:checked) .row-actions { opacity: 1; pointer-events: auto; z-index: 1; }
+		/* No hover on a touch screen: show the controls in place of the
+		   state word instead. */
+		@media (hover: none) {
+			.row-actions { position: static; transform: none; opacity: 1; pointer-events: auto; }
+			#sidebar li.state-ready .row-end .status-text { display: none; }
+		}
 		.split-controls { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 		.split-btn {
 			border: none; background: none; color: var(--muted); cursor: pointer; font: inherit;
-			font-size: var(--text-2xs); padding: var(--sp-1) var(--sp-4); white-space: nowrap;
+			font-size: var(--text-2xs); padding: var(--sp-1) var(--sp-3); white-space: nowrap;
 		}
 		.split-btn:hover { color: var(--run); background: var(--pill); }
-		.split.cascade-only .split-btn:hover { color: var(--warn); }
+		.rerun-failed {
+			justify-self: start; margin-top: var(--sp-2); cursor: pointer; font: inherit; font-size: var(--text-2xs);
+			border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--err);
+			padding: var(--sp-1) var(--sp-4); white-space: nowrap;
+		}
+		.rerun-failed:hover { background: var(--pill); }
 		.split-caret {
 			border-left: 1px solid var(--line); color: var(--muted); cursor: pointer;
 			display: flex; align-items: center; padding: var(--sp-1) var(--sp-3);
@@ -813,7 +878,7 @@ templ styles() {
 			border: 1px solid var(--line); border-radius: 6px; padding: var(--sp-2);
 		}
 		.rerun-menu-toggle:checked ~ .rerun-menu { display: flex; }
-		.split:has(.rerun-menu-toggle:focus-visible) .split-caret { outline: 2px solid var(--brand); outline-offset: -2px; }
+		.row-actions:has(.rerun-menu-toggle:focus-visible) .split-caret { outline: 2px solid var(--brand); outline-offset: -2px; }
 		.rerun-menu button {
 			border: none; background: none; color: var(--fg); text-align: left; cursor: pointer; font: inherit;
 			font-size: var(--text-2xs); padding: var(--sp-2) var(--sp-3); border-radius: 4px;
@@ -824,11 +889,7 @@ templ styles() {
 		.kind-action { color: var(--warn); }
 		.kind-probe { color: var(--k-probe); }
 		.badge-idempotent { color: var(--ok); font-size: var(--text-md); margin: 0 var(--sp-3); cursor: default; }
-		.badge-cross-scope {
-			display: inline-flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; white-space: nowrap;
-			color: var(--muted); font-size: var(--text-2xs); border: 1px solid var(--line);
-			border-radius: 4px; padding: 0 var(--sp-3); margin: 0 var(--sp-3); cursor: default;
-		}
+		.badge-cross-scope { color: var(--muted); font-size: var(--text-md); cursor: default; }
 		.scroll { max-height: 22rem; overflow-y: auto; border: 1px solid var(--line);
 		          border-radius: 6px; padding: var(--sp-5); }
 		.line { display: flex; gap: var(--sp-7); white-space: pre-wrap; word-break: break-word; }
@@ -847,69 +908,62 @@ templ styles() {
 
 		/* Layout: a sidebar of steps beside a tabbed main area. */
 		.layout { display: flex; align-items: flex-start; gap: var(--sp-9); margin-top: var(--sp-9); }
-		#sidebar { flex: 0 0 14rem; position: relative; }
-		#sidebar ul { list-style: none; margin: 0 0 0 1.1rem; padding: 0; display: flex; flex-direction: column; gap: var(--sp-5); }
-		#sidebar li {
-			border: 1px solid var(--line); border-left-width: 3px; border-radius: 6px;
-			padding: var(--sp-5) var(--sp-6);
+		#sidebar { flex: 0 0 14rem; min-width: 0; }
+		#sidebar ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+		/* A row: state dot, kind icon, name, then its end (badges, state,
+		   rerun controls) on one line; a bar, message, or failed rerun
+		   button wraps under the name. The kind icon gets its own column,
+		   empty when a step has no kind, so it never truncates with a long
+		   name and every name starts at the same x. */
+		#sidebar li.row {
+			display: grid; grid-template-columns: .9rem 1rem minmax(0, 1fr) auto; align-items: center;
+			column-gap: var(--sp-4); padding: var(--sp-2) var(--sp-4); border-radius: 4px;
 		}
-		/* State reads off the card's left edge instead of a second chip next
-		   to the kind chip - kind and state both stay real words either way,
-		   the color is a bonus cue, never their only carrier. */
-		#sidebar li.state-ready:not(.compact) { border-left-color: var(--ok); }
-		#sidebar li.state-failed:not(.compact) { border-left-color: var(--err); }
-		#sidebar li.state-skipped:not(.compact) { border-left-color: var(--warn); }
-		.status-line { font-size: var(--text-xs); }
-		.status-line .kind-text {
-			text-transform: uppercase; letter-spacing: .05em; font-weight: 600; font-size: var(--text-2xs);
+		#sidebar li.row:hover, #sidebar li.row:focus-within { background: var(--bar); }
+		#sidebar li.row > .bar, #sidebar li.row > .msg, #sidebar li.row > .rerun-failed { grid-column: 3 / -1; }
+		#sidebar .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+		.row-end { position: relative; display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--text-xs); }
+		.kind-mark { display: inline-flex; justify-self: center; font-size: var(--text-xs); }
+		/* State reads off the dot's color and the state word beside it -
+		   the color is a bonus cue, never the only carrier. */
+		.state-dot { width: .55rem; height: .55rem; border-radius: 50%; justify-self: center; background: var(--muted); }
+		.state-pending .state-dot { background: none; border: 1.5px solid var(--muted); }
+		.state-ready .state-dot { background: var(--ok); }
+		.state-running .state-dot { background: var(--run); }
+		.state-failed .state-dot { background: var(--err); }
+		.state-skipped .state-dot { background: var(--warn); }
+		/* A running step's outputs aren't there yet - the pulse marks which
+		   row to watch. */
+		@keyframes step-pulse { 50% { opacity: .3; } }
+		.state-running .state-dot { animation: step-pulse 1.4s ease-in-out infinite; }
+		@media (prefers-reduced-motion: reduce) {
+			.state-running .state-dot { animation: none; }
 		}
-		.status-line .dot { color: var(--muted); margin: 0 .3em; }
-		/* Compact: a gate step (probe, route) - one muted line, no card. The
-		   left padding matches a bordered card's border + padding-left so a
-		   dependency-line's endpoint dot lands beside the text, not on it. */
-		#sidebar li.compact {
-			border: none; border-radius: 0; padding: var(--sp-1) 0 var(--sp-1) var(--sp-6);
-			display: flex; align-items: baseline; gap: var(--sp-4);
-			color: var(--muted); font-size: .85em;
-		}
-		#sidebar li.compact .name { font-weight: 400; }
+		/* Compact: a gate step (probe, route) reads muted. */
+		#sidebar li.compact .name { color: var(--muted); font-size: .9em; }
 		/* Step group: a checkbox+label toggle, collapsed by default, no JS
-		   needed for the show/hide itself - drawDepLines still runs on
-		   toggle since a ":checked" change trips no DOM mutation. A left
-		   accent bar and a bold label set it apart from a plain step card -
-		   not a background tint, which would sit under the header's own
-		   state pill at the same color .pill already uses and hide it. */
-		#sidebar li.group { padding: 0; border-left: 3px solid var(--fg); }
+		   needed for the show/hide itself. */
 		.group-toggle { position: absolute; opacity: 0; pointer-events: none; }
-		.group-header { display: flex; align-items: center; gap: var(--sp-4); cursor: pointer; padding: var(--sp-5) var(--sp-6); }
+		.group-header {
+			display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-4);
+			cursor: pointer; padding: var(--sp-2) var(--sp-4); border-radius: 4px;
+		}
+		.group-header:hover { background: var(--bar); }
 		.group-header-content { display: contents; }
-		.group-header .name { font-weight: 700; }
+		.group-header .disclosure { width: .9rem; text-align: center; }
+		/* The margin skips the rows' kind column, so a group's name lines
+		   up with its siblings' names. */
+		.group-header .name { flex: 1 1 0; min-width: 0; font-weight: 700; margin-left: calc(1rem + var(--sp-4)); }
+		.group-header .badge-cross-scope { order: 1; }
+		.group-header .status-text { order: 2; font-size: var(--text-xs); }
+		.group-header .msg { order: 3; flex-basis: 100%; padding-left: calc(.9rem + 1rem + 2 * var(--sp-4)); }
 		.disclosure { display: inline-block; color: var(--muted); transition: transform .15s; }
 		.group-toggle:checked ~ .group-header .disclosure { transform: rotate(90deg); }
-		#sidebar ul.group-members { display: none; margin: 0; padding: 0 var(--sp-6) var(--sp-5) 1.3rem; }
+		#sidebar ul.group-members { display: none; padding-left: var(--sp-6); }
 		#sidebar .group-toggle:checked ~ ul.group-members { display: flex; }
-		#dep-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-		.dep-edge { fill: none; stroke: var(--muted); stroke-width: 1.5; opacity: .55; }
-		#dep-arrow path { fill: var(--muted); }
-		/* A running step's outputs aren't there yet - the pulse marks which
-		   card to watch, the flowing dashes on its outgoing edges show where
-		   those outputs are headed once it finishes. Not on a compact row
-		   (a gate step) - StepItem already downplays those, a pulse would
-		   fight that. */
-		@keyframes step-pulse {
-			0%, 100% { box-shadow: 0 0 0 0 var(--run); }
-			50% { box-shadow: 0 0 5px 1px var(--run); }
-		}
-		#sidebar li.state-running:not(.compact) { border-left-color: var(--run); animation: step-pulse 2.8s ease-in-out infinite; }
-		@keyframes dep-flow { to { stroke-dashoffset: -16; } }
-		.dep-edge-running { stroke-dasharray: 4 4; stroke-width: 2; opacity: 1; animation: dep-flow .6s linear infinite; }
-		@media (prefers-reduced-motion: reduce) {
-			#sidebar li.state-running, .dep-edge-running { animation: none; }
-		}
-		#sidebar .name { display: block; font-weight: 600; }
 		.plugin-icon { width: 16px; height: 16px; vertical-align: middle; margin-right: var(--sp-3); border-radius: 3px; }
 		.plugin-icon-default { display: inline-block; font-size: var(--text-sm); line-height: 16px; }
-		#sidebar .msg { display: block; color: var(--muted); font-size: var(--text-sm); margin-top: var(--sp-2); }
+		#sidebar .msg { color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
 		main { flex: 1 1 auto; min-width: 0; }
 
 		/* CSS-only tabs: a hidden radio immediately followed by its panel.
@@ -946,6 +1000,41 @@ templ styles() {
 		.log-live-dot { width: .4rem; height: .4rem; border-radius: 999px; background: var(--run); flex: none; margin-right: var(--sp-2); }
 		.log-panels { flex: 1 1 auto; min-width: 0; }
 
+		/* Graph: a box per step, in rows by DAG depth. */
+		.graph-open { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-bottom: var(--sp-5); }
+		.graph-collapse {
+			display: inline-flex; align-items: center; gap: var(--sp-2); cursor: pointer; font: inherit;
+			font-size: var(--text-2xs); color: var(--fg); background: none;
+			border: 1px solid var(--line); border-radius: 6px; padding: var(--sp-1) var(--sp-4);
+		}
+		.graph-collapse:hover { background: var(--pill); }
+		.graph-scroll { overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+		svg.graph { display: block; margin: 0 auto; }
+		.graph-node { cursor: pointer; }
+		.graph-node:focus { outline: none; }
+		.graph-box { fill: var(--bg); stroke: var(--line); }
+		.graph-node:hover .graph-box { stroke: var(--fg); }
+		.graph-node:focus-visible .graph-box { stroke: var(--brand); stroke-width: 2; }
+		.graph-group .graph-box { stroke: var(--muted); stroke-dasharray: 4 3; }
+		.graph-stripe { fill: var(--muted); }
+		.graph-name { fill: var(--fg); font-size: 12px; font-weight: 600; }
+		.graph-kind .icon, .graph-plugin .icon { width: 100%; height: 100%; }
+		svg.graph-plugin { color: var(--muted); }
+		.graph-sub, .graph-state { fill: var(--muted); font-size: 10px; }
+		.state-ready .graph-stripe, .state-ready .graph-state { fill: var(--ok); }
+		.state-running .graph-stripe, .state-running .graph-state { fill: var(--run); }
+		.state-failed .graph-stripe, .state-failed .graph-state { fill: var(--err); }
+		.state-skipped .graph-stripe, .state-skipped .graph-state { fill: var(--warn); }
+		.graph-edge { fill: none; stroke: var(--muted); stroke-width: 1.5; opacity: .6; }
+		/* A running step's outputs are on the way: the dashes flow from it
+		   toward the steps waiting on it. */
+		@keyframes graph-flow { to { stroke-dashoffset: -8; } }
+		.graph-edge-running { stroke: var(--run); opacity: 1; stroke-dasharray: 4 4; animation: graph-flow .6s linear infinite; }
+		.graph-edge-blocked { stroke: var(--err); stroke-dasharray: 2 3; }
+		@media (prefers-reduced-motion: reduce) {
+			.graph-edge-running { animation: none; }
+		}
+
 		/* Services: a card per step, hidden until it has a route. */
 		.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: var(--sp-7); }
 		.cards .empty { display: none; grid-column: 1 / -1; color: var(--muted); font-size: var(--text-sm); }
@@ -980,7 +1069,7 @@ templ styles() {
 		.copy-btn .icon-check, .copy-btn.copied .icon-copy { display: none; }
 		.copy-btn.copied .icon-check { display: block; }
 		.icon-warn, .icon { width: 1em; height: 1em; vertical-align: -.125em; }
-		.split-btn, .rerun-menu button, .badge-cross-scope { display: inline-flex; align-items: center; gap: var(--sp-2); }
+		.split-btn, .rerun-failed, .rerun-menu button, .badge-cross-scope { display: inline-flex; align-items: center; gap: var(--sp-2); }
 		.split-caret .icon, .dialog-close .icon { display: block; }
 		.dialog-close .icon { width: 1rem; height: 1rem; }
 		.plugin-icon-default .icon { display: block; width: 16px; height: 16px; }
@@ -1024,176 +1113,87 @@ templ scripts() {
 		}
 
 		// openDetail shows el's step's detail dialog - el carries the step
-		// name in data-step (the sidebar row's name span, or the card's h3).
+		// name in data-step (the sidebar row's name span, the card's h3, or
+		// a Graph tab box).
 		function openDetail(el) {
 			var dlg = document.getElementById('detail-' + el.getAttribute('data-step'));
 			if (dlg) dlg.showModal();
 		}
 
-		// colorFor picks a color for a step by its position in the sidebar,
-		// so every arrow leaving that step reads as the same color wherever
-		// it lands. Stepping by the golden angle (~137.5deg) spreads however
-		// many steps there are around the whole hue circle with no two
-		// adjacent indices landing near each other - unlike hashing the
-		// name, which can clash by chance for a small, arbitrary set of
-		// names (it did: three short names once landed within a few tens of
-		// degrees of each other, all reading as "reddish").
-		function colorFor(index) {
-			return 'hsl(' + ((index * 137.508) % 360) + ', 70%, 55%)';
-		}
-
-		// laneOf assigns each edge the lowest lane number whose last edge
-		// already ended above this one's start, so only edges whose y-spans
-		// actually overlap end up in different lanes (classic greedy
-		// interval-graph coloring, same idea as a calendar laying out
-		// overlapping events side by side) - except a lane already carrying
-		// the same source stays available regardless of overlap: same
-		// source means same color, so several edges fanning out of one step
-		// (e.g. a cluster step that a handful of others all need) share one
-		// trunk and read as one line splitting, rather than each claiming
-		// its own lane just because they all start at the same point.
-		function laneOf(edges) {
-			var laneEnds = [];
-			var laneSources = [];
-			edges.sort(function (a, b) { return a.lo - b.lo || a.hi - b.hi; });
-			edges.forEach(function (e) {
-				var lane = 0;
-				while (lane < laneEnds.length && laneEnds[lane] > e.lo + 2 && laneSources[lane] !== e.source) lane++;
-				e.lane = lane;
-				laneEnds[lane] = Math.max(laneEnds[lane] || 0, e.hi);
-				laneSources[lane] = e.source;
-			});
-			return laneEnds.length;
-		}
-
-		// phaseDelay pins a CSS animation to wall-clock time instead of
-		// element age: drawDepLines rebuilds every dep-edge <path> from
-		// scratch on every call, which would otherwise restart a running
-		// edge's flow animation from 0% before it ever completes a cycle.
-		// A negative delay of "now mod duration" starts the fresh path at
-		// the phase the old one would be at right now. Reads the duration
-		// back from el's own computed style, so styles() stays the only
-		// place that names it.
-		function phaseDelay(el) {
-			var ms = parseFloat(getComputedStyle(el).animationDuration) * 1000;
-			return (-(Date.now() % ms)) + 'ms';
-		}
-
-		// runningEl returns the element that actually carries a step's
-		// state-* class: a plain step's own <li>, or - since GroupItem
-		// never replaces its outer <li>, only groupHeader's nested span -
-		// a group's header content.
-		function runningEl(li) {
-			return li.classList.contains('group') ? li.querySelector('.group-header-content') : li;
-		}
-
-		function drawDepLines() {
-			var g = document.getElementById('dep-edges');
-			var sidebar = document.getElementById('sidebar');
-			var steps = document.getElementById('steps');
-			if (!g || !sidebar || !steps) return;
-			var sbRect = sidebar.getBoundingClientRect();
-			g.innerHTML = '';
-
-			var order = {};
-			document.querySelectorAll('#steps li').forEach(function (li, i) {
-				order[li.id.slice('step-'.length)] = i;
-			});
-			// collect measures every edge from the rows as laid out right now.
-			var collect = function () {
-			var edges = [];
-			document.querySelectorAll('#steps li[data-needs]').forEach(function (li) {
-				// A collapsed group's members are display:none - getClientRects
-				// is empty for one, and its getBoundingClientRect would
-				// otherwise measure as a zero-sized box pinned at (0,0),
-				// drawing an edge far off in the corner instead of skipping it.
-				if (li.getClientRects().length === 0) return;
-				var needs = li.getAttribute('data-needs');
-				if (!needs) return;
-				var tRect = li.getBoundingClientRect();
-				var ty = tRect.top - sbRect.top + tRect.height / 2;
-				needs.split(',').forEach(function (name) {
-					if (!name) return;
-					var src = document.getElementById('step-' + name);
-					if (!src || src.getClientRects().length === 0) return;
-					var sRect = src.getBoundingClientRect();
-					var sy = sRect.top - sbRect.top + sRect.height / 2;
-					var re = runningEl(src);
-					edges.push({
-						sy: sy, ty: ty, lo: Math.min(sy, ty), hi: Math.max(sy, ty), source: order[name],
-						running: !!(re && re.classList.contains('state-running')),
-					});
-				});
-			});
-			return edges;
-			};
-
-			var baseDepth = 14, laneGap = 7;
-			var edges = collect();
-			var laneCount = laneOf(edges);
-			var gutter = baseDepth + Math.max(0, laneCount - 1) * laneGap + 8;
-			// A new gutter narrows or widens every row, which can rewrap a
-			// step's message and move the rows below it - so measure again
-			// once the margin is in place, or the arrows end where the rows
-			// used to be.
-			if (steps.style.marginLeft !== gutter + 'px') {
-				steps.style.marginLeft = gutter + 'px';
-				edges = collect();
-				laneCount = laneOf(edges);
-			}
-
-			var svgNS = 'http://www.w3.org/2000/svg';
-			var cornerRadius = 4;
-			// SVG paints in document order, so draw running edges last to keep
-			// them on top.
-			edges.filter(function (e) { return !e.running; }).concat(edges.filter(function (e) { return e.running; })).forEach(function (e) {
-				// depth is constant per lane - every edge in lane N sits at
-				// the same x, whatever its own span, so a lane reads as one
-				// straight track rather than wobbling in from edge to edge.
-				var depth = baseDepth + e.lane * laneGap;
-				var x = gutter - depth;
-				var color = colorFor(e.source);
-				var path = document.createElementNS(svgNS, 'path');
-				path.setAttribute('class', e.running ? 'dep-edge dep-edge-running' : 'dep-edge');
-				path.setAttribute('marker-end', 'url(#dep-arrow)');
-				path.style.stroke = color;
-				// Rounded elbow, not the old diagonal in/straight/diagonal-out
-				// shape - that one kinked backward whenever sy and ty landed
-				// close together; r just shrinks to fit instead.
-				var dir = e.ty >= e.sy ? 1 : -1;
-				var r = Math.min(cornerRadius, depth, Math.abs(e.ty - e.sy) / 2);
-				path.setAttribute('d', 'M' + gutter + ',' + e.sy +
-					' L' + (x + r) + ',' + e.sy +
-					' Q' + x + ',' + e.sy + ' ' + x + ',' + (e.sy + dir * r) +
-					' L' + x + ',' + (e.ty - dir * r) +
-					' Q' + x + ',' + e.ty + ' ' + (x + r) + ',' + e.ty +
-					' L' + gutter + ',' + e.ty);
-				g.appendChild(path);
-				if (e.running) {
-					// Every call rebuilds every path from scratch, so this one
-					// would otherwise restart mid-flow on every redraw too.
-					// Appended first: getComputedStyle needs it connected to
-					// resolve animation-duration from the stylesheet.
-					path.style.animationDelay = phaseDelay(path);
+		// refreshGraph fetches the Graph tab again with the groups in open
+		// (comma-separated) expanded, or the ones already expanded when
+		// open is omitted. The server lays the graph out, so a state change
+		// re-renders all of it. While another tab is showing, it only marks
+		// the graph stale, and selecting the Graph tab fetches it then.
+		// graphOpen is the expanded groups, kept here rather than read back
+		// from the DOM, so a refresh sent before a click's own response
+		// lands still asks for the groups the click opened. graphSeq drops
+		// any response older than the latest request.
+		var graphStale = false, graphTimer, graphOpen = [], graphSeq = 0;
+		function refreshGraph() {
+			var tab = document.getElementById('tab-graph');
+			if (tab && !tab.checked) { graphStale = true; return; }
+			graphStale = false;
+			var seq = ++graphSeq;
+			fetch('/graph?open=' + encodeURIComponent(graphOpen.join(','))).then(function (r) {
+				return r.ok ? r.text() : null;
+			}).then(function (html) {
+				var cur = document.getElementById('graph');
+				if (html === null || !cur || seq !== graphSeq) return;
+				// The swap replaces every box, so put keyboard focus back
+				// on the box that had it.
+				var f = document.activeElement;
+				var key = f && cur.contains(f) && (f.getAttribute('data-step') ? '[data-step="' + f.getAttribute('data-step') + '"]' :
+					f.getAttribute('data-group') ? '[data-group="' + f.getAttribute('data-group') + '"]' : null);
+				cur.outerHTML = html;
+				if (key) {
+					var again = document.querySelector('#graph ' + key);
+					if (again) again.focus();
 				}
-				// A dot at each end anchors the eye on where a line starts
-				// and ends, independent of how tangled the routing between
-				// them gets - same color as the line itself.
-				[e.sy, e.ty].forEach(function (y) {
-					var dot = document.createElementNS(svgNS, 'circle');
-					dot.setAttribute('class', 'dep-node');
-					dot.setAttribute('cx', gutter);
-					dot.setAttribute('cy', y);
-					dot.setAttribute('r', 3);
-					dot.style.fill = color;
-					g.appendChild(dot);
+				// A fresh path would restart its flow animation at 0% on
+				// every refresh; a negative delay of "now mod duration"
+				// keeps it at the phase it was already in.
+				document.querySelectorAll('#graph .graph-edge-running').forEach(function (p) {
+					var ms = parseFloat(getComputedStyle(p).animationDuration) * 1000;
+					if (ms > 0) p.style.animationDelay = (-(Date.now() % ms)) + 'ms';
 				});
-			});
+			}).catch(function () {});
 		}
-		document.addEventListener('DOMContentLoaded', drawDepLines);
-		window.addEventListener('resize', drawDepLines);
+		function toggleGraphGroup(el) {
+			var name = el.getAttribute('data-group');
+			var i = graphOpen.indexOf(name);
+			if (i < 0) graphOpen.push(name); else graphOpen.splice(i, 1);
+			refreshGraph();
+		}
+		// stepChanged reports whether a sidebar mutation is a step change
+		// the graph shows - not a progress tick, which replaces only a
+		// row's bar, many times a second.
+		function stepChanged(m) {
+			var inBar = function (n) { return n.nodeType === 1 && (n.classList.contains('bar') || n.closest('.bar')); };
+			if (inBar(m.target)) return false;
+			if (m.type !== 'childList') return true;
+			var nodes = Array.prototype.slice.call(m.addedNodes).concat(Array.prototype.slice.call(m.removedNodes));
+			return !nodes.every(function (n) { return n.nodeType !== 1 || inBar(n); });
+		}
 		document.addEventListener('DOMContentLoaded', function () {
-			new MutationObserver(drawDepLines).observe(document.getElementById('steps'), { childList: true, subtree: true });
+			// Every step change lands in the sidebar as an out of band swap,
+			// which htmx may apply by morphing the row in place: a state
+			// change can then show up only as a new class.
+			new MutationObserver(function (ms) {
+				if (!ms.some(stepChanged)) return;
+				clearTimeout(graphTimer);
+				graphTimer = setTimeout(refreshGraph, 150);
+			}).observe(document.getElementById('steps'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+			document.getElementById('tab-graph').addEventListener('change', function () {
+				if (graphStale) refreshGraph();
+			});
+		});
+		// An SVG box has no click() of its own, so Enter on a focused one
+		// dispatches the click its onclick handles.
+		document.addEventListener('keydown', function (e) {
+			if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('graph-node')) {
+				e.target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+			}
 		});
 
 		// syncActiveLabels marks each radio group's checked input's own

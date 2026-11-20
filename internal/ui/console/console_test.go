@@ -92,7 +92,6 @@ func TestPage(t *testing.T) {
 		assert.Contains(t, body, "hello")
 		assert.Contains(t, body, "/static/htmx.min.js")
 		assert.Contains(t, body, "demo")
-		assert.Contains(t, body, `id="dep-lines"`, "the sidebar needs the svg overlay for dependency lines")
 	})
 
 	t.Run("gives a running step's progress bar a stable id, hidden until an estimate exists", func(t *testing.T) {
@@ -110,7 +109,7 @@ func TestPage(t *testing.T) {
 		assert.Contains(t, body, `class="bar bar-hidden"`, "no estimate yet, so the bar stays hidden rather than showing 0%")
 	})
 
-	t.Run("emits the running-step pulse and dep-line flow animations", func(t *testing.T) {
+	t.Run("emits the running-step pulse animation", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
 
@@ -118,9 +117,7 @@ func TestPage(t *testing.T) {
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 
 		body := rec.Body.String()
-		assert.Contains(t, body, "step-pulse", "a running step's card must carry the pulse animation")
-		assert.Contains(t, body, "dep-edge-running", "a dep line from a running step must carry the flow animation")
-		assert.Contains(t, body, "function phaseDelay", "a swapped-in node must pin its animation to wall-clock phase, not restart at 0%")
+		assert.Contains(t, body, "step-pulse", "a running step's state dot must carry the pulse animation")
 	})
 
 	t.Run("a sensitive detail is masked but stays copyable", func(t *testing.T) {
@@ -145,21 +142,7 @@ func TestPage(t *testing.T) {
 		assert.NotContains(t, body, ">hunter2<", "a sensitive value must not render as visible text")
 	})
 
-	t.Run("a step item carries needs for the dependency lines", func(t *testing.T) {
-		store := session.NewStore()
-		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "a"})
-		store.AddStep(session.Step{Name: "b", Needs: []config.Need{{Step: "a"}}})
-
-		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
-
-		body := rec.Body.String()
-		assert.Contains(t, body, `data-needs="a"`, "the js reads this to draw a line from b to a")
-		assert.Contains(t, body, `data-needs=""`, "a step with no dependencies still carries the attribute, just empty")
-	})
-
-	t.Run("a cross-scope need gets a badge, not a dependency line", func(t *testing.T) {
+	t.Run("a cross-scope need gets a badge", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
 		store.AddStep(session.Step{Name: "a"})
@@ -171,8 +154,7 @@ func TestPage(t *testing.T) {
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 
 		body := rec.Body.String()
-		assert.Contains(t, body, `data-needs="a"`, "a same-scope need still draws a line")
-		assert.NotContains(t, body, "setup.cluster", "the setup step's own DAG name must not carry into a dependency line the console can never resolve")
+		assert.NotContains(t, body, "setup.cluster", "the badge names the setup step by its own name, not its DAG name")
 		assert.Equal(t, 3, strings.Count(body, `class="badge-cross-scope" title="reads setup: cluster"`),
 			"a full step, a compact step, and a group must each get one badge naming the setup step they read")
 	})
@@ -190,7 +172,7 @@ func TestPage(t *testing.T) {
 		assert.Contains(t, body, `<li id="step-db" class="group"`, "the group gets its own collapsible row")
 		assert.Contains(t, body, `id="group-header-db"`)
 		assert.Contains(t, body, `<li id="step-db.primary"`, "a member nests inside its group's row")
-		assert.Contains(t, body, `<input type="checkbox" id="group-toggle-db" class="group-toggle" onchange="drawDepLines()">`,
+		assert.Contains(t, body, `<input type="checkbox" id="group-toggle-db" class="group-toggle">`,
 			"collapsed by default: the toggle carries no checked attribute")
 		assert.Equal(t, 1, strings.Count(body, `id="step-db.primary"`), "a member never appears a second time at the top level")
 		assert.NotContains(t, body, `id="detail-db"`, "a group's own row has no plugin behind it, so it gets no detail dialog")
@@ -315,7 +297,7 @@ func TestStepDetailDialog(t *testing.T) {
 }
 
 func TestStepItem(t *testing.T) {
-	t.Run("a step's kind and state render as plain text, not chips", func(t *testing.T) {
+	t.Run("a step is one row: state dot, kind mark, name, state text", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
 		store.AddStep(session.Step{Name: "web", Kind: "resource"})
@@ -326,11 +308,71 @@ func TestStepItem(t *testing.T) {
 
 		body := rec.Body.String()
 		sidebarItem := body[strings.Index(body, `<li id="step-web"`):strings.Index(body, `</li>`)]
-		assert.Contains(t, sidebarItem, `class="status-line"`)
-		assert.Contains(t, sidebarItem, `class="kind-text kind-resource"`)
+		assert.Contains(t, sidebarItem, `class="row state-ready"`)
+		assert.Contains(t, sidebarItem, `class="state-dot"`)
+		kind := strings.Index(sidebarItem, `class="kind-mark kind-resource" title="resource"`)
+		name := strings.Index(sidebarItem, `class="name"`)
+		require.NotEqual(t, -1, kind)
+		assert.Less(t, kind, name, "the kind mark comes before the name, so a long name never cuts it off")
 		assert.Contains(t, sidebarItem, `class="status-text"`)
 		assert.NotContains(t, sidebarItem, `class="pill`,
-			"the sidebar's kind/state chips are gone in favor of plain text - the Services tab's own card still uses .pill")
+			"the sidebar uses plain text for state - the Services tab's own card still uses .pill")
+	})
+}
+
+func TestGraph(t *testing.T) {
+	store := session.NewStore()
+	s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
+	store.AddStep(session.Step{Name: "db", Label: "Database", Kind: "group", IsGroup: true})
+	store.AddStep(session.Step{Name: "db.primary", Label: "Primary", Group: "db"})
+	store.AddStep(session.Step{Name: "web", Kind: "resource", Provider: "builtin", Needs: []config.Need{{Step: "db"}}})
+	store.AddStep(session.Step{Name: "cache", Provider: "acme", Icon: []byte("\x89PNG\r\n\x1a\n")})
+	get := func(t *testing.T, target string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", target, nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		return rec.Body.String()
+	}
+
+	t.Run("the page has a Graph tab with groups collapsed", func(t *testing.T) {
+		body := get(t, "/")
+		assert.Contains(t, body, `<label for="tab-graph">Graph</label>`)
+		_, graph, found := strings.Cut(body, `<div id="graph"`)
+		require.True(t, found)
+		assert.Contains(t, graph, `data-group="db" onclick="toggleGraphGroup(this)"`)
+		assert.NotContains(t, graph, `data-step="db.primary"`, "a collapsed group's member gets no box of its own")
+		assert.Contains(t, graph, `class="graph-kind kind-resource"`, "a step's kind shows as its icon")
+		assert.NotContains(t, graph, ">resource<", "the icon stands in for the kind's name")
+	})
+
+	t.Run("a plugin's icon sits before its box's label, builtin gets none", func(t *testing.T) {
+		body := get(t, "/graph")
+		_, cache, found := strings.Cut(body, `data-step="cache"`)
+		require.True(t, found)
+		cache, _, _ = strings.Cut(cache, "</g>")
+		assert.Contains(t, cache, `<image class="graph-plugin" href="data:image/png;base64,`)
+		assert.Contains(t, cache, `x="12" y="6"`, "with no kind icon, the plugin icon takes the first slot")
+		assert.Contains(t, cache, `<text class="graph-name" x="30"`)
+		assert.Contains(t, cache, "<title>acme</title>")
+
+		_, web, found := strings.Cut(body, `data-step="web"`)
+		require.True(t, found)
+		web, _, _ = strings.Cut(web, "</g>")
+		assert.NotContains(t, web, "graph-plugin")
+	})
+
+	t.Run("open expands the named groups", func(t *testing.T) {
+		body := get(t, "/graph?open=db")
+		assert.Contains(t, body, `data-step="db.primary" onclick="openDetail(this)"`)
+		assert.Contains(t, body, `class="graph-collapse" data-group="db"`)
+		assert.Contains(t, body, "<span>Database</span>")
+	})
+
+	t.Run("an unknown name in open is ignored", func(t *testing.T) {
+		body := get(t, "/graph?open=nope,,db")
+		assert.Contains(t, body, `data-step="db.primary"`)
+		assert.NotContains(t, body, `data-group="nope"`)
 	})
 }
 
@@ -350,7 +392,7 @@ func TestRerunActions(t *testing.T) {
 		assert.Contains(t, body, "+ idempotent deps", "the cascade option lives in the menu, not a second visible button")
 	})
 
-	t.Run("a failed step gets one plain cascade button, no menu", func(t *testing.T) {
+	t.Run("a failed step gets one inline cascade button, no menu", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
 		store.AddStep(session.Step{Name: "web"})
@@ -360,7 +402,8 @@ func TestRerunActions(t *testing.T) {
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 
 		body := rec.Body.String()
-		assert.Contains(t, body, `class="split cascade-only"`)
+		assert.Contains(t, body, `class="rerun-failed"`)
+		assert.Contains(t, body, `hx-vals="{&#34;cascade&#34;:&#34;true&#34;}"`, "a failed step's only rerun always cascades")
 		assert.NotContains(t, body, "rerun-menu-web", "a failed step has nothing of its own to choose between, so no caret")
 	})
 }
