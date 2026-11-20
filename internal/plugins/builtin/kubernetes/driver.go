@@ -10,10 +10,14 @@ import (
 	"github.com/kevin-env/kevin/plugin"
 )
 
-// createSpec is what a driver needs at cluster creation beyond its own
-// config: how long to wait for the cluster.
+// createSpec holds the inputs a driver uses to create a cluster and compute
+// its configuration fingerprint.
 type createSpec struct {
 	Wait time.Duration
+
+	// Rootless is true when the container engine is detected to be running
+	// without root privileges.
+	Rootless bool
 }
 
 // driver creates and inspects one cluster with a cluster tool. The rest of

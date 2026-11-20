@@ -26,6 +26,10 @@ const k3sKubeconfig = "/etc/rancher/k3s/k3s.yaml"
 // k3s reads every file in this directory as a trusted root when it starts.
 const k3dCAPath = "/etc/ssl/certs/kevin-root.crt"
 
+// k3sRootlessArg is the kubelet argument that Create adds to every node on a
+// rootless engine.
+const k3sRootlessArg = "--kubelet-arg=feature-gates=KubeletInUserNamespace=true@server:*;agent:*"
+
 // k3sPodCIDR and k3sServiceCIDR are the pod and service subnets that Create
 // sets on the server, and that ClusterCIDRs reports.
 const (
@@ -109,10 +113,11 @@ func (d *k3dDriver) workers() []string { return slices.Sorted(maps.Keys(d.cfg.Wo
 // nodes.
 func (d *k3dDriver) mountsCA() bool { return wantsTrustCA(d.cfg, d.env) }
 
-// createSpec builds the k3d cluster create arguments for the cluster. The API
-// port is left for Create to choose, because a fresh port would keep
-// Fingerprint from ever matching.
+// createSpec builds the k3d cluster creation arguments without selecting an
+// API port. A rootless spec enables KubeletInUserNamespace on every server
+// and agent.
 func (d *k3dDriver) createSpec(spec createSpec) k3dcmd.CreateSpec {
+	// Keep the allocated API port out of the cluster fingerprint.
 	create := k3dcmd.CreateSpec{
 		Name:       d.name,
 		Network:    d.network(),
@@ -130,6 +135,9 @@ func (d *k3dDriver) createSpec(spec createSpec) k3dcmd.CreateSpec {
 	}
 	for _, component := range slices.Compact(slices.Sorted(slices.Values(d.cfg.K3d.Disable))) {
 		create.K3sArgs = append(create.K3sArgs, "--disable="+component+"@server:*")
+	}
+	if spec.Rootless {
+		create.K3sArgs = append(create.K3sArgs, k3sRootlessArg)
 	}
 	for _, key := range slices.Sorted(maps.Keys(d.cfg.K3d.Labels)) {
 		create.NodeLabels = append(create.NodeLabels, key+"="+d.cfg.K3d.Labels[key]+"@server:*;agent:*")

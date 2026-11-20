@@ -140,6 +140,7 @@ For each `expose` entry:
 - The step supports export: a `setup.<step>` need or a command can read `name`, `kubeconfig`, `context`, and `relay_addr`.
 - Each node is a container that [`builtin:fault`]({{< relref "/docs/reference/steps/fault" >}}) can target by its `workers` key, or by `control-plane` for the control-plane node.
 - The `k3d` driver runs on the `docker` and `podman` engines.
+- On a rootless engine, the `k3d` driver adds the kubelet feature gate `KubeletInUserNamespace=true` to every node. On a rootful engine it adds nothing.
 - The `k3d` driver publishes the API server on `127.0.0.1` only.
 - The `k3d` nodes pull the k3s system images, such as `rancher/mirrored-pause`, while the cluster starts. This step's `egress` applies later, so `proxy.egress.allow` must cover those registries when `proxy.egress.deny` is `true`.
 - The `minikube` driver runs on the `docker` and `podman` engines. Under `podman`, minikube needs a rootful Podman.

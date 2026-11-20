@@ -63,7 +63,12 @@ func (Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugi
 		return nil, err
 	}
 
-	nodes, err := reuseOrCreateCluster(ctx, drv, name, kubeconfig, wait, out)
+	spec, err := upSpec(ctx, cfg, rt, wait)
+	if err != nil {
+		return nil, err
+	}
+
+	nodes, err := reuseOrCreateCluster(ctx, drv, name, kubeconfig, spec, out)
 	if err != nil {
 		return nil, err
 	}
@@ -105,6 +110,34 @@ func (Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugi
 	}, nil
 }
 
+// upSpec builds the createSpec of one Up. It asks the engine whether it is
+// rootless only for the k3d driver.
+func upSpec(ctx context.Context, cfg config, rt driverRuntime, wait time.Duration) (createSpec, error) {
+	spec := createSpec{Wait: wait}
+	if cfg.Driver != driverK3d {
+		return spec, nil
+	}
+	var err error
+	if spec.Rootless, err = rootlessEngine(ctx, rt); err != nil {
+		return createSpec{}, err
+	}
+	return spec, nil
+}
+
+// rootlessEngine reports whether rt runs rootless. It returns false without
+// error when rt does not implement [container.RootlessEngine].
+func rootlessEngine(ctx context.Context, rt driverRuntime) (bool, error) {
+	engine, ok := rt.(container.RootlessEngine)
+	if !ok {
+		return false, nil
+	}
+	rootless, err := engine.Rootless(ctx)
+	if err != nil {
+		return false, fmt.Errorf("kubernetes: check whether the engine is rootless: %w", err)
+	}
+	return rootless, nil
+}
+
 // configMarkerFile is where reuseOrCreateCluster persists the fingerprint
 // name was last created with, alongside kubeconfig - what decides whether a
 // persistent cluster can be reused as-is.
@@ -112,7 +145,7 @@ func configMarkerFile(kubeconfig string) string { return kubeconfig + ".config" 
 
 // reuseOrCreateCluster reuses a running cluster of that name whose
 // fingerprint is unchanged, and otherwise creates a fresh one.
-func reuseOrCreateCluster(ctx context.Context, drv driver, name, kubeconfig string, wait time.Duration, out plugin.Emitter) ([]string, error) {
+func reuseOrCreateCluster(ctx context.Context, drv driver, name, kubeconfig string, spec createSpec, out plugin.Emitter) ([]string, error) {
 	existingNodes, err := drv.Nodes(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes: check for an existing cluster %q: %w", name, err)
@@ -123,7 +156,7 @@ func reuseOrCreateCluster(ctx context.Context, drv driver, name, kubeconfig stri
 		// against another: the proxy env is baked into the nodes once, at
 		// creation, and nothing updates it afterward. The fingerprint
 		// covers it.
-		wantConfig, fingerprintErr := drv.Fingerprint(createSpec{Wait: wait})
+		wantConfig, fingerprintErr := drv.Fingerprint(spec)
 		if fingerprintErr != nil {
 			return nil, fingerprintErr
 		}
@@ -133,7 +166,6 @@ func reuseOrCreateCluster(ctx context.Context, drv driver, name, kubeconfig stri
 		}
 	}
 
-	spec := createSpec{Wait: wait}
 	nodeList, err := drv.Create(ctx, spec, out)
 	if err != nil {
 		return nil, err

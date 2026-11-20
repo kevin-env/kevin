@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,9 +151,30 @@ func TestK3dDriverCreateSpec(t *testing.T) {
 			"/data:/data:ro@server:*;agent:*",
 		}, d.createSpec(createSpec{}).Volumes)
 	})
+
+	t.Run("a rootless engine adds the kubelet feature gate for every node", func(t *testing.T) {
+		d := &k3dDriver{name: "demo"}
+		base := d.createSpec(createSpec{}).K3sArgs
+
+		got := d.createSpec(createSpec{Rootless: true}).K3sArgs
+
+		want := append(slices.Clone(base), "--kubelet-arg=feature-gates=KubeletInUserNamespace=true@server:*;agent:*")
+		assert.Equal(t, want, got)
+	})
 }
 
 func TestK3dDriverFingerprint(t *testing.T) {
+	t.Run("a rootless engine changes the fingerprint", func(t *testing.T) {
+		d := &k3dDriver{name: "demo"}
+
+		rootful, err := d.Fingerprint(createSpec{})
+		require.NoError(t, err)
+		rootless, err := d.Fingerprint(createSpec{Rootless: true})
+		require.NoError(t, err)
+
+		assert.NotEqual(t, rootful, rootless)
+	})
+
 	t.Run("built from the exact create arguments", func(t *testing.T) {
 		d := &k3dDriver{cfg: config{}, name: "demo"}
 		want := strings.Join(k3dcmd.CreateArgs(d.createSpec(createSpec{})), " ")

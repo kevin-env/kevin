@@ -264,6 +264,13 @@ type DockerAPIHost interface {
 	DockerHost(ctx context.Context) (string, error)
 }
 
+// RootlessEngine is a runtime that can tell whether its engine runs without
+// root privileges, with the containers in a user namespace.
+type RootlessEngine interface {
+	// Rootless reports whether the engine runs rootless.
+	Rootless(ctx context.Context) (bool, error)
+}
+
 // Runtime is a container engine: every role together. internal/container/docker
 // implements Runtime by shelling out to the docker binary; internal/container/podman
 // implements it by shelling out to podman. A caller that needs only some of

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -429,7 +430,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		var ran bool
 		out := &capture{}
 
-		got, err := reuseOrCreateCluster(t.Context(), driverWith(existing, &ran), "demo-cluster", kubeconfig, 0, out)
+		got, err := reuseOrCreateCluster(t.Context(), driverWith(existing, &ran), "demo-cluster", kubeconfig, createSpec{}, out)
 		require.NoError(t, err)
 		assert.Equal(t, existing, got)
 		assert.False(t, ran, "an unchanged cluster must not be recreated")
@@ -441,7 +442,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		require.NoError(t, os.WriteFile(configMarkerFile(kubeconfig), []byte("stale"), 0o600))
 		var ran bool
 
-		got, err := reuseOrCreateCluster(t.Context(), driverWith(existing, &ran), "demo-cluster", kubeconfig, 0, &capture{})
+		got, err := reuseOrCreateCluster(t.Context(), driverWith(existing, &ran), "demo-cluster", kubeconfig, createSpec{}, &capture{})
 		require.NoError(t, err)
 		assert.Equal(t, created, got)
 		assert.True(t, ran)
@@ -454,7 +455,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
 		var ran bool
 
-		got, err := reuseOrCreateCluster(t.Context(), driverWith(nil, &ran), "demo-cluster", kubeconfig, 0, &capture{})
+		got, err := reuseOrCreateCluster(t.Context(), driverWith(nil, &ran), "demo-cluster", kubeconfig, createSpec{}, &capture{})
 		require.NoError(t, err)
 		assert.Equal(t, created, got)
 		assert.True(t, ran)
@@ -463,7 +464,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 	t.Run("a failing node listing is an error", func(t *testing.T) {
 		drv := fakeDriver{nodes: func(context.Context) ([]string, error) { return nil, errors.New("list failed") }}
 
-		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", filepath.Join(t.TempDir(), "kubeconfig"), 0, &capture{})
+		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", filepath.Join(t.TempDir(), "kubeconfig"), createSpec{}, &capture{})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "check for an existing cluster")
 	})
@@ -472,10 +473,48 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
 		drv := fakeDriver{create: func(context.Context, createSpec) ([]string, error) { return nil, errors.New("create failed") }}
 
-		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, 0, &capture{})
+		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
 		require.Error(t, err)
 		_, statErr := os.Stat(configMarkerFile(kubeconfig))
 		assert.True(t, os.IsNotExist(statErr))
+	})
+
+	// run returns the spec of every Fingerprint call and of every Create call.
+	run := func(t *testing.T, kubeconfig string, nodes []string, spec createSpec) ([]createSpec, []createSpec) {
+		t.Helper()
+		var fingerprints, creates []createSpec
+		drv := fakeDriver{
+			nodes: func(context.Context) ([]string, error) { return nodes, nil },
+			fingerprint: func(spec createSpec) (string, error) {
+				fingerprints = append(fingerprints, spec)
+				return "fp", nil
+			},
+			create: func(_ context.Context, spec createSpec) ([]string, error) {
+				creates = append(creates, spec)
+				return created, nil
+			},
+		}
+		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, spec, &capture{})
+		require.NoError(t, err)
+		return fingerprints, creates
+	}
+	spec := createSpec{Wait: time.Minute, Rootless: true}
+
+	t.Run("the spec reaches Fingerprint and Create when the cluster is rebuilt", func(t *testing.T) {
+		fingerprints, creates := run(t, filepath.Join(t.TempDir(), "kubeconfig"), nil, spec)
+
+		assert.Equal(t, []createSpec{spec}, fingerprints)
+		assert.Equal(t, []createSpec{spec}, creates)
+	})
+
+	t.Run("the spec reaches Fingerprint, and Create does not run, when the cluster is reused", func(t *testing.T) {
+		kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+		require.NoError(t, os.WriteFile(configMarkerFile(kubeconfig), []byte("fp"), 0o600))
+
+		fingerprints, creates := run(t, kubeconfig, existing, spec)
+
+		assert.Equal(t, []createSpec{spec}, fingerprints)
+		assert.Empty(t, creates)
 	})
 }
 
@@ -489,3 +528,98 @@ type stepAll interface {
 
 // typed wraps s the way New does.
 func typed(s Step) stepAll { return plugin.Typed(schema, s).(stepAll) } //nolint:errcheck,ireturn // the adapter implements every part
+
+// rootlessRuntime is a fakeRuntime that reports whether its engine is
+// rootless.
+type rootlessRuntime struct {
+	fakeRuntime
+
+	rootless bool
+	err      error
+
+	// calls counts the Rootless calls when set.
+	calls *int
+}
+
+func (r rootlessRuntime) Rootless(context.Context) (bool, error) {
+	if r.calls != nil {
+		*r.calls++
+	}
+	return r.rootless, r.err
+}
+
+func TestRootlessEngine(t *testing.T) {
+	errProbe := errors.New("info failed")
+	tests := []struct {
+		name    string
+		rt      driverRuntime
+		want    bool
+		wantErr error
+	}{
+		{name: "an engine that cannot tell is not rootless", rt: fakeRuntime{}},
+		{name: "a rootless engine", rt: rootlessRuntime{rootless: true}, want: true},
+		{name: "a rootful engine", rt: rootlessRuntime{}},
+		{name: "a failing check is an error", rt: rootlessRuntime{err: errProbe}, wantErr: errProbe},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := rootlessEngine(t.Context(), tt.rt)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestUpSpec(t *testing.T) {
+	errProbe := errors.New("info failed")
+	tests := []struct {
+		name      string
+		driver    string
+		rt        rootlessRuntime
+		want      createSpec
+		wantCalls int
+		wantErr   error
+	}{
+		{
+			name: "k3d on a rootless engine", driver: driverK3d, rt: rootlessRuntime{rootless: true},
+			want: createSpec{Wait: time.Minute, Rootless: true}, wantCalls: 1,
+		},
+		{
+			name: "k3d on a rootful engine", driver: driverK3d, rt: rootlessRuntime{},
+			want: createSpec{Wait: time.Minute}, wantCalls: 1,
+		},
+		{
+			name: "kind never asks the engine", driver: driverKind, rt: rootlessRuntime{rootless: true},
+			want: createSpec{Wait: time.Minute},
+		},
+		{
+			name: "minikube never asks the engine", driver: driverMinikube, rt: rootlessRuntime{rootless: true},
+			want: createSpec{Wait: time.Minute},
+		},
+		{
+			name: "a failing check is a wrapped error", driver: driverK3d, rt: rootlessRuntime{err: errProbe},
+			wantCalls: 1, wantErr: errProbe,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls int
+			tt.rt.calls = &calls
+
+			got, err := upSpec(t.Context(), config{Driver: tt.driver}, tt.rt, time.Minute)
+
+			assert.Equal(t, tt.wantCalls, calls)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				assert.ErrorContains(t, err, "kubernetes: check whether the engine is rootless")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
