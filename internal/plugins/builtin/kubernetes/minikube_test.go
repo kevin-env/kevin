@@ -81,6 +81,15 @@ func TestMinikubeDriverStartSpec(t *testing.T) {
 		assert.Empty(t, got.Network)
 	})
 
+	t.Run("a rootless podman engine is passed to minikube", func(t *testing.T) {
+		d := &minikubeDriver{name: "demo", env: plugin.Env{Engine: plugin.EnginePodman}}
+		assert.True(t, d.startSpec(createSpec{Rootless: true}).Rootless)
+		assert.False(t, d.startSpec(createSpec{}).Rootless)
+
+		d.env.Engine = plugin.EngineDocker
+		assert.False(t, d.startSpec(createSpec{Rootless: true}).Rootless, "docker detects its own mode")
+	})
+
 	t.Run("the mount resolves a relative path and can be read-only", func(t *testing.T) {
 		d := &minikubeDriver{name: "demo", env: plugin.Env{ProjectDir: "/proj"}, cfg: config{Mounts: []mount{{Host: "src", Container: "/workspace"}}}}
 		assert.Equal(t, "/proj/src:/workspace", d.startSpec(createSpec{}).Mount)

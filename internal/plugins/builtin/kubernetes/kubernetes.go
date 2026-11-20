@@ -111,10 +111,10 @@ func (Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugi
 }
 
 // upSpec builds the createSpec of one Up. It asks the engine whether it is
-// rootless only for the k3d driver.
+// rootless only for the k3d and minikube drivers.
 func upSpec(ctx context.Context, cfg config, rt driverRuntime, wait time.Duration) (createSpec, error) {
 	spec := createSpec{Wait: wait}
-	if cfg.Driver != driverK3d {
+	if cfg.Driver != driverK3d && cfg.Driver != driverMinikube {
 		return spec, nil
 	}
 	var err error

@@ -597,8 +597,8 @@ func TestUpSpec(t *testing.T) {
 			want: createSpec{Wait: time.Minute},
 		},
 		{
-			name: "minikube never asks the engine", driver: driverMinikube, rt: rootlessRuntime{rootless: true},
-			want: createSpec{Wait: time.Minute},
+			name: "minikube asks the engine", driver: driverMinikube, rt: rootlessRuntime{rootless: true},
+			want: createSpec{Wait: time.Minute, Rootless: true}, wantCalls: 1,
 		},
 		{
 			name: "a failing check is a wrapped error", driver: driverK3d, rt: rootlessRuntime{err: errProbe},

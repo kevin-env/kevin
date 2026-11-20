@@ -36,13 +36,18 @@ func TestNotInstalled(t *testing.T) {
 }
 
 func TestEnv(t *testing.T) {
+	t.Run("sets MINIKUBE_ROOTLESS only for a rootless engine", func(t *testing.T) {
+		assert.Contains(t, Env("/ws/.minikube", "", true), "MINIKUBE_ROOTLESS=true")
+		assert.NotContains(t, Env("/ws/.minikube", "", false), "MINIKUBE_ROOTLESS=true")
+	})
+
 	t.Run("strips every proxy variable in both cases", func(t *testing.T) {
 		for _, key := range proxyVariables {
 			t.Setenv(key, "http://proxy.example:3128")
 		}
 		t.Setenv("MINIKUBECMD_TEST_KEEP", "yes")
 
-		got := Env("/ws/.minikube", "")
+		got := Env("/ws/.minikube", "", false)
 
 		for _, key := range proxyVariables {
 			for _, entry := range got {
@@ -56,7 +61,7 @@ func TestEnv(t *testing.T) {
 		t.Setenv("MINIKUBE_HOME", "/elsewhere")
 		t.Setenv("KUBECONFIG", "/home/me/.kube/config")
 
-		got := Env("/ws/.minikube", "/ws/kubeconfig")
+		got := Env("/ws/.minikube", "/ws/kubeconfig", false)
 
 		assert.Contains(t, got, "MINIKUBE_HOME=/ws/.minikube")
 		assert.Contains(t, got, "KUBECONFIG=/ws/kubeconfig")
@@ -69,7 +74,7 @@ func TestEnv(t *testing.T) {
 	t.Run("no kubeconfig leaves the process's own", func(t *testing.T) {
 		t.Setenv("KUBECONFIG", "/home/me/.kube/config")
 
-		assert.Contains(t, Env("/ws/.minikube", ""), "KUBECONFIG=/home/me/.kube/config")
+		assert.Contains(t, Env("/ws/.minikube", "", false), "KUBECONFIG=/home/me/.kube/config")
 	})
 }
 

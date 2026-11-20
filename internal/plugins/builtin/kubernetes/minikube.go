@@ -121,6 +121,7 @@ func (d *minikubeDriver) startSpec(spec createSpec) minikubecmd.StartSpec {
 		CPUs:              d.cfg.Minikube.CPUs,
 		Home:              d.home(),
 		Kubeconfig:        d.kubeconfig,
+		Rootless:          spec.Rootless && d.env.Engine == plugin.EnginePodman,
 	}
 	if d.env.Engine != plugin.EnginePodman {
 		start.Network = d.network()

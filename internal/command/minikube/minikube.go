@@ -83,12 +83,16 @@ type StartSpec struct {
 	// Kubeconfig is the file that minikube writes the cluster's credentials
 	// to. Empty leaves minikube to use the user's own.
 	Kubeconfig string
+
+	// Rootless tells minikube that the engine runs without root privileges.
+	// minikube's podman driver otherwise runs podman through sudo.
+	Rootless bool
 }
 
 // Start runs minikube start against spec, streaming its output to stdout and
 // stderr as it runs.
 func (c *Client) Start(ctx context.Context, spec StartSpec, stdout, stderr io.Writer) error {
-	if err := c.runStreamed(ctx, stdout, stderr, spec.Home, spec.Kubeconfig, StartArgs(spec)...); err != nil {
+	if err := c.runStreamed(ctx, stdout, stderr, Env(spec.Home, spec.Kubeconfig, spec.Rootless), StartArgs(spec)...); err != nil {
 		return fmt.Errorf("minikube: start: %w", err)
 	}
 	return nil
@@ -134,7 +138,7 @@ func StartArgs(spec StartSpec) []string {
 // Delete runs minikube delete against profile name, streaming its output to
 // stderr as it runs. A profile that does not exist is not an error.
 func (c *Client) Delete(ctx context.Context, name, home string, stderr io.Writer) error {
-	if err := c.runStreamed(ctx, io.Discard, stderr, home, "", "delete", "-p", name); err != nil {
+	if err := c.runStreamed(ctx, io.Discard, stderr, Env(home, "", false), "delete", "-p", name); err != nil {
 		return fmt.Errorf("minikube: delete: %w", err)
 	}
 	return nil
@@ -143,7 +147,7 @@ func (c *Client) Delete(ctx context.Context, name, home string, stderr io.Writer
 // ImageLoad runs minikube image load, loading the tar file at path into
 // every node of profile name.
 func (c *Client) ImageLoad(ctx context.Context, name, home, path string, stderr io.Writer) error {
-	if err := c.runStreamed(ctx, io.Discard, stderr, home, "", "image", "load", path, "-p", name); err != nil {
+	if err := c.runStreamed(ctx, io.Discard, stderr, Env(home, "", false), "image", "load", path, "-p", name); err != nil {
 		return fmt.Errorf("minikube: image load: %w", err)
 	}
 	return nil
@@ -160,8 +164,8 @@ var proxyVariables = []string{
 // Env returns the environment of a minikube call: the process's own, without
 // any proxy variable, plus the variables that keep minikube's state under
 // home and its credentials in kubeconfig. An empty kubeconfig leaves
-// KUBECONFIG as the process's own.
-func Env(home, kubeconfig string) []string {
+// KUBECONFIG as the process's own. A rootless engine adds MINIKUBE_ROOTLESS.
+func Env(home, kubeconfig string, rootless bool) []string {
 	drop := map[string]bool{
 		"MINIKUBE_HOME":                   true,
 		"MINIKUBE_IN_STYLE":               true,
@@ -188,6 +192,9 @@ func Env(home, kubeconfig string) []string {
 	)
 	if kubeconfig != "" {
 		env = append(env, "KUBECONFIG="+kubeconfig)
+	}
+	if rootless {
+		env = append(env, "MINIKUBE_ROOTLESS=true")
 	}
 	return env
 }
@@ -229,12 +236,12 @@ func notInstalled(err error) error {
 // runStreamed calls the minikube binary with stdout and stderr wired
 // straight through to the caller's writers, for a call long enough that the
 // caller needs to see progress as it happens rather than only once it exits.
-func (c *Client) runStreamed(ctx context.Context, stdout, stderr io.Writer, home, kubeconfig string, args ...string) error {
+func (c *Client) runStreamed(ctx context.Context, stdout, stderr io.Writer, env []string, args ...string) error {
 	//nolint:gosec // every argument comes from the environment definition
 	cmd := exec.CommandContext(ctx, Binary, args...)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	cmd.Env = Env(home, kubeconfig)
+	cmd.Env = env
 
 	if err := c.runner.Run(ctx, cmd); err != nil {
 		return notInstalled(fmt.Errorf("minikube %s: %w", strings.Join(args, " "), err))

@@ -16,7 +16,7 @@ type createSpec struct {
 	Wait time.Duration
 
 	// Rootless is true when the container engine is detected to be running
-	// without root privileges.
+	// without root privileges. Only the k3d and minikube drivers read it.
 	Rootless bool
 }
 
