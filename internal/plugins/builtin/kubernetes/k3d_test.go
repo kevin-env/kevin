@@ -241,7 +241,26 @@ func TestK3dDriverDockerEnv(t *testing.T) {
 
 		got, err := d.dockerEnv(t.Context())
 		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"DOCKER_HOST": "unix:///run/podman/podman.sock"}, got)
+		assert.Equal(t, map[string]string{
+			"DOCKER_HOST": "unix:///run/podman/podman.sock",
+			"DOCKER_SOCK": "/run/podman/podman.sock",
+		}, got)
+	})
+
+	t.Run("a rootless socket is passed to the tools container by path", func(t *testing.T) {
+		d := &k3dDriver{rt: hostRuntime{host: "unix:///run/user/1000/podman/podman.sock"}}
+
+		got, err := d.dockerEnv(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, "/run/user/1000/podman/podman.sock", got["DOCKER_SOCK"])
+	})
+
+	t.Run("a socket that is not a unix path sets no DOCKER_SOCK", func(t *testing.T) {
+		d := &k3dDriver{rt: hostRuntime{host: "tcp://127.0.0.1:2375"}}
+
+		got, err := d.dockerEnv(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"DOCKER_HOST": "tcp://127.0.0.1:2375"}, got)
 	})
 
 	t.Run("no runtime needs no variables", func(t *testing.T) {
@@ -258,7 +277,10 @@ func TestK3dDriverDockerEnv(t *testing.T) {
 	})
 
 	t.Run("every k3d call gets the variables", func(t *testing.T) {
-		want := map[string]string{"DOCKER_HOST": "unix:///run/podman/podman.sock"}
+		want := map[string]string{
+			"DOCKER_HOST": "unix:///run/podman/podman.sock",
+			"DOCKER_SOCK": "/run/podman/podman.sock",
+		}
 		cli := newMockk3dCLI(t)
 		d := &k3dDriver{rt: podman, name: "demo", kubeconfig: "/kubeconfig", cli: cli}
 		d.freePort = func(context.Context) (int, error) { return 6550, nil }
