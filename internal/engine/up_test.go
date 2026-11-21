@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/output"
@@ -482,22 +484,28 @@ func TestUpStepEgress(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed attempt leaves no egress hosts", func(t *testing.T) {
+	t.Run("preserves egress for interrupted attempts", func(t *testing.T) {
+		unavailable := status.Error(codes.Unavailable, "disconnected")
 		tests := []struct {
-			name    string
-			timeout time.Duration
-			cancel  bool
-			up      func(ctx context.Context) error
-			wantErr error
+			name     string
+			timeout  time.Duration
+			cancel   bool
+			preserve bool
+			up       func(ctx context.Context) error
+			wantErr  error
 		}{
 			{name: "Up fails", up: func(context.Context) error { return assert.AnError }, wantErr: assert.AnError},
 			{
-				name: "Up times out", timeout: time.Millisecond,
+				name: "transport unavailable", preserve: true,
+				up: func(context.Context) error { return unavailable }, wantErr: unavailable,
+			},
+			{
+				name: "Up times out", timeout: time.Millisecond, preserve: true,
 				up:      func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
 				wantErr: session.ErrStepTimeout,
 			},
 			{
-				name: "the run is canceled", cancel: true,
+				name: "the run is canceled", cancel: true, preserve: true,
 				up:      func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
 				wantErr: context.Canceled,
 			},
@@ -506,6 +514,7 @@ func TestUpStepEgress(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) {
 				plugin := newMockstepPlugin(t)
 				p := newEgressProxy(t)
+				p.SetRoutes("a", []proxy.Route{{Host: "old.example.com", Upstream: "localhost:80"}})
 				r := newUpRun(t, plugin, p, newMocktrafficRelay(t))
 				r.caps = preparingCaps(nil)
 				a := r.steps["a"]
@@ -526,7 +535,12 @@ func TestUpStepEgress(t *testing.T) {
 				_, err := r.upStep(ctx, "a", nil)
 
 				require.ErrorIs(t, err, tt.wantErr)
-				assert.False(t, p.EgressAllowed("registry.example.com"))
+				assert.Equal(t, tt.preserve, p.EgressAllowed("registry.example.com"))
+				_, routed := p.Lookup("old.example.com")
+				assert.False(t, routed)
+				if tt.preserve {
+					assert.Equal(t, []string{"a"}, r.state.Interrupted())
+				}
 			})
 		}
 	})

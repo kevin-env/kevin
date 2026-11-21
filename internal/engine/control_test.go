@@ -63,12 +63,28 @@ func TestRerun(t *testing.T) {
 		assert.NotEmpty(t, got.Changed[0].Message)
 	})
 
+	t.Run("a plugin cancellation with a live caller is a failed result", func(t *testing.T) {
+		plugin := newMockstepPlugin(t)
+		routes := newMockrouteTable(t)
+		r := newUpRun(t, plugin, routes, newMocktrafficRelay(t))
+		plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).Return(step.Result{}, context.Canceled)
+		routes.EXPECT().SetEgress("a", []string(nil)).Return()
+		routes.EXPECT().SetRoutes("a", []proxy.Route(nil)).Return()
+
+		got, err := r.Rerun(t.Context(), api.RerunRequest{Step: "a"})
+
+		require.NoError(t, err)
+		assert.True(t, got.Failed)
+		require.Len(t, got.Changed, 1)
+		assert.Equal(t, "failed", got.Changed[0].State)
+	})
+
 	t.Run("a canceled context is an error, not a result", func(t *testing.T) {
 		plugin := newMockstepPlugin(t)
 		routes := newMockrouteTable(t)
 		r := newUpRun(t, plugin, routes, newMocktrafficRelay(t))
 		routes.EXPECT().SetEgress("a", []string(nil)).Return()
-		routes.EXPECT().ClearStep("a").Return()
+		routes.EXPECT().SetRoutes("a", []proxy.Route(nil)).Return()
 		ctx, cancel := context.WithCancel(t.Context())
 		plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
 			func(context.Context, step.UpRequest, step.Events) (step.Result, error) {

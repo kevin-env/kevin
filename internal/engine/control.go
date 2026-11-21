@@ -22,7 +22,7 @@ func (r *run) Rerun(ctx context.Context, req api.RerunRequest) (api.RerunResult,
 	start := time.Now()
 
 	err := r.RerunStep(ctx, req.Step, req.Cascade)
-	if errors.Is(err, session.ErrStepBusy) || errors.Is(err, session.ErrUnknownStep) {
+	if errors.Is(err, session.ErrStepBusy) || errors.Is(err, session.ErrUnknownStep) || errors.Is(err, session.ErrShuttingDown) {
 		return api.RerunResult{}, err
 	}
 

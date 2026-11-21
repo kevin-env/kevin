@@ -10,6 +10,9 @@ func (e Error) Error() string { return string(e) }
 // flight - so a new rerun request for it is rejected rather than queued.
 const ErrStepBusy = Error("session: step is already running")
 
+// ErrShuttingDown reports that the session no longer accepts reruns.
+const ErrShuttingDown = Error("session: shutting down")
+
 // ErrStepTimeout reports that a step's Up outlived the step's timeout.
 const ErrStepTimeout = Error("session: step exceeded its timeout")
 

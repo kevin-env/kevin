@@ -129,7 +129,7 @@ type Options struct {
 //
 // With [Options.Keep], Run still blocks until ctx is canceled, but removes
 // nothing.
-func Run(ctx context.Context, opts Options) error {
+func Run(ctx context.Context, opts Options) (runErr error) {
 	if !opts.Scope.Valid() {
 		return fmt.Errorf("engine: run needs a scope, got %v", opts.Scope)
 	}
@@ -137,7 +137,6 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
-	defer h.Close()
 	cfg, rt := h.Config, h.Runtime
 
 	// r exists from here on, and every subsequent early return past this
@@ -146,23 +145,53 @@ func Run(ctx context.Context, opts Options) error {
 	// run - shutdown owns cleanup from there.
 	r := &run{cfg: cfg, runtime: rt, scope: opts.Scope, events: h.Events}
 	committed := false
-	defer earlyCleanup(ctx, r, &committed)()
+	var logs *sessionLogs
+	var svc *services
+	var watchDone <-chan struct{}
+	defer func() {
+		if !committed {
+			runErr = errors.Join(runErr, r.shutdown(ctx, r.relay, false))
+		}
+		done := r.reruns.stop()
+		closeOwned := func() error {
+			<-done
+			if watchDone != nil {
+				<-watchDone
+			}
+			closeErr := r.closeForwards()
+			if svc != nil {
+				closeErr = errors.Join(closeErr, svc.Close())
+			}
+			if logs != nil {
+				logs.Close()
+			}
+			h.Close()
+			return closeErr
+		}
+		// Defer closing resources while the process remains alive; process exit
+		// can interrupt this background cleanup.
+		select {
+		case <-done:
+			runErr = errors.Join(runErr, closeOwned())
+		default:
+			go func() { _ = closeOwned() }()
+		}
+	}()
 
 	workspace, authority, err := prepare(ctx, cfg, rt)
 	if err != nil {
 		return err
 	}
-	logs, err := openSessionLogs(workspace)
+	openedLogs, err := openSessionLogs(workspace)
 	if err != nil {
 		return err
 	}
-	defer logs.Close()
+	logs = &openedLogs
 
-	svc, err := r.startServices(ctx, h, opts, prepared{Workspace: workspace, Authority: authority, Logs: logs})
+	svc, err = r.startServices(ctx, h, opts, prepared{Workspace: workspace, Authority: authority, Logs: *logs})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = svc.Close() }()
 	store, rl := r.store, svc.relay
 
 	env := environment(cfg, opts.Engine, opts.Scope, &liveServices{
@@ -195,7 +224,13 @@ func Run(ctx context.Context, opts Options) error {
 	_ = r.up(ctx)
 	stopWatch := r.startWatch(ctx, opts.NoWait)
 	awaitDone(ctx, opts.NoWait)
-	stopWatch()
+	r.reruns.stop()
+	stopped := make(chan struct{})
+	watchDone = stopped
+	go func() {
+		stopWatch()
+		close(stopped)
+	}()
 
 	// keep leaves the environment's own resources (containers, network,
 	// CA, relay) in place; this process's own proxy/console still shut
@@ -205,7 +240,7 @@ func Run(ctx context.Context, opts Options) error {
 	// The session's error reflects the steps still Failed when the caller
 	// canceled ctx, not r.up's original upErr - a step a rerun fixed along
 	// the way no longer counts against the exit code.
-	return errors.Join(r.finalStepErr(), shutdownErr, r.closeForwards(), svc.Close())
+	return errors.Join(r.finalStepErr(), shutdownErr)
 }
 
 // awaitDone waits for ctx to be canceled, unless noWait is set. Reaching
@@ -226,19 +261,6 @@ func openBrowser(ctx context.Context, url string) {
 	}
 }
 
-// earlyCleanup returns Run's deferred cleanup for everything created before
-// *committed goes true. reap derives what to remove from live docker state,
-// so it does nothing wherever nothing was created yet, and correctly leaves
-// a network or relay still shared with the other scope alone.
-func earlyCleanup(ctx context.Context, r *run, committed *bool) func() {
-	return func() {
-		if *committed {
-			return
-		}
-		_ = r.shutdown(context.WithoutCancel(ctx), r.relay, false)
-	}
-}
-
 // shutdownTimeout bounds how long shutdown waits for steps, the relay, and
 // orphans to be removed.
 const shutdownTimeout = 5 * time.Minute
@@ -252,9 +274,18 @@ func (r *run) shutdown(ctx context.Context, rl trafficRelay, keep bool) error {
 	// hung container engine from holding the process forever.
 	downCtx, cancelDown := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancelDown()
+	return r.drainAndShutdown(downCtx, rl, keep)
+}
+
+func (r *run) drainAndShutdown(ctx context.Context, rl trafficRelay, keep bool) error {
+	select {
+	case <-r.reruns.stop():
+	case <-ctx.Done():
+		return fmt.Errorf("engine: drain reruns: cleanup incomplete: %w", ctx.Err())
+	}
 	var downErr error
 	if !keep {
-		downErr = r.down(downCtx)
+		downErr = r.down(ctx)
 	}
 
 	var relayErr error
@@ -263,11 +294,11 @@ func (r *run) shutdown(ctx context.Context, rl trafficRelay, keep bool) error {
 		// relay ever started. Stop the relay before reap removes the
 		// network: a container still joined to the network blocks the
 		// removal.
-		relayErr = r.stopRelayIfAlone(downCtx, rl)
+		relayErr = r.stopRelayIfAlone(ctx, rl)
 	}
 	var reapErr error
 	if !keep {
-		reapErr = r.reap(downCtx)
+		reapErr = r.reap(ctx)
 	}
 	return errors.Join(downErr, relayErr, reapErr)
 }
@@ -555,7 +586,8 @@ type run struct {
 	timings    *timingStore
 	stepLog    *slog.Logger
 
-	state runState
+	state  runState
+	reruns rerunGate
 
 	// exportGroup deduplicates concurrent exportCrossScopeStep calls for
 	// the same setup step name, so several consumers up at once share one

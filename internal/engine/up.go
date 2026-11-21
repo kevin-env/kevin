@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/dag"
 	"github.com/kevin-env/kevin/internal/output"
@@ -135,6 +138,18 @@ func (r *run) failCall(ctx, upCtx context.Context, plan upPlan, start time.Time,
 	return err
 }
 
+func ambiguousUp(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, session.ErrStepTimeout) {
+		return true
+	}
+	switch status.Code(err) {
+	case codes.Canceled, codes.DeadlineExceeded, codes.Unavailable:
+		return true
+	default:
+		return false
+	}
+}
+
 // upStep calls Up on one step. It is the dag.NodeFunc both the initial
 // bring-up and a console-triggered rerun run through, so a rerun gets route
 // registration, egress allow, detail/progress reporting, and timing history
@@ -165,10 +180,14 @@ func (r *run) upStep(ctx context.Context, name string, deps map[string]output.Ma
 	}
 	defer unlock()
 
-	// A step that fails to come up owns no routes: a rerun's old ones stay
-	// only until it fails.
+	// A canceled or timed-out call may still be using its egress policy.
 	defer func() {
-		if err != nil {
+		if err == nil {
+			return
+		}
+		if ambiguousUp(ctx, err) {
+			r.clearRouting(ctx, name, true)
+		} else {
 			r.clearRoutes(ctx, name)
 		}
 	}()
@@ -334,8 +353,16 @@ func (r *run) addRoutes(ctx context.Context, name string, result step.Result) er
 // its intercepts in the relay. Teardown runs no proxy and no relay, so either
 // can be nil.
 func (r *run) clearRoutes(ctx context.Context, name string) {
+	r.clearRouting(ctx, name, false)
+}
+
+func (r *run) clearRouting(ctx context.Context, name string, keepEgress bool) {
 	if r.proxy != nil {
-		r.proxy.ClearStep(name)
+		if keepEgress {
+			r.proxy.SetRoutes(name, nil)
+		} else {
+			r.proxy.ClearStep(name)
+		}
 	}
 	if r.relay == nil || !r.state.Intercepting(name) {
 		return

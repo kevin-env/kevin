@@ -2,12 +2,51 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/kevin-env/kevin/internal/dag"
 	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/run/session"
 )
+
+type rerunGate struct {
+	mu     sync.Mutex
+	closed bool
+	active int
+	done   chan struct{}
+}
+
+func (g *rerunGate) admit() (func(), error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return nil, session.ErrShuttingDown
+	}
+	g.active++
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.active--
+		if g.closed && g.active == 0 {
+			close(g.done)
+		}
+	}, nil
+}
+
+func (g *rerunGate) stop() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.closed {
+		g.closed = true
+		g.done = make(chan struct{})
+		if g.active == 0 {
+			close(g.done)
+		}
+	}
+	return g.done
+}
 
 // RerunStep re-executes step name. With cascade false, only name runs -
 // every other step keeps its recorded output. With cascade true, name's
@@ -17,6 +56,11 @@ import (
 // idempotent. name itself always runs, regardless of its own idempotent
 // flag - it was targeted directly.
 func (r *run) RerunStep(ctx context.Context, name string, cascade bool) error {
+	release, err := r.reruns.admit()
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, ok := r.steps[name]; !ok {
 		return fmt.Errorf("%s: %w", name, session.ErrUnknownStep)
 	}
@@ -43,7 +87,7 @@ func (r *run) RerunStep(ctx context.Context, name string, cascade bool) error {
 
 	results, err := dag.WalkFrom(ctx, r.graph(), toRun, completed, r.upStep, r.cfg.Engine.MaxParallel)
 	r.markSkipped(names, results)
-	return err
+	return errors.Join(err, ctx.Err())
 }
 
 // idempotent reports whether step's step type declares itself safe to call

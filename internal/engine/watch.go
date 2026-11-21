@@ -74,7 +74,7 @@ func (r *run) watchLoop(ctx context.Context, events <-chan watch.Event) {
 		running[ev.Step] = ev.Path
 		r.emit(ev.Step, "change in "+ev.Path+", rerunning")
 		wg.Go(func() {
-			err := r.RerunStep(ctx, ev.Step, true)
+			err := r.RerunStep(context.WithoutCancel(ctx), ev.Step, true)
 			select {
 			case finished <- rerunDone{step: ev.Step, busy: errors.Is(err, session.ErrStepBusy)}:
 			case <-ctx.Done():

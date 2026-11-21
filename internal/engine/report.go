@@ -141,7 +141,7 @@ func (r *run) reportUpFailure(ctx context.Context, name string, err error) {
 func (r *run) failUp(ctx context.Context, name string, err error) {
 	// Read the context before the report: the report reaches a watcher,
 	// which can cancel the run.
-	canceled := ctx.Err() != nil
+	canceled := ambiguousUp(ctx, err)
 	r.reportUpFailure(ctx, name, err)
 	if !canceled {
 		r.state.MarkSettled(name)
