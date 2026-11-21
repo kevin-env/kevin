@@ -24,4 +24,14 @@ func TestIsolate(t *testing.T) {
 		}
 		assert.Equal(t, "1", os.Getenv("KEVIN_GITTEST_KEEP"))
 	})
+
+	t.Run("ignores the user and system git config", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_GLOBAL", "/elsewhere/gitconfig")
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
+
+		gittest.Isolate()
+
+		assert.Equal(t, os.DevNull, os.Getenv("GIT_CONFIG_GLOBAL"))
+		assert.Equal(t, "1", os.Getenv("GIT_CONFIG_NOSYSTEM"))
+	})
 }
