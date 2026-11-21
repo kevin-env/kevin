@@ -241,6 +241,25 @@ func TestStep(t *testing.T) {
 	assert.True(t, Step{}.Idempotent(), "Up always removes a stale cluster before creating a fresh one")
 }
 
+func TestPrepare(t *testing.T) {
+	tests := []struct {
+		name string
+		with string
+		want []string
+	}{
+		{name: "reports the egress hosts of the with block", with: `{"driver":"kind","egress":["registry.example.com","*.example.com"]}`, want: []string{"registry.example.com", "*.example.com"}},
+		{name: "a with block with no egress reports none", with: `{"driver":"kind"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := typed(Step{}).Prepare(t.Context(), &plugin.UpRequest{Type: "x", Config: []byte(tt.with)})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.EgressAllow)
+		})
+	}
+}
+
 func TestUpReportsABadWait(t *testing.T) {
 	_, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{
 		Step:   "cluster",
@@ -522,6 +541,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 // can call it with a raw with block.
 type stepAll interface {
 	plugin.Step
+	plugin.Preparer
 	plugin.Downer
 	plugin.Exporter
 }

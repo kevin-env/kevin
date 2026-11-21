@@ -28,12 +28,18 @@ func (m minimalTyped) Up(_ context.Context, cfg typedConfig, _ *UpRequest, _ Emi
 type fullTyped struct {
 	minimalTyped
 
-	downCfg   *typedConfig
-	exportCfg *typedConfig
-	toolCfg   *typedConfig
+	prepareCfg *typedConfig
+	downCfg    *typedConfig
+	exportCfg  *typedConfig
+	toolCfg    *typedConfig
 }
 
 func (f fullTyped) Idempotent() bool { return true }
+
+func (f fullTyped) Prepare(_ context.Context, cfg typedConfig, _ *UpRequest) (*PrepareResult, error) {
+	*f.prepareCfg = cfg
+	return &PrepareResult{EgressAllow: []string{cfg.Image}}, nil
+}
 
 func (f fullTyped) Down(_ context.Context, cfg typedConfig, _ *DownRequest, _ Emitter) error {
 	*f.downCfg = cfg
@@ -92,6 +98,7 @@ func TestTyped(t *testing.T) {
 
 		require.NoError(t, err)
 		st := info.GetSteps()[0]
+		assert.False(t, st.GetPrepare())
 		assert.False(t, st.GetDown())
 		assert.False(t, st.GetExport())
 		assert.False(t, st.GetIdempotent())
@@ -99,26 +106,29 @@ func TestTyped(t *testing.T) {
 	})
 
 	t.Run("a step with every part reports each", func(t *testing.T) {
-		var a, b, c, d typedConfig
-		full := fullTyped{minimalTyped: minimalTyped{got: &a}, downCfg: &b, exportCfg: &c, toolCfg: &d}
+		var a, b, c, d, e typedConfig
+		full := fullTyped{minimalTyped: minimalTyped{got: &a}, prepareCfg: &e, downCfg: &b, exportCfg: &c, toolCfg: &d}
 		srv := &server{provider: Plugin{Steps: map[string]Step{"x": Typed[typedConfig](nil, full)}}}
 
 		info, err := srv.Info(t.Context(), &pb.InfoRequest{})
 
 		require.NoError(t, err)
 		st := info.GetSteps()[0]
+		assert.True(t, st.GetPrepare())
 		assert.True(t, st.GetDown())
 		assert.True(t, st.GetExport())
 		assert.True(t, st.GetIdempotent())
 		require.Len(t, st.GetTools(), 1)
 	})
 
-	t.Run("Down, Export and CallTool decode the with block", func(t *testing.T) {
-		var a, down, export, tool typedConfig
-		full := fullTyped{minimalTyped: minimalTyped{got: &a}, downCfg: &down, exportCfg: &export, toolCfg: &tool}
+	t.Run("Prepare, Down, Export and CallTool decode the with block", func(t *testing.T) {
+		var a, prepare, down, export, tool typedConfig
+		full := fullTyped{minimalTyped: minimalTyped{got: &a}, prepareCfg: &prepare, downCfg: &down, exportCfg: &export, toolCfg: &tool}
 		step := Typed[typedConfig](nil, full)
 		with := []byte(`{"image":"i"}`)
 
+		preparer, ok := step.(Preparer)
+		require.True(t, ok)
 		downer, ok := step.(Downer)
 		require.True(t, ok)
 		exporter, ok := step.(Exporter)
@@ -126,12 +136,16 @@ func TestTyped(t *testing.T) {
 		tools, ok := step.(ToolProvider)
 		require.True(t, ok)
 
+		prepared, err := preparer.Prepare(t.Context(), &UpRequest{Type: "x", Config: with})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"i"}, prepared.EgressAllow)
 		require.NoError(t, downer.Down(t.Context(), &DownRequest{Type: "x", Config: with}, nil))
-		_, err := exporter.Export(t.Context(), &ExportRequest{Type: "x", Config: with})
+		_, err = exporter.Export(t.Context(), &ExportRequest{Type: "x", Config: with})
 		require.NoError(t, err)
 		_, err = tools.CallTool(t.Context(), &ToolCallRequest{Type: "x", Config: with})
 		require.NoError(t, err)
 
+		assert.Equal(t, "i", prepare.Image)
 		assert.Equal(t, "i", down.Image)
 		assert.Equal(t, "i", export.Image)
 		assert.Equal(t, "i", tool.Image)
@@ -142,6 +156,15 @@ func TestTyped(t *testing.T) {
 		srv := &server{provider: Plugin{Steps: map[string]Step{"x": Typed[typedConfig](nil, minimalTyped{got: &got})}}}
 
 		err := srv.Down(&pb.DownRequest{Type: "x"}, nil)
+
+		require.Error(t, err)
+	})
+
+	t.Run("the server refuses Prepare on a step that has none", func(t *testing.T) {
+		var got typedConfig
+		srv := &server{provider: Plugin{Steps: map[string]Step{"x": Typed[typedConfig](nil, minimalTyped{got: &got})}}}
+
+		_, err := srv.Prepare(t.Context(), &pb.UpRequest{Type: "x"})
 
 		require.Error(t, err)
 	})

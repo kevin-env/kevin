@@ -54,6 +54,48 @@ func TestDownStep(t *testing.T) {
 		assert.Equal(t, session.Failed, stateOf(r))
 	})
 
+	t.Run("prepared egress stays available during Down", func(t *testing.T) {
+		for _, tt := range []struct {
+			name    string
+			downErr error
+		}{
+			{name: "successful removal"},
+			{name: "Down failure", downErr: assert.AnError},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				plugin := newMockstepPlugin(t)
+				p := newEgressProxy(t)
+				r := newDownRun(t, plugin, p, true)
+				r.caps = preparingCaps(nil)
+				caps := r.caps["echo"]
+				caps.Steps[0].Down = true
+				r.caps["echo"] = caps
+				plugin.EXPECT().Prepare(mock.Anything, mock.Anything).Return(step.PrepareResult{EgressAllow: []string{"registry.example.com"}}, nil)
+				plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).Return(step.Result{}, nil)
+				_, err := r.upStep(t.Context(), "a", nil)
+				require.NoError(t, err)
+				require.True(t, p.EgressAllowed("registry.example.com"))
+
+				plugin.EXPECT().Down(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+					func(context.Context, step.DownRequest, step.Events) error {
+						assert.True(t, p.EgressAllowed("registry.example.com"))
+						return tt.downErr
+					})
+				_, err = r.downStep(t.Context(), "a", nil, nil)
+
+				if tt.downErr != nil {
+					require.ErrorIs(t, err, tt.downErr)
+					assert.True(t, p.EgressAllowed("registry.example.com"))
+					assert.Equal(t, session.Failed, stateOf(r))
+				} else {
+					require.NoError(t, err)
+					assert.False(t, p.EgressAllowed("registry.example.com"))
+					assert.Equal(t, session.Removed, stateOf(r))
+				}
+			})
+		}
+	})
+
 	t.Run("a step type without Down is removed without calling the plugin", func(t *testing.T) {
 		routes := newMockrouteTable(t)
 		r := newDownRun(t, newMockstepPlugin(t), routes, false)

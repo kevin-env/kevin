@@ -25,6 +25,7 @@ packages:
   github.com/kevin-env/kevin/plugin:
     interfaces:
       Step:
+      Preparer:
       Downer:
       Exporter:
       ToolProvider:

@@ -430,7 +430,9 @@ type StepType struct {
 	Idempotent bool `protobuf:"varint,6,opt,name=idempotent,proto3" json:"idempotent,omitempty"`
 	// Tools are the MCP tools this step type offers. Empty means this step
 	// type does not implement CallTool.
-	Tools         []*ToolDefinition `protobuf:"bytes,7,rep,name=tools,proto3" json:"tools,omitempty"`
+	Tools []*ToolDefinition `protobuf:"bytes,7,rep,name=tools,proto3" json:"tools,omitempty"`
+	// Prepare is true when this step type implements Prepare.
+	Prepare       bool `protobuf:"varint,8,opt,name=prepare,proto3" json:"prepare,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -512,6 +514,13 @@ func (x *StepType) GetTools() []*ToolDefinition {
 		return x.Tools
 	}
 	return nil
+}
+
+func (x *StepType) GetPrepare() bool {
+	if x != nil {
+		return x.Prepare
+	}
+	return false
 }
 
 // ToolDefinition describes one MCP tool a step type offers, callable
@@ -1057,6 +1066,54 @@ func (x *UpRequest) GetContainers() []*StepContainers {
 	return nil
 }
 
+// PrepareResponse is what a step needs before its Up runs.
+type PrepareResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// EgressAllow lists external hosts to add to the proxy allowlist before Up.
+	// The contribution is replaced on rerun and cleared on failed bring-up
+	// or successful removal. Other steps and global policy can also allow hosts.
+	EgressAllow   []string `protobuf:"bytes,1,rep,name=egress_allow,json=egressAllow,proto3" json:"egress_allow,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PrepareResponse) Reset() {
+	*x = PrepareResponse{}
+	mi := &file_pb_plugin_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PrepareResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PrepareResponse) ProtoMessage() {}
+
+func (x *PrepareResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_plugin_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PrepareResponse.ProtoReflect.Descriptor instead.
+func (*PrepareResponse) Descriptor() ([]byte, []int) {
+	return file_pb_plugin_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *PrepareResponse) GetEgressAllow() []string {
+	if x != nil {
+		return x.EgressAllow
+	}
+	return nil
+}
+
 type DownRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Step is the name of the step to destroy.
@@ -1076,7 +1133,7 @@ type DownRequest struct {
 
 func (x *DownRequest) Reset() {
 	*x = DownRequest{}
-	mi := &file_pb_plugin_proto_msgTypes[10]
+	mi := &file_pb_plugin_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1088,7 +1145,7 @@ func (x *DownRequest) String() string {
 func (*DownRequest) ProtoMessage() {}
 
 func (x *DownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[10]
+	mi := &file_pb_plugin_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1101,7 +1158,7 @@ func (x *DownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownRequest.ProtoReflect.Descriptor instead.
 func (*DownRequest) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{10}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *DownRequest) GetStep() string {
@@ -1153,7 +1210,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_pb_plugin_proto_msgTypes[11]
+	mi := &file_pb_plugin_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1165,7 +1222,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[11]
+	mi := &file_pb_plugin_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1178,7 +1235,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{11}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Event) GetEvent() isEvent_Event {
@@ -1250,7 +1307,7 @@ type LogLine struct {
 
 func (x *LogLine) Reset() {
 	*x = LogLine{}
-	mi := &file_pb_plugin_proto_msgTypes[12]
+	mi := &file_pb_plugin_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1262,7 +1319,7 @@ func (x *LogLine) String() string {
 func (*LogLine) ProtoMessage() {}
 
 func (x *LogLine) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[12]
+	mi := &file_pb_plugin_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1275,7 +1332,7 @@ func (x *LogLine) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogLine.ProtoReflect.Descriptor instead.
 func (*LogLine) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{12}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *LogLine) GetStream() string {
@@ -1310,7 +1367,7 @@ type Progress struct {
 
 func (x *Progress) Reset() {
 	*x = Progress{}
-	mi := &file_pb_plugin_proto_msgTypes[13]
+	mi := &file_pb_plugin_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1322,7 +1379,7 @@ func (x *Progress) String() string {
 func (*Progress) ProtoMessage() {}
 
 func (x *Progress) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[13]
+	mi := &file_pb_plugin_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1335,7 +1392,7 @@ func (x *Progress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Progress.ProtoReflect.Descriptor instead.
 func (*Progress) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{13}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Progress) GetLabel() string {
@@ -1365,8 +1422,6 @@ type Result struct {
 	Outputs *Outputs               `protobuf:"bytes,1,opt,name=outputs,proto3" json:"outputs,omitempty"`
 	// Routes are the hostnames that this step serves.
 	Routes []*Route `protobuf:"bytes,2,rep,name=routes,proto3" json:"routes,omitempty"`
-	// EgressAllow lists the external hosts that this step can reach.
-	EgressAllow []string `protobuf:"bytes,3,rep,name=egress_allow,json=egressAllow,proto3" json:"egress_allow,omitempty"`
 	// ExposedPorts are raw TCP or UDP endpoints that this step publishes directly to the host.
 	// ExposedPorts do not go through the HTTP proxy.
 	ExposedPorts []*ExposedPort `protobuf:"bytes,4,rep,name=exposed_ports,json=exposedPorts,proto3" json:"exposed_ports,omitempty"`
@@ -1389,7 +1444,7 @@ type Result struct {
 
 func (x *Result) Reset() {
 	*x = Result{}
-	mi := &file_pb_plugin_proto_msgTypes[14]
+	mi := &file_pb_plugin_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1401,7 +1456,7 @@ func (x *Result) String() string {
 func (*Result) ProtoMessage() {}
 
 func (x *Result) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[14]
+	mi := &file_pb_plugin_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1414,7 +1469,7 @@ func (x *Result) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Result.ProtoReflect.Descriptor instead.
 func (*Result) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{14}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Result) GetOutputs() *Outputs {
@@ -1427,13 +1482,6 @@ func (x *Result) GetOutputs() *Outputs {
 func (x *Result) GetRoutes() []*Route {
 	if x != nil {
 		return x.Routes
-	}
-	return nil
-}
-
-func (x *Result) GetEgressAllow() []string {
-	if x != nil {
-		return x.EgressAllow
 	}
 	return nil
 }
@@ -1487,7 +1535,7 @@ type ContainerInfo struct {
 
 func (x *ContainerInfo) Reset() {
 	*x = ContainerInfo{}
-	mi := &file_pb_plugin_proto_msgTypes[15]
+	mi := &file_pb_plugin_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1499,7 +1547,7 @@ func (x *ContainerInfo) String() string {
 func (*ContainerInfo) ProtoMessage() {}
 
 func (x *ContainerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[15]
+	mi := &file_pb_plugin_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1512,7 +1560,7 @@ func (x *ContainerInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerInfo.ProtoReflect.Descriptor instead.
 func (*ContainerInfo) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{15}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ContainerInfo) GetId() string {
@@ -1555,7 +1603,7 @@ type Netns struct {
 
 func (x *Netns) Reset() {
 	*x = Netns{}
-	mi := &file_pb_plugin_proto_msgTypes[16]
+	mi := &file_pb_plugin_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1567,7 +1615,7 @@ func (x *Netns) String() string {
 func (*Netns) ProtoMessage() {}
 
 func (x *Netns) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[16]
+	mi := &file_pb_plugin_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1580,7 +1628,7 @@ func (x *Netns) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Netns.ProtoReflect.Descriptor instead.
 func (*Netns) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{16}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *Netns) GetPath() string {
@@ -1614,7 +1662,7 @@ type StepContainers struct {
 
 func (x *StepContainers) Reset() {
 	*x = StepContainers{}
-	mi := &file_pb_plugin_proto_msgTypes[17]
+	mi := &file_pb_plugin_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1626,7 +1674,7 @@ func (x *StepContainers) String() string {
 func (*StepContainers) ProtoMessage() {}
 
 func (x *StepContainers) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[17]
+	mi := &file_pb_plugin_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1639,7 +1687,7 @@ func (x *StepContainers) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepContainers.ProtoReflect.Descriptor instead.
 func (*StepContainers) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{17}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *StepContainers) GetScope() Scope {
@@ -1697,7 +1745,7 @@ type NetworkFault struct {
 
 func (x *NetworkFault) Reset() {
 	*x = NetworkFault{}
-	mi := &file_pb_plugin_proto_msgTypes[18]
+	mi := &file_pb_plugin_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1709,7 +1757,7 @@ func (x *NetworkFault) String() string {
 func (*NetworkFault) ProtoMessage() {}
 
 func (x *NetworkFault) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[18]
+	mi := &file_pb_plugin_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1722,7 +1770,7 @@ func (x *NetworkFault) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkFault.ProtoReflect.Descriptor instead.
 func (*NetworkFault) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{18}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *NetworkFault) GetId() string {
@@ -1808,7 +1856,7 @@ type RelayTarget struct {
 
 func (x *RelayTarget) Reset() {
 	*x = RelayTarget{}
-	mi := &file_pb_plugin_proto_msgTypes[19]
+	mi := &file_pb_plugin_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1820,7 +1868,7 @@ func (x *RelayTarget) String() string {
 func (*RelayTarget) ProtoMessage() {}
 
 func (x *RelayTarget) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[19]
+	mi := &file_pb_plugin_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1833,7 +1881,7 @@ func (x *RelayTarget) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RelayTarget.ProtoReflect.Descriptor instead.
 func (*RelayTarget) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{19}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *RelayTarget) GetRelay() string {
@@ -1864,7 +1912,7 @@ type Upstream struct {
 
 func (x *Upstream) Reset() {
 	*x = Upstream{}
-	mi := &file_pb_plugin_proto_msgTypes[20]
+	mi := &file_pb_plugin_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1876,7 +1924,7 @@ func (x *Upstream) String() string {
 func (*Upstream) ProtoMessage() {}
 
 func (x *Upstream) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[20]
+	mi := &file_pb_plugin_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1889,7 +1937,7 @@ func (x *Upstream) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Upstream.ProtoReflect.Descriptor instead.
 func (*Upstream) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{20}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *Upstream) GetKind() isUpstream_Kind {
@@ -1962,7 +2010,7 @@ type ExposedPort struct {
 
 func (x *ExposedPort) Reset() {
 	*x = ExposedPort{}
-	mi := &file_pb_plugin_proto_msgTypes[21]
+	mi := &file_pb_plugin_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1974,7 +2022,7 @@ func (x *ExposedPort) String() string {
 func (*ExposedPort) ProtoMessage() {}
 
 func (x *ExposedPort) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[21]
+	mi := &file_pb_plugin_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1987,7 +2035,7 @@ func (x *ExposedPort) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExposedPort.ProtoReflect.Descriptor instead.
 func (*ExposedPort) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{21}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ExposedPort) GetName() string {
@@ -2043,7 +2091,7 @@ type Detail struct {
 
 func (x *Detail) Reset() {
 	*x = Detail{}
-	mi := &file_pb_plugin_proto_msgTypes[22]
+	mi := &file_pb_plugin_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2055,7 +2103,7 @@ func (x *Detail) String() string {
 func (*Detail) ProtoMessage() {}
 
 func (x *Detail) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[22]
+	mi := &file_pb_plugin_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2068,7 +2116,7 @@ func (x *Detail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Detail.ProtoReflect.Descriptor instead.
 func (*Detail) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{22}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *Detail) GetLabel() string {
@@ -2114,7 +2162,7 @@ type ExportRequest struct {
 
 func (x *ExportRequest) Reset() {
 	*x = ExportRequest{}
-	mi := &file_pb_plugin_proto_msgTypes[23]
+	mi := &file_pb_plugin_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2126,7 +2174,7 @@ func (x *ExportRequest) String() string {
 func (*ExportRequest) ProtoMessage() {}
 
 func (x *ExportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[23]
+	mi := &file_pb_plugin_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2139,7 +2187,7 @@ func (x *ExportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportRequest.ProtoReflect.Descriptor instead.
 func (*ExportRequest) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{23}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ExportRequest) GetStep() string {
@@ -2188,7 +2236,7 @@ type ExportResponse struct {
 
 func (x *ExportResponse) Reset() {
 	*x = ExportResponse{}
-	mi := &file_pb_plugin_proto_msgTypes[24]
+	mi := &file_pb_plugin_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2200,7 +2248,7 @@ func (x *ExportResponse) String() string {
 func (*ExportResponse) ProtoMessage() {}
 
 func (x *ExportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[24]
+	mi := &file_pb_plugin_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2213,7 +2261,7 @@ func (x *ExportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportResponse.ProtoReflect.Descriptor instead.
 func (*ExportResponse) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{24}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ExportResponse) GetOut() *Outputs {
@@ -2253,7 +2301,7 @@ type ToolCallRequest struct {
 
 func (x *ToolCallRequest) Reset() {
 	*x = ToolCallRequest{}
-	mi := &file_pb_plugin_proto_msgTypes[25]
+	mi := &file_pb_plugin_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2265,7 +2313,7 @@ func (x *ToolCallRequest) String() string {
 func (*ToolCallRequest) ProtoMessage() {}
 
 func (x *ToolCallRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[25]
+	mi := &file_pb_plugin_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2278,7 +2326,7 @@ func (x *ToolCallRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCallRequest.ProtoReflect.Descriptor instead.
 func (*ToolCallRequest) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{25}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ToolCallRequest) GetStep() string {
@@ -2345,7 +2393,7 @@ type ToolCallResponse struct {
 
 func (x *ToolCallResponse) Reset() {
 	*x = ToolCallResponse{}
-	mi := &file_pb_plugin_proto_msgTypes[26]
+	mi := &file_pb_plugin_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2357,7 +2405,7 @@ func (x *ToolCallResponse) String() string {
 func (*ToolCallResponse) ProtoMessage() {}
 
 func (x *ToolCallResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[26]
+	mi := &file_pb_plugin_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2370,7 +2418,7 @@ func (x *ToolCallResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCallResponse.ProtoReflect.Descriptor instead.
 func (*ToolCallResponse) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{26}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ToolCallResponse) GetContent() []byte {
@@ -2417,7 +2465,7 @@ type Route struct {
 
 func (x *Route) Reset() {
 	*x = Route{}
-	mi := &file_pb_plugin_proto_msgTypes[27]
+	mi := &file_pb_plugin_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2429,7 +2477,7 @@ func (x *Route) String() string {
 func (*Route) ProtoMessage() {}
 
 func (x *Route) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[27]
+	mi := &file_pb_plugin_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2442,7 +2490,7 @@ func (x *Route) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Route.ProtoReflect.Descriptor instead.
 func (*Route) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{27}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *Route) GetHost() string {
@@ -2496,7 +2544,7 @@ type Intercept struct {
 
 func (x *Intercept) Reset() {
 	*x = Intercept{}
-	mi := &file_pb_plugin_proto_msgTypes[28]
+	mi := &file_pb_plugin_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2508,7 +2556,7 @@ func (x *Intercept) String() string {
 func (*Intercept) ProtoMessage() {}
 
 func (x *Intercept) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[28]
+	mi := &file_pb_plugin_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2521,7 +2569,7 @@ func (x *Intercept) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Intercept.ProtoReflect.Descriptor instead.
 func (*Intercept) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{28}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *Intercept) GetPorts() []int32 {
@@ -2552,7 +2600,7 @@ type UserMessage struct {
 
 func (x *UserMessage) Reset() {
 	*x = UserMessage{}
-	mi := &file_pb_plugin_proto_msgTypes[29]
+	mi := &file_pb_plugin_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2564,7 +2612,7 @@ func (x *UserMessage) String() string {
 func (*UserMessage) ProtoMessage() {}
 
 func (x *UserMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[29]
+	mi := &file_pb_plugin_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2577,7 +2625,7 @@ func (x *UserMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserMessage.ProtoReflect.Descriptor instead.
 func (*UserMessage) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{29}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *UserMessage) GetKey() string {
@@ -2605,7 +2653,7 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12#\n" +
 	"\rconfig_schema\x18\x03 \x01(\fR\fconfigSchema\x12/\n" +
 	"\x05steps\x18\x04 \x03(\v2\x19.kevin.plugin.v1.StepTypeR\x05steps\x12\x12\n" +
-	"\x04icon\x18\x05 \x01(\fR\x04icon\"\xef\x01\n" +
+	"\x04icon\x18\x05 \x01(\fR\x04icon\"\x89\x02\n" +
 	"\bStepType\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
@@ -2616,7 +2664,8 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\n" +
 	"idempotent\x18\x06 \x01(\bR\n" +
 	"idempotent\x125\n" +
-	"\x05tools\x18\a \x03(\v2\x1f.kevin.plugin.v1.ToolDefinitionR\x05tools\"i\n" +
+	"\x05tools\x18\a \x03(\v2\x1f.kevin.plugin.v1.ToolDefinitionR\x05tools\x12\x18\n" +
+	"\aprepare\x18\b \x01(\bR\aprepare\"i\n" +
 	"\x0eToolDefinition\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12!\n" +
@@ -2669,7 +2718,9 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"containers\x1aQ\n" +
 	"\tDepsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12.\n" +
-	"\x05value\x18\x02 \x01(\v2\x18.kevin.plugin.v1.OutputsR\x05value:\x028\x01\"\xb1\x01\n" +
+	"\x05value\x18\x02 \x01(\v2\x18.kevin.plugin.v1.OutputsR\x05value:\x028\x01\"4\n" +
+	"\x0fPrepareResponse\x12!\n" +
+	"\fegress_allow\x18\x01 \x03(\tR\vegressAllow\"\xb1\x01\n" +
 	"\vDownRequest\x12\x12\n" +
 	"\x04step\x18\x01 \x01(\tR\x04step\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12.\n" +
@@ -2688,11 +2739,10 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\bProgress\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12\x18\n" +
 	"\acurrent\x18\x02 \x01(\x03R\acurrent\x12\x14\n" +
-	"\x05total\x18\x03 \x01(\x03R\x05total\"\xfc\x02\n" +
+	"\x05total\x18\x03 \x01(\x03R\x05total\"\xd9\x02\n" +
 	"\x06Result\x122\n" +
 	"\aoutputs\x18\x01 \x01(\v2\x18.kevin.plugin.v1.OutputsR\aoutputs\x12.\n" +
-	"\x06routes\x18\x02 \x03(\v2\x16.kevin.plugin.v1.RouteR\x06routes\x12!\n" +
-	"\fegress_allow\x18\x03 \x03(\tR\vegressAllow\x12A\n" +
+	"\x06routes\x18\x02 \x03(\v2\x16.kevin.plugin.v1.RouteR\x06routes\x12A\n" +
 	"\rexposed_ports\x18\x04 \x03(\v2\x1c.kevin.plugin.v1.ExposedPortR\fexposedPorts\x121\n" +
 	"\adetails\x18\x05 \x03(\v2\x17.kevin.plugin.v1.DetailR\adetails\x12>\n" +
 	"\n" +
@@ -2800,10 +2850,11 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\tRouteMode\x12\x13\n" +
 	"\x0fROUTE_MODE_MITM\x10\x00\x12\x1a\n" +
 	"\x16ROUTE_MODE_PASSTHROUGH\x10\x01\x12\x12\n" +
-	"\x0eROUTE_MODE_RAW\x10\x022\xb9\x03\n" +
+	"\x0eROUTE_MODE_RAW\x10\x022\x82\x04\n" +
 	"\x06Plugin\x12C\n" +
 	"\x04Info\x12\x1c.kevin.plugin.v1.InfoRequest\x1a\x1d.kevin.plugin.v1.InfoResponse\x12R\n" +
-	"\tConfigure\x12!.kevin.plugin.v1.ConfigureRequest\x1a\".kevin.plugin.v1.ConfigureResponse\x12:\n" +
+	"\tConfigure\x12!.kevin.plugin.v1.ConfigureRequest\x1a\".kevin.plugin.v1.ConfigureResponse\x12G\n" +
+	"\aPrepare\x12\x1a.kevin.plugin.v1.UpRequest\x1a .kevin.plugin.v1.PrepareResponse\x12:\n" +
 	"\x02Up\x12\x1a.kevin.plugin.v1.UpRequest\x1a\x16.kevin.plugin.v1.Event0\x01\x12>\n" +
 	"\x04Down\x12\x1c.kevin.plugin.v1.DownRequest\x1a\x16.kevin.plugin.v1.Event0\x01\x12I\n" +
 	"\x06Export\x12\x1e.kevin.plugin.v1.ExportRequest\x1a\x1f.kevin.plugin.v1.ExportResponse\x12O\n" +
@@ -2822,7 +2873,7 @@ func file_pb_plugin_proto_rawDescGZIP() []byte {
 }
 
 var file_pb_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_pb_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
+var file_pb_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
 var file_pb_plugin_proto_goTypes = []any{
 	(StepKind)(0),             // 0: kevin.plugin.v1.StepKind
 	(Engine)(0),               // 1: kevin.plugin.v1.Engine
@@ -2839,90 +2890,93 @@ var file_pb_plugin_proto_goTypes = []any{
 	(*Value)(nil),             // 12: kevin.plugin.v1.Value
 	(*Outputs)(nil),           // 13: kevin.plugin.v1.Outputs
 	(*UpRequest)(nil),         // 14: kevin.plugin.v1.UpRequest
-	(*DownRequest)(nil),       // 15: kevin.plugin.v1.DownRequest
-	(*Event)(nil),             // 16: kevin.plugin.v1.Event
-	(*LogLine)(nil),           // 17: kevin.plugin.v1.LogLine
-	(*Progress)(nil),          // 18: kevin.plugin.v1.Progress
-	(*Result)(nil),            // 19: kevin.plugin.v1.Result
-	(*ContainerInfo)(nil),     // 20: kevin.plugin.v1.ContainerInfo
-	(*Netns)(nil),             // 21: kevin.plugin.v1.Netns
-	(*StepContainers)(nil),    // 22: kevin.plugin.v1.StepContainers
-	(*NetworkFault)(nil),      // 23: kevin.plugin.v1.NetworkFault
-	(*RelayTarget)(nil),       // 24: kevin.plugin.v1.RelayTarget
-	(*Upstream)(nil),          // 25: kevin.plugin.v1.Upstream
-	(*ExposedPort)(nil),       // 26: kevin.plugin.v1.ExposedPort
-	(*Detail)(nil),            // 27: kevin.plugin.v1.Detail
-	(*ExportRequest)(nil),     // 28: kevin.plugin.v1.ExportRequest
-	(*ExportResponse)(nil),    // 29: kevin.plugin.v1.ExportResponse
-	(*ToolCallRequest)(nil),   // 30: kevin.plugin.v1.ToolCallRequest
-	(*ToolCallResponse)(nil),  // 31: kevin.plugin.v1.ToolCallResponse
-	(*Route)(nil),             // 32: kevin.plugin.v1.Route
-	(*Intercept)(nil),         // 33: kevin.plugin.v1.Intercept
-	(*UserMessage)(nil),       // 34: kevin.plugin.v1.UserMessage
-	nil,                       // 35: kevin.plugin.v1.Environment.ProxyEnvEntry
-	nil,                       // 36: kevin.plugin.v1.Environment.RelaySocks5UdpAddrsEntry
-	nil,                       // 37: kevin.plugin.v1.Outputs.ValuesEntry
-	nil,                       // 38: kevin.plugin.v1.UpRequest.DepsEntry
-	nil,                       // 39: kevin.plugin.v1.ExposedPort.RelayUdpAddrsEntry
-	nil,                       // 40: kevin.plugin.v1.ToolCallRequest.DepsEntry
+	(*PrepareResponse)(nil),   // 15: kevin.plugin.v1.PrepareResponse
+	(*DownRequest)(nil),       // 16: kevin.plugin.v1.DownRequest
+	(*Event)(nil),             // 17: kevin.plugin.v1.Event
+	(*LogLine)(nil),           // 18: kevin.plugin.v1.LogLine
+	(*Progress)(nil),          // 19: kevin.plugin.v1.Progress
+	(*Result)(nil),            // 20: kevin.plugin.v1.Result
+	(*ContainerInfo)(nil),     // 21: kevin.plugin.v1.ContainerInfo
+	(*Netns)(nil),             // 22: kevin.plugin.v1.Netns
+	(*StepContainers)(nil),    // 23: kevin.plugin.v1.StepContainers
+	(*NetworkFault)(nil),      // 24: kevin.plugin.v1.NetworkFault
+	(*RelayTarget)(nil),       // 25: kevin.plugin.v1.RelayTarget
+	(*Upstream)(nil),          // 26: kevin.plugin.v1.Upstream
+	(*ExposedPort)(nil),       // 27: kevin.plugin.v1.ExposedPort
+	(*Detail)(nil),            // 28: kevin.plugin.v1.Detail
+	(*ExportRequest)(nil),     // 29: kevin.plugin.v1.ExportRequest
+	(*ExportResponse)(nil),    // 30: kevin.plugin.v1.ExportResponse
+	(*ToolCallRequest)(nil),   // 31: kevin.plugin.v1.ToolCallRequest
+	(*ToolCallResponse)(nil),  // 32: kevin.plugin.v1.ToolCallResponse
+	(*Route)(nil),             // 33: kevin.plugin.v1.Route
+	(*Intercept)(nil),         // 34: kevin.plugin.v1.Intercept
+	(*UserMessage)(nil),       // 35: kevin.plugin.v1.UserMessage
+	nil,                       // 36: kevin.plugin.v1.Environment.ProxyEnvEntry
+	nil,                       // 37: kevin.plugin.v1.Environment.RelaySocks5UdpAddrsEntry
+	nil,                       // 38: kevin.plugin.v1.Outputs.ValuesEntry
+	nil,                       // 39: kevin.plugin.v1.UpRequest.DepsEntry
+	nil,                       // 40: kevin.plugin.v1.ExposedPort.RelayUdpAddrsEntry
+	nil,                       // 41: kevin.plugin.v1.ToolCallRequest.DepsEntry
 }
 var file_pb_plugin_proto_depIdxs = []int32{
 	7,  // 0: kevin.plugin.v1.InfoResponse.steps:type_name -> kevin.plugin.v1.StepType
 	0,  // 1: kevin.plugin.v1.StepType.kind:type_name -> kevin.plugin.v1.StepKind
 	8,  // 2: kevin.plugin.v1.StepType.tools:type_name -> kevin.plugin.v1.ToolDefinition
 	11, // 3: kevin.plugin.v1.ConfigureRequest.env:type_name -> kevin.plugin.v1.Environment
-	35, // 4: kevin.plugin.v1.Environment.proxy_env:type_name -> kevin.plugin.v1.Environment.ProxyEnvEntry
+	36, // 4: kevin.plugin.v1.Environment.proxy_env:type_name -> kevin.plugin.v1.Environment.ProxyEnvEntry
 	1,  // 5: kevin.plugin.v1.Environment.engine:type_name -> kevin.plugin.v1.Engine
 	2,  // 6: kevin.plugin.v1.Environment.scope:type_name -> kevin.plugin.v1.Scope
-	36, // 7: kevin.plugin.v1.Environment.relay_socks5_udp_addrs:type_name -> kevin.plugin.v1.Environment.RelaySocks5UdpAddrsEntry
-	37, // 8: kevin.plugin.v1.Outputs.values:type_name -> kevin.plugin.v1.Outputs.ValuesEntry
+	37, // 7: kevin.plugin.v1.Environment.relay_socks5_udp_addrs:type_name -> kevin.plugin.v1.Environment.RelaySocks5UdpAddrsEntry
+	38, // 8: kevin.plugin.v1.Outputs.values:type_name -> kevin.plugin.v1.Outputs.ValuesEntry
 	11, // 9: kevin.plugin.v1.UpRequest.env:type_name -> kevin.plugin.v1.Environment
-	38, // 10: kevin.plugin.v1.UpRequest.deps:type_name -> kevin.plugin.v1.UpRequest.DepsEntry
-	22, // 11: kevin.plugin.v1.UpRequest.containers:type_name -> kevin.plugin.v1.StepContainers
+	39, // 10: kevin.plugin.v1.UpRequest.deps:type_name -> kevin.plugin.v1.UpRequest.DepsEntry
+	23, // 11: kevin.plugin.v1.UpRequest.containers:type_name -> kevin.plugin.v1.StepContainers
 	11, // 12: kevin.plugin.v1.DownRequest.env:type_name -> kevin.plugin.v1.Environment
 	13, // 13: kevin.plugin.v1.DownRequest.outputs:type_name -> kevin.plugin.v1.Outputs
-	17, // 14: kevin.plugin.v1.Event.log:type_name -> kevin.plugin.v1.LogLine
-	18, // 15: kevin.plugin.v1.Event.progress:type_name -> kevin.plugin.v1.Progress
-	19, // 16: kevin.plugin.v1.Event.result:type_name -> kevin.plugin.v1.Result
+	18, // 14: kevin.plugin.v1.Event.log:type_name -> kevin.plugin.v1.LogLine
+	19, // 15: kevin.plugin.v1.Event.progress:type_name -> kevin.plugin.v1.Progress
+	20, // 16: kevin.plugin.v1.Event.result:type_name -> kevin.plugin.v1.Result
 	13, // 17: kevin.plugin.v1.Result.outputs:type_name -> kevin.plugin.v1.Outputs
-	32, // 18: kevin.plugin.v1.Result.routes:type_name -> kevin.plugin.v1.Route
-	26, // 19: kevin.plugin.v1.Result.exposed_ports:type_name -> kevin.plugin.v1.ExposedPort
-	27, // 20: kevin.plugin.v1.Result.details:type_name -> kevin.plugin.v1.Detail
-	20, // 21: kevin.plugin.v1.Result.containers:type_name -> kevin.plugin.v1.ContainerInfo
-	23, // 22: kevin.plugin.v1.Result.faults:type_name -> kevin.plugin.v1.NetworkFault
-	21, // 23: kevin.plugin.v1.ContainerInfo.netns:type_name -> kevin.plugin.v1.Netns
+	33, // 18: kevin.plugin.v1.Result.routes:type_name -> kevin.plugin.v1.Route
+	27, // 19: kevin.plugin.v1.Result.exposed_ports:type_name -> kevin.plugin.v1.ExposedPort
+	28, // 20: kevin.plugin.v1.Result.details:type_name -> kevin.plugin.v1.Detail
+	21, // 21: kevin.plugin.v1.Result.containers:type_name -> kevin.plugin.v1.ContainerInfo
+	24, // 22: kevin.plugin.v1.Result.faults:type_name -> kevin.plugin.v1.NetworkFault
+	22, // 23: kevin.plugin.v1.ContainerInfo.netns:type_name -> kevin.plugin.v1.Netns
 	2,  // 24: kevin.plugin.v1.StepContainers.scope:type_name -> kevin.plugin.v1.Scope
-	20, // 25: kevin.plugin.v1.StepContainers.containers:type_name -> kevin.plugin.v1.ContainerInfo
-	24, // 26: kevin.plugin.v1.Upstream.relay:type_name -> kevin.plugin.v1.RelayTarget
+	21, // 25: kevin.plugin.v1.StepContainers.containers:type_name -> kevin.plugin.v1.ContainerInfo
+	25, // 26: kevin.plugin.v1.Upstream.relay:type_name -> kevin.plugin.v1.RelayTarget
 	3,  // 27: kevin.plugin.v1.ExposedPort.protocol:type_name -> kevin.plugin.v1.Protocol
-	25, // 28: kevin.plugin.v1.ExposedPort.upstream:type_name -> kevin.plugin.v1.Upstream
-	39, // 29: kevin.plugin.v1.ExposedPort.relay_udp_addrs:type_name -> kevin.plugin.v1.ExposedPort.RelayUdpAddrsEntry
+	26, // 28: kevin.plugin.v1.ExposedPort.upstream:type_name -> kevin.plugin.v1.Upstream
+	40, // 29: kevin.plugin.v1.ExposedPort.relay_udp_addrs:type_name -> kevin.plugin.v1.ExposedPort.RelayUdpAddrsEntry
 	12, // 30: kevin.plugin.v1.Detail.value:type_name -> kevin.plugin.v1.Value
 	11, // 31: kevin.plugin.v1.ExportRequest.env:type_name -> kevin.plugin.v1.Environment
 	13, // 32: kevin.plugin.v1.ExportResponse.out:type_name -> kevin.plugin.v1.Outputs
-	20, // 33: kevin.plugin.v1.ExportResponse.containers:type_name -> kevin.plugin.v1.ContainerInfo
+	21, // 33: kevin.plugin.v1.ExportResponse.containers:type_name -> kevin.plugin.v1.ContainerInfo
 	11, // 34: kevin.plugin.v1.ToolCallRequest.env:type_name -> kevin.plugin.v1.Environment
-	40, // 35: kevin.plugin.v1.ToolCallRequest.deps:type_name -> kevin.plugin.v1.ToolCallRequest.DepsEntry
-	25, // 36: kevin.plugin.v1.Route.upstream:type_name -> kevin.plugin.v1.Upstream
-	33, // 37: kevin.plugin.v1.Route.intercept:type_name -> kevin.plugin.v1.Intercept
+	41, // 35: kevin.plugin.v1.ToolCallRequest.deps:type_name -> kevin.plugin.v1.ToolCallRequest.DepsEntry
+	26, // 36: kevin.plugin.v1.Route.upstream:type_name -> kevin.plugin.v1.Upstream
+	34, // 37: kevin.plugin.v1.Route.intercept:type_name -> kevin.plugin.v1.Intercept
 	4,  // 38: kevin.plugin.v1.Route.mode:type_name -> kevin.plugin.v1.RouteMode
 	12, // 39: kevin.plugin.v1.Outputs.ValuesEntry.value:type_name -> kevin.plugin.v1.Value
 	13, // 40: kevin.plugin.v1.UpRequest.DepsEntry.value:type_name -> kevin.plugin.v1.Outputs
 	13, // 41: kevin.plugin.v1.ToolCallRequest.DepsEntry.value:type_name -> kevin.plugin.v1.Outputs
 	5,  // 42: kevin.plugin.v1.Plugin.Info:input_type -> kevin.plugin.v1.InfoRequest
 	9,  // 43: kevin.plugin.v1.Plugin.Configure:input_type -> kevin.plugin.v1.ConfigureRequest
-	14, // 44: kevin.plugin.v1.Plugin.Up:input_type -> kevin.plugin.v1.UpRequest
-	15, // 45: kevin.plugin.v1.Plugin.Down:input_type -> kevin.plugin.v1.DownRequest
-	28, // 46: kevin.plugin.v1.Plugin.Export:input_type -> kevin.plugin.v1.ExportRequest
-	30, // 47: kevin.plugin.v1.Plugin.CallTool:input_type -> kevin.plugin.v1.ToolCallRequest
-	6,  // 48: kevin.plugin.v1.Plugin.Info:output_type -> kevin.plugin.v1.InfoResponse
-	10, // 49: kevin.plugin.v1.Plugin.Configure:output_type -> kevin.plugin.v1.ConfigureResponse
-	16, // 50: kevin.plugin.v1.Plugin.Up:output_type -> kevin.plugin.v1.Event
-	16, // 51: kevin.plugin.v1.Plugin.Down:output_type -> kevin.plugin.v1.Event
-	29, // 52: kevin.plugin.v1.Plugin.Export:output_type -> kevin.plugin.v1.ExportResponse
-	31, // 53: kevin.plugin.v1.Plugin.CallTool:output_type -> kevin.plugin.v1.ToolCallResponse
-	48, // [48:54] is the sub-list for method output_type
-	42, // [42:48] is the sub-list for method input_type
+	14, // 44: kevin.plugin.v1.Plugin.Prepare:input_type -> kevin.plugin.v1.UpRequest
+	14, // 45: kevin.plugin.v1.Plugin.Up:input_type -> kevin.plugin.v1.UpRequest
+	16, // 46: kevin.plugin.v1.Plugin.Down:input_type -> kevin.plugin.v1.DownRequest
+	29, // 47: kevin.plugin.v1.Plugin.Export:input_type -> kevin.plugin.v1.ExportRequest
+	31, // 48: kevin.plugin.v1.Plugin.CallTool:input_type -> kevin.plugin.v1.ToolCallRequest
+	6,  // 49: kevin.plugin.v1.Plugin.Info:output_type -> kevin.plugin.v1.InfoResponse
+	10, // 50: kevin.plugin.v1.Plugin.Configure:output_type -> kevin.plugin.v1.ConfigureResponse
+	15, // 51: kevin.plugin.v1.Plugin.Prepare:output_type -> kevin.plugin.v1.PrepareResponse
+	17, // 52: kevin.plugin.v1.Plugin.Up:output_type -> kevin.plugin.v1.Event
+	17, // 53: kevin.plugin.v1.Plugin.Down:output_type -> kevin.plugin.v1.Event
+	30, // 54: kevin.plugin.v1.Plugin.Export:output_type -> kevin.plugin.v1.ExportResponse
+	32, // 55: kevin.plugin.v1.Plugin.CallTool:output_type -> kevin.plugin.v1.ToolCallResponse
+	49, // [49:56] is the sub-list for method output_type
+	42, // [42:49] is the sub-list for method input_type
 	42, // [42:42] is the sub-list for extension type_name
 	42, // [42:42] is the sub-list for extension extendee
 	0,  // [0:42] is the sub-list for field type_name
@@ -2936,12 +2990,12 @@ func file_pb_plugin_proto_init() {
 	file_pb_plugin_proto_msgTypes[7].OneofWrappers = []any{
 		(*Value_StringValue)(nil),
 	}
-	file_pb_plugin_proto_msgTypes[11].OneofWrappers = []any{
+	file_pb_plugin_proto_msgTypes[12].OneofWrappers = []any{
 		(*Event_Log)(nil),
 		(*Event_Progress)(nil),
 		(*Event_Result)(nil),
 	}
-	file_pb_plugin_proto_msgTypes[20].OneofWrappers = []any{
+	file_pb_plugin_proto_msgTypes[21].OneofWrappers = []any{
 		(*Upstream_Addr)(nil),
 		(*Upstream_Relay)(nil),
 	}
@@ -2951,7 +3005,7 @@ func file_pb_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pb_plugin_proto_rawDesc), len(file_pb_plugin_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   36,
+			NumMessages:   37,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

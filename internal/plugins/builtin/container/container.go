@@ -88,6 +88,14 @@ var _ plugin.IdempotentStep = Container{}
 // any stale container of the same name before creating a fresh one.
 func (Container) Idempotent() bool { return true }
 
+// Container must keep satisfying plugin.TypedPreparer.
+var _ plugin.TypedPreparer[config] = Container{}
+
+// Prepare reports the hosts that the with block's egress lets the container reach.
+func (Container) Prepare(_ context.Context, cfg config, _ *plugin.UpRequest) (*plugin.PrepareResult, error) {
+	return &plugin.PrepareResult{EgressAllow: cfg.Egress}, nil
+}
+
 // Up creates the container.
 func (Container) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
 	timeout, err := time.ParseDuration(cfg.StartTimeout)
@@ -172,7 +180,6 @@ func (Container) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out 
 	return &plugin.Result{
 		Outputs:      plugin.StringMap(outputs(id, name, info, req.Env.Network)),
 		ExposedPorts: exposed,
-		EgressAllow:  cfg.Egress,
 		Details:      stepDetails(exposed),
 		Containers:   containerInfo(id, name, info),
 	}, nil

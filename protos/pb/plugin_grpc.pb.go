@@ -21,6 +21,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	Plugin_Info_FullMethodName      = "/kevin.plugin.v1.Plugin/Info"
 	Plugin_Configure_FullMethodName = "/kevin.plugin.v1.Plugin/Configure"
+	Plugin_Prepare_FullMethodName   = "/kevin.plugin.v1.Plugin/Prepare"
 	Plugin_Up_FullMethodName        = "/kevin.plugin.v1.Plugin/Up"
 	Plugin_Down_FullMethodName      = "/kevin.plugin.v1.Plugin/Down"
 	Plugin_Export_FullMethodName    = "/kevin.plugin.v1.Plugin/Export"
@@ -39,6 +40,14 @@ type PluginClient interface {
 	// Configure sends the config block of the provider.
 	// The supervisor calls Configure once, before any step runs.
 	Configure(ctx context.Context, in *ConfigureRequest, opts ...grpc.CallOption) (*ConfigureResponse, error)
+	// Prepare reports what a step needs from the supervisor before its Up
+	// runs, from the same request that Up receives next. The supervisor
+	// applies the response before it calls Up. Prepare creates no resources,
+	// makes no network requests, and starts no workers. It must be safe to
+	// repeat and to call concurrently across instances.
+	//
+	// A step type that needs nothing before Up does not implement Prepare.
+	Prepare(ctx context.Context, in *UpRequest, opts ...grpc.CallOption) (*PrepareResponse, error)
 	// Up runs the action of the step.
 	// The stream carries log lines and progress. A final Result ends the stream.
 	Up(ctx context.Context, in *UpRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Event], error)
@@ -81,6 +90,16 @@ func (c *pluginClient) Configure(ctx context.Context, in *ConfigureRequest, opts
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ConfigureResponse)
 	err := c.cc.Invoke(ctx, Plugin_Configure_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginClient) Prepare(ctx context.Context, in *UpRequest, opts ...grpc.CallOption) (*PrepareResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PrepareResponse)
+	err := c.cc.Invoke(ctx, Plugin_Prepare_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -157,6 +176,14 @@ type PluginServer interface {
 	// Configure sends the config block of the provider.
 	// The supervisor calls Configure once, before any step runs.
 	Configure(context.Context, *ConfigureRequest) (*ConfigureResponse, error)
+	// Prepare reports what a step needs from the supervisor before its Up
+	// runs, from the same request that Up receives next. The supervisor
+	// applies the response before it calls Up. Prepare creates no resources,
+	// makes no network requests, and starts no workers. It must be safe to
+	// repeat and to call concurrently across instances.
+	//
+	// A step type that needs nothing before Up does not implement Prepare.
+	Prepare(context.Context, *UpRequest) (*PrepareResponse, error)
 	// Up runs the action of the step.
 	// The stream carries log lines and progress. A final Result ends the stream.
 	Up(*UpRequest, grpc.ServerStreamingServer[Event]) error
@@ -189,6 +216,9 @@ func (UnimplementedPluginServer) Info(context.Context, *InfoRequest) (*InfoRespo
 }
 func (UnimplementedPluginServer) Configure(context.Context, *ConfigureRequest) (*ConfigureResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Configure not implemented")
+}
+func (UnimplementedPluginServer) Prepare(context.Context, *UpRequest) (*PrepareResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Prepare not implemented")
 }
 func (UnimplementedPluginServer) Up(*UpRequest, grpc.ServerStreamingServer[Event]) error {
 	return status.Error(codes.Unimplemented, "method Up not implemented")
@@ -254,6 +284,24 @@ func _Plugin_Configure_Handler(srv interface{}, ctx context.Context, dec func(in
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PluginServer).Configure(ctx, req.(*ConfigureRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Plugin_Prepare_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServer).Prepare(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Plugin_Prepare_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServer).Prepare(ctx, req.(*UpRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -330,6 +378,10 @@ var Plugin_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Configure",
 			Handler:    _Plugin_Configure_Handler,
+		},
+		{
+			MethodName: "Prepare",
+			Handler:    _Plugin_Prepare_Handler,
 		},
 		{
 			MethodName: "Export",

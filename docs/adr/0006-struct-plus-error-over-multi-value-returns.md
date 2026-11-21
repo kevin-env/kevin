@@ -6,7 +6,7 @@
 
 Several call shapes in the engine and plugin SDK return more than one piece
 of data alongside `error`: what a step published when it came up (outputs,
-routes, exposed ports, egress allowlist), what a step exports for a
+routes, exposed ports, console details), what a step exports for a
 cross-scope consumer, what an MCP tool call returned. Each of these could
 be a growing list of positional return values, or a single named struct.
 `Render`'s helper in `internal/config/expr` hit this directly: its positional
@@ -30,7 +30,7 @@ reading field names. A named struct is self-documenting at the call site
 and in godoc, and adding a field later doesn't reshuffle every existing
 caller's positional list.
 
-**DO** (`plugin/plugin.go:277`):
+**DO** (`plugin/plugin.go:431`):
 ```go
 // Result is what a successful Up publishes.
 type Result struct {
@@ -44,8 +44,8 @@ type Result struct {
 	// directly to the host.
 	ExposedPorts []ExposedPort
 
-	// EgressAllow lists the external hosts that this step can reach.
-	EgressAllow []string
+	// Details are the rows this step shows on its console card.
+	Details []Detail
 	...
 }
 
@@ -58,7 +58,7 @@ func (s Step) Up(ctx context.Context, req UpRequest) (
 	outputs map[string]Value,
 	routes []Route,
 	exposedPorts []ExposedPort,
-	egressAllow []string,
+	details []Detail,
 	err error,
 ) { ... }
 ```

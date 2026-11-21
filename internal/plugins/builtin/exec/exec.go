@@ -54,6 +54,14 @@ func (Step) Kind() plugin.StepKind { return plugin.StepKindAction }
 // Step must keep satisfying plugin.TypedDowner.
 var _ plugin.TypedDowner[config] = Step{}
 
+// Step must keep satisfying plugin.TypedPreparer.
+var _ plugin.TypedPreparer[config] = Step{}
+
+// Prepare reports the hosts that the with block's egress lets the command reach.
+func (Step) Prepare(_ context.Context, cfg config, _ *plugin.UpRequest) (*plugin.PrepareResult, error) {
+	return &plugin.PrepareResult{EgressAllow: cfg.Egress}, nil
+}
+
 // Up runs the configured command. Its stdout, trimmed, becomes the
 // step's "stdout" output, and is also persisted under the workspace so a
 // later, possibly cross-scope Export call can read it back.
@@ -67,8 +75,7 @@ func (s Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plu
 	}
 
 	return &plugin.Result{
-		Outputs:     plugin.StringMap(map[string]string{"stdout": stdout}),
-		EgressAllow: cfg.Egress,
+		Outputs: plugin.StringMap(map[string]string{"stdout": stdout}),
 	}, nil
 }
 

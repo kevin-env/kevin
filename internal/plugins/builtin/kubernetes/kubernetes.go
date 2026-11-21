@@ -43,6 +43,14 @@ var _ plugin.IdempotentStep = Step{}
 // Idempotent reports that a kubernetes step is idempotent.
 func (Step) Idempotent() bool { return true }
 
+// Step must keep satisfying plugin.TypedPreparer.
+var _ plugin.TypedPreparer[config] = Step{}
+
+// Prepare reports the hosts that the with block's egress lets the cluster reach.
+func (Step) Prepare(_ context.Context, cfg config, _ *plugin.UpRequest) (*plugin.PrepareResult, error) {
+	return &plugin.PrepareResult{EgressAllow: cfg.Egress}, nil
+}
+
 // Up creates the cluster.
 func (Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
 	wait, err := time.ParseDuration(cfg.Wait)
@@ -104,7 +112,6 @@ func (Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugi
 	return &plugin.Result{
 		ExposedPorts: setup.Exposed,
 		Outputs:      plugin.StringMap(outputs),
-		EgressAllow:  cfg.Egress,
 		Details:      exposedPortDetails(setup.Exposed),
 		Containers:   setup.Containers,
 	}, nil

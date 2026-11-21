@@ -117,6 +117,25 @@ func envMap(env []string) map[string]string {
 	return m
 }
 
+func TestPrepare(t *testing.T) {
+	tests := []struct {
+		name string
+		with string
+		want []string
+	}{
+		{name: "reports the egress hosts of the with block", with: `{"up":{"command":["true"]},"egress":["registry.example.com","*.example.com"]}`, want: []string{"registry.example.com", "*.example.com"}},
+		{name: "a with block with no egress reports none", with: `{"up":{"command":["true"]}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := typed().Prepare(t.Context(), &plugin.UpRequest{Type: "x", Config: []byte(tt.with)})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.EgressAllow)
+		})
+	}
+}
+
 func TestUp(t *testing.T) {
 	t.Run("captures stdout as an output and runs in the project directory", func(t *testing.T) {
 		dir := t.TempDir()
@@ -286,6 +305,7 @@ func TestRunExec(t *testing.T) {
 // can call it with a raw with block.
 type stepAll interface {
 	plugin.Step
+	plugin.Preparer
 	plugin.Downer
 	plugin.Exporter
 }

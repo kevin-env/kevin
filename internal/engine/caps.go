@@ -19,6 +19,12 @@ func stepIdempotent(info launcher.Info, name string) bool {
 	return st.Idempotent
 }
 
+// stepPrepares reports whether info's step type name implements Prepare.
+func stepPrepares(info launcher.Info, name string) bool {
+	st, _ := info.Step(name)
+	return st.Prepare
+}
+
 // stepImplementsDown reports whether info's step type name implements Down.
 func stepImplementsDown(info launcher.Info, name string) bool {
 	st, _ := info.Step(name)

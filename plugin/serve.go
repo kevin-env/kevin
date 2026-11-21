@@ -61,6 +61,7 @@ func (s *server) Info(context.Context, *pb.InfoRequest) (*pb.InfoResponse, error
 	steps := make([]*pb.StepType, 0, len(names))
 	for _, name := range names {
 		step := s.provider.Steps[name]
+		_, prepares := preparerOf(step)
 		_, exports := exporterOf(step)
 		_, downs := downerOf(step)
 		idempotentStep, _ := step.(IdempotentStep)
@@ -79,6 +80,7 @@ func (s *server) Info(context.Context, *pb.InfoRequest) (*pb.InfoResponse, error
 			Kind:       stepKindToProto(step.Kind()),
 			Idempotent: idempotentStep != nil && idempotentStep.Idempotent(),
 			Tools:      tools,
+			Prepare:    prepares,
 		})
 	}
 	return &pb.InfoResponse{
@@ -102,6 +104,13 @@ func (s *server) Configure(ctx context.Context, req *pb.ConfigureRequest) (*pb.C
 		return nil, withUserMessage(err)
 	}
 	return &pb.ConfigureResponse{}, nil
+}
+
+// preparerOf returns step's Preparer, if it has one. A [Typed] step has
+// Prepare only when the step it wraps does.
+func preparerOf(step Step) (Preparer, bool) { //nolint:ireturn // Preparer is the SDK's contract
+	p, ok := step.(Preparer)
+	return p, ok && supports(step, capPrepare)
 }
 
 // downerOf returns step's Downer, if it has one. A [Typed] step has Down only
@@ -170,14 +179,7 @@ func (s *server) Up(req *pb.UpRequest, stream grpc.ServerStreamingServer[pb.Even
 
 	out := &emitter{stream: stream}
 
-	result, err := step.Up(stream.Context(), &UpRequest{
-		Step:       req.GetStep(),
-		Type:       req.GetType(),
-		Env:        envFromProto(req.GetEnv()),
-		Config:     req.GetConfig(),
-		Deps:       depsFromProto(req.GetDeps()),
-		Containers: containersFromProto(req.GetContainers()),
-	}, out)
+	result, err := step.Up(stream.Context(), upRequestFromProto(req), out)
 	if err != nil {
 		return withUserMessage(err)
 	}
@@ -227,11 +229,43 @@ func (s *server) Up(req *pb.UpRequest, stream grpc.ServerStreamingServer[pb.Even
 		Outputs:      &pb.Outputs{Values: outputsToProto(result.Outputs)},
 		Routes:       routes,
 		ExposedPorts: exposedPorts,
-		EgressAllow:  result.EgressAllow,
 		Details:      details,
 		Containers:   containersToProto(result.Containers),
 		Faults:       faults,
 	}}})
+}
+
+// upRequestFromProto lifts a wire UpRequest, which both Prepare and Up take.
+func upRequestFromProto(req *pb.UpRequest) *UpRequest {
+	return &UpRequest{
+		Step:       req.GetStep(),
+		Type:       req.GetType(),
+		Env:        envFromProto(req.GetEnv()),
+		Config:     req.GetConfig(),
+		Deps:       depsFromProto(req.GetDeps()),
+		Containers: containersFromProto(req.GetContainers()),
+	}
+}
+
+func (s *server) Prepare(ctx context.Context, req *pb.UpRequest) (*pb.PrepareResponse, error) {
+	step, err := s.step(req.GetType())
+	if err != nil {
+		return nil, err
+	}
+
+	preparer, ok := preparerOf(step)
+	if !ok {
+		return nil, status.Errorf(codes.Unimplemented, "plugin: %q step type %q does not support prepare", s.provider.Name, req.GetType())
+	}
+
+	result, err := preparer.Prepare(ctx, upRequestFromProto(req))
+	if err != nil {
+		return nil, withUserMessage(err)
+	}
+	if result == nil {
+		result = &PrepareResult{}
+	}
+	return &pb.PrepareResponse{EgressAllow: result.EgressAllow}, nil
 }
 
 func (s *server) Down(req *pb.DownRequest, stream grpc.ServerStreamingServer[pb.Event]) error {

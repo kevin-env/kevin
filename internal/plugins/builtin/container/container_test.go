@@ -403,6 +403,25 @@ func TestNewRuntime(t *testing.T) {
 	})
 }
 
+func TestPrepare(t *testing.T) {
+	tests := []struct {
+		name string
+		with string
+		want []string
+	}{
+		{name: "reports the egress hosts of the with block", with: `{"image":"nginx","egress":["registry.example.com","*.example.com"]}`, want: []string{"registry.example.com", "*.example.com"}},
+		{name: "a with block with no egress reports none", with: `{"image":"nginx"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := typed(Container{}).Prepare(t.Context(), &plugin.UpRequest{Type: "x", Config: []byte(tt.with)})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.EgressAllow)
+		})
+	}
+}
+
 func TestUpWithFakeEngine(t *testing.T) {
 	t.Run("removes any leftover container before it runs a new one", func(t *testing.T) {
 		var calls []string
@@ -824,6 +843,7 @@ func withDefaults(t *testing.T, with string) []byte {
 // can call it with a raw with block.
 type stepAll interface {
 	plugin.Step
+	plugin.Preparer
 	plugin.Downer
 	plugin.Exporter
 }

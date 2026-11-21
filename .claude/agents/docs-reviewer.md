@@ -68,7 +68,7 @@ only.
 - **Reserved plugin namespaces** in AGENTS.md, README, and
   `reference/environment-file.md` against `reservedNames` in
   `internal/config/stepref.go`.
-- **Plugin protocol** (six RPCs: `Info`, `Configure`, `Up`, `Down`,
+- **Plugin protocol** (seven RPCs: `Info`, `Configure`, `Prepare`, `Up`, `Down`,
   `Export`, `CallTool`; `Up`/`Down` stream) in
   `extending/plugin-protocol.md` and AGENTS.md against
   `protos/pb/plugin.proto`. Relay control RPCs in `concepts/relay.md`

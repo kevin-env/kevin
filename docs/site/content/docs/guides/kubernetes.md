@@ -135,21 +135,17 @@ With `--engine podman`, the `kind`, `k3d`, and `minikube` drivers run the nodes 
 Set `driver` to `"k3d"`:
 
 ```cue
-proxy: egress: {
-    deny: true
-    allow: ["docker.io", "*.docker.io", "*.docker.com"]
-}
-
 env: cluster: {
     uses: "builtin:kubernetes"
     with: {
         driver: "k3d"
         workers: worker_a: {}
+        egress: ["docker.io", "*.docker.io", "*.docker.com"]
     }
 }
 ```
 
-List the registries in `proxy.egress.allow`, not in the step's `egress`, so the k3s images can pull. Run `kevin run`: the `cluster` step reports `ready` once the nodes are up.
+`egress` also covers the k3s system images that the nodes pull while the cluster starts. Run `kevin run`: the `cluster` step reports `ready` once the nodes are up.
 
 `kubeconfig`, `expose`, `relay`, `workers`, and `builtin:route` work as they do with `kind`. The [`builtin:kubernetes` reference]({{< relref "/docs/reference/steps/kubernetes" >}}) lists the limits of the `k3d` driver.
 

@@ -65,7 +65,7 @@ kevin starts the plugin once for each run and keeps it running. The DAG can run 
 
 ## Define the schema
 
-`Schema` returns CUE that defines `#Config`, the `with` block of the step type. Return `nil` if the step type has no configuration. kevin checks each step's `with` block against it before anything runs.
+`Schema` returns CUE that defines `#Config`, the `with` block of the step type. Return `nil` if the step type has no configuration. kevin checks each step's `with` block against it before anything runs. A field containing a single expression marker is checked again after it resolves, before that step starts.
 
 For a provider-wide `config` block, set `Plugin.ConfigSchema` and `Plugin.Configure`. kevin calls `Configure` once, before the first step of the provider. `ConfigSchema` defines `#Config` like `Schema` does, and the block reaches `Configure` with every default filled in, as a `with` block does. A field declared with `?` gets no default.
 
@@ -104,7 +104,23 @@ func main() {
 }
 ```
 
-`schema` is the CUE source of the `with` block. `Typed` takes it, so the step has no `Schema` method. A default only reaches your step when the schema declares the field without `?`, as in `wait: string | *"5m"`. `Typed` passes `Down`, `Export`, and `CallTool` through when the step implements `plugin.TypedDowner[C]`, `plugin.TypedExporter[C]`, or `plugin.TypedToolProvider[C]`, which take `cfg C` before the request.
+`schema` is the CUE source of the `with` block. `Typed` takes it, so the step has no `Schema` method. A default only reaches your step when the schema declares the field without `?`, as in `wait: string | *"5m"`. To pass optional methods through, implement `plugin.TypedPreparer[C]`, `plugin.TypedDowner[C]`, `plugin.TypedExporter[C]`, or `plugin.TypedToolProvider[C]`. Each takes `cfg C` before the request.
+
+## Allow outbound hosts
+
+When `proxy.egress.deny` is `true`, the proxy blocks an external host that no route or allow entry covers. To declare hosts that your step needs, implement `plugin.Preparer`:
+
+```go
+Prepare(ctx context.Context, req *plugin.UpRequest) (*plugin.PrepareResult, error)
+```
+
+For a step wrapped with `plugin.Typed`, implement `plugin.TypedPreparer[C]` instead:
+
+```go
+Prepare(ctx context.Context, cfg C, req *plugin.UpRequest) (*plugin.PrepareResult, error)
+```
+
+List the hosts in `PrepareResult.EgressAllow`, in the form that `proxy.egress.allow` uses. To let a user name the hosts, add an `egress` field to the schema, as the builtin step types do. See [The plugin protocol]({{< relref "plugin-protocol" >}}) for the preparation contract.
 
 ## Implement teardown
 

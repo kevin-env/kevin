@@ -87,6 +87,11 @@ type UpRequest struct {
 	Containers []StepContainers
 }
 
+// PrepareResult is what a step needs before its Up runs.
+type PrepareResult struct {
+	EgressAllow []string
+}
+
 // DownRequest asks a plugin to remove one step.
 type DownRequest struct {
 	Step    string
@@ -132,7 +137,6 @@ type ToolResult struct {
 type Result struct {
 	Outputs      output.Map
 	Routes       []Route
-	EgressAllow  []string
 	ExposedPorts []ExposedPort
 	Details      []Detail
 	Containers   []Container

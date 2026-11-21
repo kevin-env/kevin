@@ -14,7 +14,7 @@ import (
 
 // ProtocolVersion is the version of the wire protocol. A supervisor refuses a
 // plugin that reports a different version.
-const ProtocolVersion = 1
+const ProtocolVersion = 2
 
 // Handshake is the magic that the supervisor and the plugin exchange. A
 // binary that a user runs directly prints a message and exits.

@@ -19,11 +19,7 @@ project: "minikube-example"
 proxy: {
 	listen:       "127.0.0.1:18180"
 	gateway_port: 18182
-	// The nginx image pulls through the proxy, so allow its registry.
-	egress: {
-		deny: true
-		allow: ["docker.io", "*.docker.io", "*.docker.com"]
-	}
+	egress: deny: true
 }
 console: listen: "127.0.0.1:18181"
 
@@ -36,6 +32,9 @@ env: {
 			wait:   "5m"
 			workers: worker_a: {}
 			expose: apiserver: address: "kubernetes.default.svc:443"
+			// The nodes pull the pod network image and the nginx image through
+			// the proxy.
+			egress: ["docker.io", "*.docker.io", "*.docker.com"]
 		}
 	}
 	apiserver_ready: {

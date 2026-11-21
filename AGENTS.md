@@ -275,9 +275,10 @@ Key model to hold in your head when changing any of this:
   named environment selected with `-e`/`--env`), keyed by project name so
   two projects, or two named environments in the same project directory,
   can run concurrently.
-- **gRPC protocol has six RPCs**: `Info` (provider/version + CUE schemas),
-  `Configure`, `Up`, `Down`, `Export`, `CallTool` (invokes a plugin-exposed
-  MCP tool). `Up`/`Down` are server-streaming -
+- **gRPC protocol has seven RPCs**: `Info` (provider/version + CUE schemas),
+  `Configure`, `Prepare` (what a step needs before its `Up`, from the same
+  request: its egress hosts), `Up`, `Down`, `Export`, `CallTool` (invokes a
+  plugin-exposed MCP tool). `Up`/`Down` are server-streaming -
   logs, progress, and the final result all go over the same call, so there's
   no separate progress service and no `GRPCBroker`/callback path. Everything
   a plugin needs (docker network name, CA cert, proxy address, workspace
@@ -286,7 +287,8 @@ Key model to hold in your head when changing any of this:
   declared plugins → `Info` from each → unify each step's `with` block
   against its plugin's schema → resolve `variables:` → render and
   re-validate every plugin's `config:` block against `vars`/`env`/`project`
-  → `Configure` each plugin once → walk the DAG calling `Up`. A malformed
+  → `Configure` each plugin once → walk the DAG calling `Prepare` (if the step
+  type implements it), installing its egress hosts in the proxy, then `Up`. A malformed
   environment fails at schema-unify, before anything is created - except a
   `with:` field whose value is a single `${...}` marker (a variable, or a
   `needs`/`setup` reference): its real type is only known once that step
@@ -321,8 +323,9 @@ Key model to hold in your head when changing any of this:
   environment must say `deny: true` or `deny: false` itself, so a
   tag-driven value (`deny: someTag`) unifies cleanly instead of silently
   losing to a schema default. `proxy: egress: allow` in `kevin.cue` is
-  environment-wide; a step's `Up` result can add hosts for itself via
-  `egress_allow`. Denied requests still complete the TLS MITM and get a
+  environment-wide; a step's `Prepare` result adds hosts via `egress_allow`,
+  allowed before its `Up` runs (the allow list is still one union - a host
+  one step adds, every step can reach). Denied requests still complete the TLS MITM and get a
   `403` naming the host and the CUE fix, with cache-busting headers -
   unless `proxy: egress: passthrough: true`, in which case an unrouted
   host tunnels raw instead of being MITM'd (allow/deny still applies,

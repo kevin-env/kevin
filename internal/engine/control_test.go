@@ -28,9 +28,9 @@ func TestRerun(t *testing.T) {
 			func(context.Context, step.UpRequest, step.Events) (step.Result, error) {
 				r.store.Record(session.Request{Time: time.Now().Add(time.Minute), Denied: true, Method: "GET", Host: "blocked.example.com", Path: "/data"})
 				r.store.Record(session.Request{Time: time.Now().Add(time.Minute), Host: "allowed.example.com"})
-				return step.Result{EgressAllow: []string{"x.example.com"}}, nil
+				return step.Result{}, nil
 			})
-		routes.EXPECT().SetEgress("a", []string{"x.example.com"}).Return()
+		routes.EXPECT().SetEgress("a", []string(nil)).Return()
 		routes.EXPECT().SetRoutes("a", []proxy.Route{}).Return()
 
 		got, err := r.Rerun(t.Context(), api.RerunRequest{Step: "a"})
@@ -51,6 +51,7 @@ func TestRerun(t *testing.T) {
 		routes := newMockrouteTable(t)
 		r := newUpRun(t, plugin, routes, newMocktrafficRelay(t))
 		plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).Return(step.Result{}, assert.AnError)
+		routes.EXPECT().SetEgress("a", []string(nil)).Return()
 		routes.EXPECT().ClearStep("a").Return()
 
 		got, err := r.Rerun(t.Context(), api.RerunRequest{Step: "a"})
@@ -66,6 +67,7 @@ func TestRerun(t *testing.T) {
 		plugin := newMockstepPlugin(t)
 		routes := newMockrouteTable(t)
 		r := newUpRun(t, plugin, routes, newMocktrafficRelay(t))
+		routes.EXPECT().SetEgress("a", []string(nil)).Return()
 		routes.EXPECT().ClearStep("a").Return()
 		ctx, cancel := context.WithCancel(t.Context())
 		plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
@@ -92,10 +94,11 @@ func TestRerun(t *testing.T) {
 				if req.Step == "b" {
 					return step.Result{}, assert.AnError
 				}
-				return step.Result{EgressAllow: []string{"x.example.com"}}, nil
+				return step.Result{}, nil
 			})
-		routes.EXPECT().SetEgress("a", []string{"x.example.com"}).Return()
+		routes.EXPECT().SetEgress("a", []string(nil)).Return()
 		routes.EXPECT().SetRoutes("a", []proxy.Route{}).Return()
+		routes.EXPECT().SetEgress("b", []string(nil)).Return()
 		routes.EXPECT().ClearStep("b").Return()
 
 		got, err := r.Rerun(t.Context(), api.RerunRequest{Step: "a", Cascade: true})

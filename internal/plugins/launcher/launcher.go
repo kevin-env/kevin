@@ -133,6 +133,9 @@ type StepInfo struct {
 	// Tools are the MCP tools this step type offers. Empty means this
 	// step type does not implement CallTool.
 	Tools []ToolInfo
+
+	// Prepare reports whether this step type implements Prepare.
+	Prepare bool
 }
 
 // ToolInfo is what a plugin reports about one MCP tool a step type offers.
@@ -199,6 +202,7 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 			Kind:       kindFromProto(st.GetKind()),
 			Idempotent: st.GetIdempotent(),
 			Tools:      tools,
+			Prepare:    st.GetPrepare(),
 		})
 	}
 	info := Info{
@@ -221,6 +225,15 @@ func (c *Client) Configure(ctx context.Context, config []byte, env step.Env) err
 		return fmt.Errorf("launcher: %q Configure: %w", c.name, wrapRPCErr(err))
 	}
 	return nil
+}
+
+// Prepare asks a step what it needs before req's Up runs.
+func (c *Client) Prepare(ctx context.Context, req step.UpRequest) (step.PrepareResult, error) {
+	resp, err := c.api.Prepare(ctx, upRequestToProto(req))
+	if err != nil {
+		return step.PrepareResult{}, fmt.Errorf("launcher: %q Prepare %q: %w", c.name, req.Step, wrapRPCErr(err))
+	}
+	return step.PrepareResult{EgressAllow: resp.GetEgressAllow()}, nil
 }
 
 // Up creates a step. Up reports every log line and every progress report to

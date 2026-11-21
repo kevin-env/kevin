@@ -77,7 +77,7 @@ proxy: egress: {
 
 A wildcard such as `*.docker.io` does not match `docker.io`, so list both if you need both.
 
-To allow a host for one step only, use the `egress` field of that step, such as on [`builtin:container`]({{< relref "/docs/reference/steps/container" >}}) or [`builtin:kubernetes`]({{< relref "/docs/reference/steps/kubernetes" >}}).
+To associate hosts with a step's lifetime, use the `egress` field of that step, such as on [`builtin:container`]({{< relref "/docs/reference/steps/container" >}}) or [`builtin:kubernetes`]({{< relref "/docs/reference/steps/kubernetes" >}}). While the step's entries are active, every step can reach those hosts.
 
 If a step fails to start because the proxy blocked a host it needs, kevin prints a warning that names the hosts:
 
@@ -85,7 +85,7 @@ If a step fails to start because the proxy blocked a host it needs, kevin prints
 cluster          warning: the proxy denied requests to registry-1.docker.io while cluster was starting; to allow them, add the hosts to proxy.egress.allow in kevin.cue
 ```
 
-Add those hosts to `proxy.egress.allow`, not to the `egress` field of the step, then start the environment again.
+Add those hosts to `proxy.egress.allow`, or to the step’s `egress` field if it supports one, then start the environment again.
 
 A blocked request gets a `403` page that names the host and the CUE to add. The console shows the blocked request.
 

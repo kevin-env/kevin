@@ -13,9 +13,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/step"
 	"github.com/kevin-env/kevin/internal/uerr"
 	"github.com/kevin-env/kevin/protos/pb"
@@ -233,6 +235,75 @@ func TestUp(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, "the fail step always fails, on purpose", uerr.Display(err))
 	})
+}
+
+func TestPrepare(t *testing.T) {
+	t.Run("prepares across the plugin process", func(t *testing.T) {
+		bin := filepath.Join(t.TempDir(), "prepare-plugin")
+		cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./testdata/prepare")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+
+		client, err := Launch(t.Context(), "prepare-fixture", Spec{Cmd: bin, Dir: t.TempDir()})
+		require.NoError(t, err)
+		t.Cleanup(client.Close)
+
+		info, err := client.Info(t.Context())
+		require.NoError(t, err)
+		prepared, ok := info.Step("prepared")
+		require.True(t, ok)
+		assert.True(t, prepared.Prepare)
+
+		result, err := client.Prepare(t.Context(), step.UpRequest{
+			Step: "cluster", Type: "prepared",
+			Env:        step.Env{Project: "project"},
+			Config:     []byte(`{"host":"registry.example"}`),
+			Deps:       map[string]output.Map{"registry": {"host": {String: "dependency.example"}}},
+			Containers: []step.StepContainers{{Step: "registry", Containers: []step.Container{{ID: "container-id"}}}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, step.PrepareResult{EgressAllow: []string{"registry.example", "dependency.example"}}, result)
+	})
+
+	t.Run("returns the egress hosts and sends the Up request", func(t *testing.T) {
+		api := &prepareAPI{resp: &pb.PrepareResponse{EgressAllow: []string{"registry-1.docker.io"}}}
+		client := &Client{name: "echo", api: api}
+
+		got, err := client.Prepare(t.Context(), step.UpRequest{Step: "cluster", Type: "echo", Config: []byte(`{"a":1}`)})
+
+		require.NoError(t, err)
+		assert.Equal(t, step.PrepareResult{EgressAllow: []string{"registry-1.docker.io"}}, got)
+		require.NotNil(t, api.req)
+		assert.Equal(t, "cluster", api.req.GetStep())
+		assert.Equal(t, "echo", api.req.GetType())
+		assert.JSONEq(t, `{"a":1}`, string(api.req.GetConfig()))
+	})
+
+	t.Run("a step type with no Preparer fails at the plugin, not launcher", func(t *testing.T) {
+		bin := buildEchoPlugin(t)
+		client, err := Launch(t.Context(), "echo", Spec{Cmd: bin, Dir: t.TempDir()})
+		require.NoError(t, err)
+		t.Cleanup(client.Close)
+
+		_, err = client.Prepare(t.Context(), step.UpRequest{Step: "api", Type: "echo"})
+
+		require.Error(t, err)
+		assert.Equal(t, codes.Unimplemented, status.Code(err))
+	})
+}
+
+// prepareAPI is a plugin client that answers Prepare with resp and records
+// the request.
+type prepareAPI struct {
+	pb.PluginClient
+
+	req  *pb.UpRequest
+	resp *pb.PrepareResponse
+}
+
+func (a *prepareAPI) Prepare(_ context.Context, req *pb.UpRequest, _ ...grpc.CallOption) (*pb.PrepareResponse, error) {
+	a.req = req
+	return a.resp, nil
 }
 
 func TestExport(t *testing.T) {

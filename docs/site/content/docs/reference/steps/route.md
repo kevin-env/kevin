@@ -82,4 +82,4 @@ s3_intercept: {
 
 - The console shows a link to each route, except for wildcard and `intercept` routes.
 - Safe to run again: a route replaces an earlier route for the same host.
-- Routes stay in the proxy until kevin stops.
+- A rerun replaces the step's routes. Failed bring-up or successful removal clears them; failed removal leaves them in place.

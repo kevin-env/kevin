@@ -167,6 +167,14 @@ type UpRequest struct {
 	Containers []StepContainers
 }
 
+// PrepareResult is what a step needs before its Up runs.
+type PrepareResult struct {
+	// EgressAllow lists external hosts to add to the proxy allowlist before Up.
+	// The contribution is replaced on rerun and cleared on failed bring-up
+	// or successful removal. Other steps and global policy can also allow hosts.
+	EgressAllow []string
+}
+
 // DownRequest asks the plugin to remove one step.
 type DownRequest struct {
 	Step string
@@ -430,11 +438,6 @@ type Result struct {
 	// directly to the host.
 	ExposedPorts []ExposedPort
 
-	// EgressAllow lists the external hosts that this step can reach. The proxy
-	// denies egress by default, thus a step that reaches the internet must
-	// name every host.
-	EgressAllow []string
-
 	// Details are the rows this step shows on its console card - the only
 	// channel that reaches the card; Route/ExposedPort are functional (proxy
 	// routing, port publishing) and do not themselves auto-populate the
@@ -550,6 +553,16 @@ type Step interface {
 	// Up executes the step's up implementation.
 	// Up will typically create a resource or perform an action.
 	Up(ctx context.Context, req *UpRequest, out Emitter) (*Result, error)
+}
+
+// Preparer is an interface that indicates a step needs something from the
+// supervisor before its Up runs. The supervisor calls Prepare with the request
+// that it passes to Up next, and applies the result before it calls Up.
+// Prepare must not create resources, make network requests, or start workers. It
+// must be safe to repeat and to call concurrently across step instances. An
+// error from Prepare fails the step, and Up does not run.
+type Preparer interface {
+	Prepare(ctx context.Context, req *UpRequest) (*PrepareResult, error)
 }
 
 // Downer is an interface that indicates a step has a tear-down implementation.

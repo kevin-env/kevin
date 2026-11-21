@@ -62,11 +62,12 @@ func TestServerInfo(t *testing.T) {
 
 	t.Run("reports per-step capabilities", func(t *testing.T) {
 		tests := []struct {
-			name       string
-			step       func(t *testing.T) Step
-			wantExport bool
-			wantDown   bool
-			wantKind   pb.StepKind
+			name        string
+			step        func(t *testing.T) Step
+			wantExport  bool
+			wantDown    bool
+			wantPrepare bool
+			wantKind    pb.StepKind
 		}{
 			{
 				name: "no extra capabilities",
@@ -101,6 +102,17 @@ func TestServerInfo(t *testing.T) {
 				},
 				wantDown: true,
 			},
+			{
+				name: "preparer reports prepare: true",
+				step: func(t *testing.T) Step {
+					t.Helper()
+					m := NewMockStep(t)
+					m.EXPECT().Schema().Return(nil)
+					m.EXPECT().Kind().Return(StepKindUnspecified)
+					return &stepWithPreparer{MockStep: m, MockPreparer: NewMockPreparer(t)}
+				},
+				wantPrepare: true,
+			},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -113,6 +125,7 @@ func TestServerInfo(t *testing.T) {
 				st := resp.GetSteps()[0]
 				assert.Equal(t, tt.wantExport, st.GetExport())
 				assert.Equal(t, tt.wantDown, st.GetDown())
+				assert.Equal(t, tt.wantPrepare, st.GetPrepare())
 				assert.Equal(t, tt.wantKind, st.GetKind())
 			})
 		}
@@ -275,6 +288,71 @@ func TestServerExport(t *testing.T) {
 	})
 }
 
+func TestServerPrepare(t *testing.T) {
+	t.Run("routes to the step and translates the request and the result", func(t *testing.T) {
+		var got *UpRequest
+		preparer := NewMockPreparer(t)
+		preparer.EXPECT().Prepare(mock.Anything, mock.Anything).
+			Run(func(_ context.Context, req *UpRequest) { got = req }).
+			Return(&PrepareResult{EgressAllow: []string{"registry-1.docker.io", "*.docker.io"}}, nil)
+		impl := &stepWithPreparer{MockStep: NewMockStep(t), MockPreparer: preparer}
+		srv := &server{provider: Plugin{Steps: map[string]Step{"widget": impl}}}
+
+		resp, err := srv.Prepare(t.Context(), &pb.UpRequest{
+			Step:   "cluster",
+			Type:   "widget",
+			Env:    &pb.Environment{Project: "demo"},
+			Config: []byte(`{"egress":["*.docker.io"]}`),
+			Deps:   map[string]*pb.Outputs{"db": {Values: map[string]*pb.Value{"dsn": {Kind: &pb.Value_StringValue{StringValue: "postgres://"}}}}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"registry-1.docker.io", "*.docker.io"}, resp.GetEgressAllow())
+
+		require.NotNil(t, got)
+		assert.Equal(t, "cluster", got.Step)
+		assert.Equal(t, "widget", got.Type)
+		assert.Equal(t, "demo", got.Env.Project)
+		assert.JSONEq(t, `{"egress":["*.docker.io"]}`, string(got.Config))
+		assert.Equal(t, map[string]map[string]Value{"db": {"dsn": String("postgres://")}}, got.Deps)
+	})
+
+	t.Run("treats a nil result the same as an empty one", func(t *testing.T) {
+		preparer := NewMockPreparer(t)
+		preparer.EXPECT().Prepare(mock.Anything, mock.Anything).Return(nil, nil)
+		impl := &stepWithPreparer{MockStep: NewMockStep(t), MockPreparer: preparer}
+		srv := &server{provider: Plugin{Steps: map[string]Step{"widget": impl}}}
+
+		resp, err := srv.Prepare(t.Context(), &pb.UpRequest{Step: "a", Type: "widget"})
+		require.NoError(t, err)
+		assert.Empty(t, resp.GetEgressAllow())
+	})
+
+	t.Run("returns the step error", func(t *testing.T) {
+		preparer := NewMockPreparer(t)
+		preparer.EXPECT().Prepare(mock.Anything, mock.Anything).Return(nil, assert.AnError)
+		impl := &stepWithPreparer{MockStep: NewMockStep(t), MockPreparer: preparer}
+		srv := &server{provider: Plugin{Steps: map[string]Step{"widget": impl}}}
+
+		_, err := srv.Prepare(t.Context(), &pb.UpRequest{Step: "a", Type: "widget"})
+		require.ErrorIs(t, err, assert.AnError)
+	})
+
+	t.Run("reports unimplemented for a non-preparer", func(t *testing.T) {
+		srv := &server{provider: Plugin{Name: "demo", Steps: map[string]Step{"widget": NewMockStep(t)}}}
+
+		_, err := srv.Prepare(t.Context(), &pb.UpRequest{Step: "a", Type: "widget"})
+		require.Error(t, err)
+		assert.Equal(t, codes.Unimplemented, status.Code(err))
+	})
+
+	t.Run("reports an unknown step type", func(t *testing.T) {
+		srv := &server{provider: Plugin{Steps: map[string]Step{"widget": NewMockStep(t)}}}
+
+		_, err := srv.Prepare(t.Context(), &pb.UpRequest{Step: "a", Type: "sprocket"})
+		require.ErrorIs(t, err, ErrUnknownStepType)
+	})
+}
+
 func TestServerUp(t *testing.T) {
 	t.Run("routes to the named step type", func(t *testing.T) {
 		widget := NewMockStep(t)
@@ -314,7 +392,6 @@ func TestServerUp(t *testing.T) {
 					{Host: "s3.amazonaws.com", Upstream: Upstream{Addr: "127.0.0.1:9090"}, Intercept: &RouteIntercept{Ports: []int{443}}},
 				},
 				ExposedPorts: []ExposedPort{{Name: "postgres", Upstream: Upstream{Addr: "127.0.0.1:54321"}, HostPort: 54321}},
-				EgressAllow:  []string{"proxy.golang.org"},
 				Details:      []Detail{{Label: "admin password", Value: Sensitive{String("hunter2")}, Copyable: true, Href: "https://api.test/admin"}},
 			}, nil)
 		srv := &server{provider: Plugin{Steps: map[string]Step{"widget": impl}}}
@@ -384,7 +461,6 @@ func TestServerUp(t *testing.T) {
 		assert.False(t, result.GetOutputs().GetValues()["endpoint"].GetSensitive())
 		assert.Equal(t, "hunter2", result.GetOutputs().GetValues()["password"].GetStringValue())
 		assert.True(t, result.GetOutputs().GetValues()["password"].GetSensitive())
-		assert.Equal(t, []string{"proxy.golang.org"}, result.GetEgressAllow())
 		require.Len(t, result.GetRoutes(), 2)
 		assert.Equal(t, "api.test", result.GetRoutes()[0].GetHost())
 		assert.Equal(t, "api:8080", result.GetRoutes()[0].GetUpstream().GetAddr())
@@ -720,6 +796,13 @@ func (s *fakeStream) Context() context.Context {
 type stepWithExporter struct {
 	*MockStep
 	*MockExporter
+}
+
+// stepWithPreparer combines a MockStep and a MockPreparer into one value
+// that satisfies both Step and Preparer, the way a real plugin step would.
+type stepWithPreparer struct {
+	*MockStep
+	*MockPreparer
 }
 
 // stepWithDowner combines a MockStep and a MockDowner into one value that

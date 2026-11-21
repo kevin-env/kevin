@@ -235,6 +235,72 @@ func (_c *mockstepPlugin_Export_Call) RunAndReturn(run func(ctx context.Context,
 	return _c
 }
 
+// Prepare provides a mock function for the type mockstepPlugin
+func (_mock *mockstepPlugin) Prepare(ctx context.Context, req step.UpRequest) (step.PrepareResult, error) {
+	ret := _mock.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Prepare")
+	}
+
+	var r0 step.PrepareResult
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, step.UpRequest) (step.PrepareResult, error)); ok {
+		return returnFunc(ctx, req)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, step.UpRequest) step.PrepareResult); ok {
+		r0 = returnFunc(ctx, req)
+	} else {
+		r0 = ret.Get(0).(step.PrepareResult)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, step.UpRequest) error); ok {
+		r1 = returnFunc(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// mockstepPlugin_Prepare_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Prepare'
+type mockstepPlugin_Prepare_Call struct {
+	*mock.Call
+}
+
+// Prepare is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req step.UpRequest
+func (_e *mockstepPlugin_Expecter) Prepare(ctx any, req any) *mockstepPlugin_Prepare_Call {
+	return &mockstepPlugin_Prepare_Call{Call: _e.mock.On("Prepare", ctx, req)}
+}
+
+func (_c *mockstepPlugin_Prepare_Call) Run(run func(ctx context.Context, req step.UpRequest)) *mockstepPlugin_Prepare_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 step.UpRequest
+		if args[1] != nil {
+			arg1 = args[1].(step.UpRequest)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *mockstepPlugin_Prepare_Call) Return(prepareResult step.PrepareResult, err error) *mockstepPlugin_Prepare_Call {
+	_c.Call.Return(prepareResult, err)
+	return _c
+}
+
+func (_c *mockstepPlugin_Prepare_Call) RunAndReturn(run func(ctx context.Context, req step.UpRequest) (step.PrepareResult, error)) *mockstepPlugin_Prepare_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Up provides a mock function for the type mockstepPlugin
 func (_mock *mockstepPlugin) Up(ctx context.Context, req step.UpRequest, ev step.Events) (step.Result, error) {
 	ret := _mock.Called(ctx, req, ev)

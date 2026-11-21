@@ -14,6 +14,15 @@ service Plugin {
   // The supervisor calls Configure once, before any step runs.
   rpc Configure(ConfigureRequest) returns (ConfigureResponse);
 
+  // Prepare reports what a step needs from the supervisor before its Up
+  // runs, from the same request that Up receives next. The supervisor
+  // applies the response before it calls Up. Prepare creates no resources,
+  // makes no network requests, and starts no workers. It must be safe to
+  // repeat and to call concurrently across instances.
+  //
+  // A step type that needs nothing before Up does not implement Prepare.
+  rpc Prepare(UpRequest) returns (PrepareResponse);
+
   // Up runs the action of the step.
   // The stream carries log lines and progress. A final Result ends the stream.
   rpc Up(UpRequest) returns (stream Event);
@@ -102,6 +111,9 @@ message StepType {
   // Tools are the MCP tools this step type offers. Empty means this step
   // type does not implement CallTool.
   repeated ToolDefinition tools = 7;
+
+  // Prepare is true when this step type implements Prepare.
+  bool prepare = 8;
 }
 
 // ToolDefinition describes one MCP tool a step type offers, callable
@@ -234,6 +246,14 @@ message UpRequest {
   repeated StepContainers containers = 6;
 }
 
+// PrepareResponse is what a step needs before its Up runs.
+message PrepareResponse {
+  // EgressAllow lists external hosts to add to the proxy allowlist before Up.
+  // The contribution is replaced on rerun and cleared on failed bring-up
+  // or successful removal. Other steps and global policy can also allow hosts.
+  repeated string egress_allow = 1;
+}
+
 message DownRequest {
   // Step is the name of the step to destroy.
   string step = 1;
@@ -280,9 +300,6 @@ message Result {
 
   // Routes are the hostnames that this step serves.
   repeated Route routes = 2;
-
-  // EgressAllow lists the external hosts that this step can reach.
-  repeated string egress_allow = 3;
 
   // ExposedPorts are raw TCP or UDP endpoints that this step publishes directly to the host.
   // ExposedPorts do not go through the HTTP proxy.

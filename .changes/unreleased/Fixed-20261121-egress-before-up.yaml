@@ -1,0 +1,3 @@
+kind: Fixed
+body: Step egress hosts are allowed before startup, so a Kubernetes cluster can pull startup images through the proxy using its own `with.egress` list. Plugin authors must update to protocol version 2 and report egress through `Prepare`.
+time: 2026-11-21T10:42:00Z

@@ -634,7 +634,7 @@ separate so they can still be localized.
 // UpResult is the outcome of bringing a step up.
 type UpResult struct {
 	Outputs      map[string]string
-	EgressAllow  []string
+	Routes       []Route
 	ReadyAt      time.Time
 }
 

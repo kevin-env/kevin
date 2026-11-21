@@ -12,7 +12,7 @@
 	proxy?: bool
 
 	// egress lists external hosts that the commands can reach when
-	// proxy.egress.deny is true. Has an effect only when proxy is true.
+	// proxy.egress.deny is true. The hosts are available to all proxy clients.
 	egress?: [...string]
 }
 

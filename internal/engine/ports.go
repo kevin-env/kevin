@@ -13,6 +13,7 @@ import (
 
 // stepPlugin is the part of a plugin client that brings steps up and down.
 type stepPlugin interface {
+	Prepare(ctx context.Context, req step.UpRequest) (step.PrepareResult, error)
 	Up(ctx context.Context, req step.UpRequest, ev step.Events) (step.Result, error)
 	Down(ctx context.Context, req step.DownRequest, ev step.Events) error
 	Export(ctx context.Context, req step.ExportRequest) (step.ExportResult, error)

@@ -69,9 +69,10 @@ func (r *run) planUp(ctx context.Context, name string, deps map[string]output.Ma
 	}, nil
 }
 
-// callUp calls Up for plan, bounded by its timeout when positive, and reports
-// a failure. A step whose Up outlived its timeout is not settled, so shutdown
-// calls Down for it.
+// callUp prepares plan's step, then marks it started and calls Up, all bounded
+// by its timeout when positive, and reports a failure. A step that fails in
+// Prepare never started, so shutdown calls no Down for it. A step whose Up
+// outlived its timeout is not settled, so shutdown calls Down for it.
 func (r *run) callUp(ctx context.Context, plan upPlan, start time.Time) (step.Result, error) {
 	upCtx := ctx
 	if plan.timeout > 0 {
@@ -79,20 +80,59 @@ func (r *run) callUp(ctx context.Context, plan upPlan, start time.Time) (step.Re
 		upCtx, cancel = context.WithTimeout(ctx, plan.timeout)
 		defer cancel()
 	}
+	if err := r.prepare(upCtx, plan); err != nil {
+		return step.Result{}, r.failCall(ctx, upCtx, plan, start, err, false)
+	}
+	if err := upCtx.Err(); err != nil {
+		return step.Result{}, r.failCall(ctx, upCtx, plan, start, err, false)
+	}
+	r.state.MarkStarted(plan.name)
 	result, err := plan.client.Up(upCtx, plan.req, r.onEvent(plan.name))
 	if err == nil {
-		return result, nil
+		err = upCtx.Err()
 	}
+	if err != nil {
+		return step.Result{}, r.failCall(ctx, upCtx, plan, start, err, true)
+	}
+	return result, nil
+}
+
+// prepare calls Prepare for plan when its step type implements it, and
+// replaces the egress hosts the step owns in the proxy with the ones Prepare
+// names. A step type without Prepare owns none. The hosts are in place before
+// Up runs, so the step can reach them while it starts.
+func (r *run) prepare(ctx context.Context, plan upPlan) error {
+	var prepared step.PrepareResult
+	if stepPrepares(r.caps[plan.ref.Plugin], plan.ref.Step) {
+		var err error
+		if prepared, err = plan.client.Prepare(ctx, plan.req); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("engine: prepare %q: %w", plan.name, err)
+	}
+	r.proxy.SetEgress(plan.name, prepared.EgressAllow)
+	return nil
+}
+
+// failCall reports err from plan's Prepare or Up call, which ran under upCtx,
+// and returns the error the step fails with.
+func (r *run) failCall(ctx, upCtx context.Context, plan upPlan, start time.Time, err error, started bool) error {
 	// The parent ctx, not upCtx, tells a timeout from an interrupted run.
 	if ctx.Err() == nil && errors.Is(upCtx.Err(), context.DeadlineExceeded) {
 		err = uerr.Wrap(fmt.Errorf("%s: %w", plan.name, session.ErrStepTimeout),
 			"timed out after %s; raise timeout in kevin.cue", plan.timeout)
 		r.reportUpFailure(ctx, plan.name, err)
-		return step.Result{}, err
+		return err
 	}
-	r.failUp(ctx, plan.name, err)
+	if started {
+		r.failUp(ctx, plan.name, err)
+	} else {
+		r.reportUpFailure(ctx, plan.name, err)
+	}
 	r.warnDenied(ctx, plan.name, start)
-	return step.Result{}, err
+	return err
 }
 
 // upStep calls Up on one step. It is the dag.NodeFunc both the initial
@@ -149,7 +189,6 @@ func (r *run) upStep(ctx context.Context, name string, deps map[string]output.Ma
 	// the old ones first so a rerun doesn't pile a second copy onto them.
 	r.store.ClearStepDetails(name)
 
-	r.state.MarkStarted(name)
 	result, err := r.callUp(ctx, plan, start)
 	if err != nil {
 		return nil, err
@@ -255,10 +294,10 @@ func proxyRoute(rt step.Route) proxy.Route {
 	return route
 }
 
-// addRoutes replaces name's routes and egress hosts in the host proxy with
-// result's, and, for a route marked Intercept, registers it with the relay
-// too - its own DNS answers for the host, and it opens a listener for the
-// route's declared ports.
+// addRoutes replaces name's routes in the host proxy with result's, and, for a
+// route marked Intercept, registers it with the relay too - its own DNS
+// answers for the host, and it opens a listener for the route's declared
+// ports. The egress hosts that prepare set stay in place.
 func (r *run) addRoutes(ctx context.Context, name string, result step.Result) error {
 	routes := make([]proxy.Route, 0, len(result.Routes))
 	var intercepts []relay.Intercept
@@ -268,7 +307,6 @@ func (r *run) addRoutes(ctx context.Context, name string, result step.Result) er
 			intercepts = append(intercepts, relay.Intercept{Host: route.Host, Ports: route.Intercept.Ports})
 		}
 	}
-	r.proxy.SetEgress(name, result.EgressAllow)
 	r.proxy.SetRoutes(name, routes)
 	for _, route := range result.Routes {
 		r.emit(name, "serving https://"+route.Host)

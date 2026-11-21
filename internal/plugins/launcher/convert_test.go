@@ -35,7 +35,6 @@ func TestResultFromProto(t *testing.T) {
 				},
 				{Host: "pass.example.com", Mode: pb.RouteMode_ROUTE_MODE_PASSTHROUGH},
 			},
-			EgressAllow: []string{"registry.example.com"},
 			ExposedPorts: []*pb.ExposedPort{
 				{
 					Name:     "web",
@@ -81,7 +80,6 @@ func TestResultFromProto(t *testing.T) {
 				},
 				{Host: "pass.example.com", Mode: step.RouteModePassthrough},
 			},
-			EgressAllow: []string{"registry.example.com"},
 			ExposedPorts: []step.ExposedPort{
 				{Name: "web", Protocol: step.TCP, Upstream: step.Upstream{Addr: "127.0.0.1:9000"}},
 				{

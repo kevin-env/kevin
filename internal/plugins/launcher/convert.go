@@ -131,9 +131,8 @@ func toolResultFromProto(resp *pb.ToolCallResponse) step.ToolResult {
 // result.
 func resultFromProto(res *pb.Result) step.Result {
 	out := step.Result{
-		Outputs:     outputsFromProto(res.GetOutputs()),
-		EgressAllow: res.GetEgressAllow(),
-		Containers:  containersFromProto(res.GetContainers()),
+		Outputs:    outputsFromProto(res.GetOutputs()),
+		Containers: containersFromProto(res.GetContainers()),
 	}
 	for _, r := range res.GetRoutes() {
 		out.Routes = append(out.Routes, routeFromProto(r))
