@@ -1,0 +1,3 @@
+kind: Fixed
+body: A `builtin:kubernetes` cluster with the minikube driver and workers starts when minikube labels a worker before the kubelet of the worker registers it. kevin runs `minikube start` again, at most 2 times.
+time: 2026-11-20T13:00:00.000000-08:00

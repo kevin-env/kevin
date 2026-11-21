@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -300,7 +301,7 @@ func (d *minikubeDriver) createNodes(ctx context.Context, spec createSpec, out p
 			stopSeeding = d.startSeedingContainerdProxy(ctx, seed)
 		}
 	}
-	startErr := d.cli.Start(ctx, d.startSpec(spec), plugin.NewLineWriter(out, "stdout"), plugin.NewLineWriter(out, "stderr"))
+	startErr := d.startRetryingLabelRace(ctx, d.startSpec(spec), plugin.NewLineWriter(out, "stdout"), plugin.NewLineWriter(out, "stderr"))
 	seedErr := stopSeeding(ctx)
 	if startErr != nil {
 		return nil, fmt.Errorf("kubernetes: minikube: create the cluster %q: %w", d.name, startErr)
@@ -327,6 +328,51 @@ func (d *minikubeDriver) createNodes(ctx context.Context, spec createSpec, out p
 		}
 	}
 	return nodes, nil
+}
+
+// minikubeLabelRace is what minikube prints when it labels a worker node
+// before the kubelet of the node has registered it. The node name follows it.
+const minikubeLabelRace = `Error from server (NotFound): nodes "`
+
+// labelRaceTailSize is how many bytes of the end of stderr the retry keeps
+// to look for the label race.
+const labelRaceTailSize = 4096
+
+// tailWriter keeps the last labelRaceTailSize bytes written to it. The zero
+// value is ready to use.
+type tailWriter struct {
+	buf []byte
+}
+
+// Write appends p and drops the oldest bytes beyond the limit.
+func (t *tailWriter) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if extra := len(t.buf) - labelRaceTailSize; extra > 0 {
+		t.buf = t.buf[extra:]
+	}
+	return len(p), nil
+}
+
+// maxLabelRaceRetries is how many times startRetryingLabelRace starts the
+// cluster again after the label race.
+const maxLabelRaceRetries = 2
+
+// startRetryingLabelRace runs minikube start. minikube labels a worker right
+// after it joins the cluster and does not wait for the node object, so a slow
+// kubelet fails the start. The start is safe to repeat: minikube keeps the
+// profile and the nodes it made, and adds the rest. Only a failure that names
+// a worker of this profile (<name>-m02 and so on) starts again. Any other
+// failure is returned at once.
+func (d *minikubeDriver) startRetryingLabelRace(ctx context.Context, start minikubecmd.StartSpec, stdout, stderr io.Writer) error {
+	race := minikubeLabelRace + d.name + "-m"
+	for attempt := 0; ; attempt++ {
+		var tail tailWriter
+		err := d.cli.Start(ctx, start, stdout, io.MultiWriter(stderr, &tail))
+		if err == nil || attempt >= maxLabelRaceRetries || !bytes.Contains(tail.buf, []byte(race)) {
+			return err
+		}
+		_, _ = io.WriteString(stderr, "kevin: minikube labelled a node before it registered, so the start runs again\n")
+	}
 }
 
 // engineCommander is a runtime that runs a command of its engine binary, as
