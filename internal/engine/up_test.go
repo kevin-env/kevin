@@ -82,7 +82,8 @@ func TestPublish(t *testing.T) {
 		// The mocks fail the test on any unexpected call.
 		routes := newMockrouteTable(t)
 		r := newUpRun(t, newMockstepPlugin(t), routes, newMocktrafficRelay(t))
-		routes.EXPECT().SetStep("a", []proxy.Route{}, []string(nil)).Return()
+		routes.EXPECT().SetEgress("a", []string(nil)).Return()
+		routes.EXPECT().SetRoutes("a", []proxy.Route{}).Return()
 		plan := upPlan{name: "a", ref: config.StepRef{Plugin: "echo", Step: "echo"}}
 		result := step.Result{Outputs: output.Map{"url": {String: "http://a"}}}
 
@@ -97,7 +98,8 @@ func TestPublish(t *testing.T) {
 	t.Run("egress hosts and details reach the proxy and session", func(t *testing.T) {
 		routes := newMockrouteTable(t)
 		r := newUpRun(t, newMockstepPlugin(t), routes, newMocktrafficRelay(t))
-		routes.EXPECT().SetStep("a", []proxy.Route{}, []string{"registry.example.com"}).Return()
+		routes.EXPECT().SetEgress("a", []string{"registry.example.com"}).Return()
+		routes.EXPECT().SetRoutes("a", []proxy.Route{}).Return()
 		plan := upPlan{name: "a", ref: config.StepRef{Plugin: "echo", Step: "echo"}}
 		result := step.Result{
 			EgressAllow: []string{"registry.example.com"},
@@ -117,7 +119,8 @@ func TestPublish(t *testing.T) {
 		routes := newMockrouteTable(t)
 		rl := newMocktrafficRelay(t)
 		r := newUpRun(t, newMockstepPlugin(t), routes, rl)
-		routes.EXPECT().SetStep("a", mock.Anything, mock.Anything).Return()
+		routes.EXPECT().SetEgress("a", mock.Anything).Return()
+		routes.EXPECT().SetRoutes("a", mock.Anything).Return()
 		rl.EXPECT().SetIntercepts(mock.Anything, "a", []relay.Intercept{{Host: "fake.example.com", Ports: []int{443}}}).Return(assert.AnError)
 		plan := upPlan{name: "a", ref: config.StepRef{Plugin: "echo", Step: "echo"}}
 		result := step.Result{
@@ -170,7 +173,8 @@ func TestAddRoutes(t *testing.T) {
 	t.Run("a result with no intercept never calls the relay", func(t *testing.T) {
 		routes := newMockrouteTable(t)
 		r := newUpRun(t, newMockstepPlugin(t), routes, newMocktrafficRelay(t))
-		routes.EXPECT().SetStep("a", mock.Anything, mock.Anything).Return()
+		routes.EXPECT().SetEgress("a", mock.Anything).Return()
+		routes.EXPECT().SetRoutes("a", mock.Anything).Return()
 
 		require.NoError(t, r.addRoutes(t.Context(), "a", step.Result{}))
 	})
@@ -179,7 +183,8 @@ func TestAddRoutes(t *testing.T) {
 		routes := newMockrouteTable(t)
 		rl := newMocktrafficRelay(t)
 		r := newUpRun(t, newMockstepPlugin(t), routes, rl)
-		routes.EXPECT().SetStep("a", mock.Anything, mock.Anything).Return()
+		routes.EXPECT().SetEgress("a", mock.Anything).Return()
+		routes.EXPECT().SetRoutes("a", mock.Anything).Return()
 		rl.EXPECT().SetIntercepts(mock.Anything, "a", []relay.Intercept{{Host: "fake.example.com", Ports: []int{8443}}}).Return(nil).Once()
 		rl.EXPECT().SetIntercepts(mock.Anything, "a", []relay.Intercept(nil)).Return(nil).Once()
 
@@ -195,7 +200,8 @@ func TestAddRoutesReleaseFailure(t *testing.T) {
 	rl := newMocktrafficRelay(t)
 	r := newUpRun(t, newMockstepPlugin(t), routes, rl)
 	r.state.SetIntercepting("a", true)
-	routes.EXPECT().SetStep("a", mock.Anything, mock.Anything).Return()
+	routes.EXPECT().SetEgress("a", mock.Anything).Return()
+	routes.EXPECT().SetRoutes("a", mock.Anything).Return()
 	rl.EXPECT().SetIntercepts(mock.Anything, "a", []relay.Intercept(nil)).Return(assert.AnError)
 
 	err := r.addRoutes(t.Context(), "a", step.Result{})
@@ -273,10 +279,11 @@ func TestUpStep(t *testing.T) {
 			EgressAllow: []string{"registry.example.com"},
 			Faults:      []step.Fault{{ID: "f1"}},
 		}, nil)
-		routes.EXPECT().SetStep("a", []proxy.Route{
+		routes.EXPECT().SetEgress("a", []string{"registry.example.com"}).Return()
+		routes.EXPECT().SetRoutes("a", []proxy.Route{
 			{Host: "a.kevin.test", Upstream: "127.0.0.1:8080", TLS: true, Mode: proxy.RouteModeMITM},
 			{Host: "fake.example.com", Upstream: "127.0.0.1:9090", Mode: proxy.RouteModeMITM},
-		}, []string{"registry.example.com"}).Return()
+		}).Return()
 		rl.EXPECT().SetIntercepts(mock.Anything, "a", []relay.Intercept{{Host: "fake.example.com", Ports: []int{443}}}).Return(nil)
 		rl.EXPECT().ApplyFault(mock.Anything, mock.Anything).Return(nil)
 
@@ -296,7 +303,8 @@ func TestUpStep(t *testing.T) {
 		plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).Return(step.Result{
 			Routes: []step.Route{{Host: "fake.example.com", Upstream: step.Upstream{Addr: "127.0.0.1:9090"}, Intercept: &step.Intercept{Ports: []int{443}}}},
 		}, nil)
-		routes.EXPECT().SetStep("a", mock.Anything, mock.Anything).Return()
+		routes.EXPECT().SetEgress("a", mock.Anything).Return()
+		routes.EXPECT().SetRoutes("a", mock.Anything).Return()
 		routes.EXPECT().ClearStep("a").Return()
 		rl.EXPECT().SetIntercepts(mock.Anything, "a", []relay.Intercept{{Host: "fake.example.com", Ports: []int{443}}}).Return(assert.AnError)
 		rl.EXPECT().SetIntercepts(mock.Anything, "a", []relay.Intercept(nil)).Return(nil)

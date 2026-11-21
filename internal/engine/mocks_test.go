@@ -374,26 +374,71 @@ func (_c *mockrouteTable_ClearStep_Call) RunAndReturn(run func(step1 string)) *m
 	return _c
 }
 
-// SetStep provides a mock function for the type mockrouteTable
-func (_mock *mockrouteTable) SetStep(step1 string, routes []proxy.Route, egress []string) {
-	_mock.Called(step1, routes, egress)
+// SetEgress provides a mock function for the type mockrouteTable
+func (_mock *mockrouteTable) SetEgress(step1 string, hosts []string) {
+	_mock.Called(step1, hosts)
 	return
 }
 
-// mockrouteTable_SetStep_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SetStep'
-type mockrouteTable_SetStep_Call struct {
+// mockrouteTable_SetEgress_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SetEgress'
+type mockrouteTable_SetEgress_Call struct {
 	*mock.Call
 }
 
-// SetStep is a helper method to define mock.On call
+// SetEgress is a helper method to define mock.On call
 //   - step1 string
-//   - routes []proxy.Route
-//   - egress []string
-func (_e *mockrouteTable_Expecter) SetStep(step1 any, routes any, egress any) *mockrouteTable_SetStep_Call {
-	return &mockrouteTable_SetStep_Call{Call: _e.mock.On("SetStep", step1, routes, egress)}
+//   - hosts []string
+func (_e *mockrouteTable_Expecter) SetEgress(step1 any, hosts any) *mockrouteTable_SetEgress_Call {
+	return &mockrouteTable_SetEgress_Call{Call: _e.mock.On("SetEgress", step1, hosts)}
 }
 
-func (_c *mockrouteTable_SetStep_Call) Run(run func(step1 string, routes []proxy.Route, egress []string)) *mockrouteTable_SetStep_Call {
+func (_c *mockrouteTable_SetEgress_Call) Run(run func(step1 string, hosts []string)) *mockrouteTable_SetEgress_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 []string
+		if args[1] != nil {
+			arg1 = args[1].([]string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *mockrouteTable_SetEgress_Call) Return() *mockrouteTable_SetEgress_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *mockrouteTable_SetEgress_Call) RunAndReturn(run func(step1 string, hosts []string)) *mockrouteTable_SetEgress_Call {
+	_c.Run(run)
+	return _c
+}
+
+// SetRoutes provides a mock function for the type mockrouteTable
+func (_mock *mockrouteTable) SetRoutes(step1 string, routes []proxy.Route) {
+	_mock.Called(step1, routes)
+	return
+}
+
+// mockrouteTable_SetRoutes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SetRoutes'
+type mockrouteTable_SetRoutes_Call struct {
+	*mock.Call
+}
+
+// SetRoutes is a helper method to define mock.On call
+//   - step1 string
+//   - routes []proxy.Route
+func (_e *mockrouteTable_Expecter) SetRoutes(step1 any, routes any) *mockrouteTable_SetRoutes_Call {
+	return &mockrouteTable_SetRoutes_Call{Call: _e.mock.On("SetRoutes", step1, routes)}
+}
+
+func (_c *mockrouteTable_SetRoutes_Call) Run(run func(step1 string, routes []proxy.Route)) *mockrouteTable_SetRoutes_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
@@ -403,25 +448,20 @@ func (_c *mockrouteTable_SetStep_Call) Run(run func(step1 string, routes []proxy
 		if args[1] != nil {
 			arg1 = args[1].([]proxy.Route)
 		}
-		var arg2 []string
-		if args[2] != nil {
-			arg2 = args[2].([]string)
-		}
 		run(
 			arg0,
 			arg1,
-			arg2,
 		)
 	})
 	return _c
 }
 
-func (_c *mockrouteTable_SetStep_Call) Return() *mockrouteTable_SetStep_Call {
+func (_c *mockrouteTable_SetRoutes_Call) Return() *mockrouteTable_SetRoutes_Call {
 	_c.Call.Return()
 	return _c
 }
 
-func (_c *mockrouteTable_SetStep_Call) RunAndReturn(run func(step1 string, routes []proxy.Route, egress []string)) *mockrouteTable_SetStep_Call {
+func (_c *mockrouteTable_SetRoutes_Call) RunAndReturn(run func(step1 string, routes []proxy.Route)) *mockrouteTable_SetRoutes_Call {
 	_c.Run(run)
 	return _c
 }

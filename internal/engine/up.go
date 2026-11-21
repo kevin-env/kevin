@@ -268,7 +268,8 @@ func (r *run) addRoutes(ctx context.Context, name string, result step.Result) er
 			intercepts = append(intercepts, relay.Intercept{Host: route.Host, Ports: route.Intercept.Ports})
 		}
 	}
-	r.proxy.SetStep(name, routes, result.EgressAllow)
+	r.proxy.SetEgress(name, result.EgressAllow)
+	r.proxy.SetRoutes(name, routes)
 	for _, route := range result.Routes {
 		r.emit(name, "serving https://"+route.Host)
 	}

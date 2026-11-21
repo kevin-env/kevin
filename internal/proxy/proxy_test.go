@@ -305,12 +305,12 @@ func TestEgressPolicy(t *testing.T) {
 	}, got)
 }
 
-func TestSetStep(t *testing.T) {
+func TestSetRoutes(t *testing.T) {
 	t.Run("a second call replaces the routes of the first", func(t *testing.T) {
 		p, _ := startTestProxyWithClient(t)
 
-		p.SetStep("web", []proxy.Route{{Host: "old.kevin.test", Upstream: "a:1"}}, nil)
-		p.SetStep("web", []proxy.Route{{Host: "new.kevin.test", Upstream: "a:2"}}, nil)
+		p.SetRoutes("web", []proxy.Route{{Host: "old.kevin.test", Upstream: "a:1"}})
+		p.SetRoutes("web", []proxy.Route{{Host: "new.kevin.test", Upstream: "a:2"}})
 
 		_, oldOK := p.Lookup("old.kevin.test")
 		_, newOK := p.Lookup("new.kevin.test")
@@ -321,9 +321,9 @@ func TestSetStep(t *testing.T) {
 	t.Run("the step that called last wins a shared host", func(t *testing.T) {
 		p, _ := startTestProxyWithClient(t)
 
-		p.SetStep("a", []proxy.Route{{Host: "x.kevin.test", Upstream: "a:1"}}, nil)
-		p.SetStep("b", []proxy.Route{{Host: "x.kevin.test", Upstream: "b:1"}}, nil)
-		p.SetStep("a", []proxy.Route{{Host: "x.kevin.test", Upstream: "a:2"}}, nil)
+		p.SetRoutes("a", []proxy.Route{{Host: "x.kevin.test", Upstream: "a:1"}})
+		p.SetRoutes("b", []proxy.Route{{Host: "x.kevin.test", Upstream: "b:1"}})
+		p.SetRoutes("a", []proxy.Route{{Host: "x.kevin.test", Upstream: "a:2"}})
 
 		route, ok := p.Lookup("x.kevin.test")
 		require.True(t, ok)
@@ -335,25 +335,60 @@ func TestSetStep(t *testing.T) {
 		assert.Equal(t, "b:1", route.Upstream, "clearing the winner reveals the earlier step's route")
 	})
 
-	t.Run("a wildcard egress host is listed once however often a step is set", func(t *testing.T) {
+	t.Run("keeps the egress hosts of the step", func(t *testing.T) {
 		p, _ := startTestProxyWithClientAndEgressFiltering(t, nil, true)
+		p.SetEgress("web", []string{"y.test"})
 
-		p.SetStep("web", nil, []string{"*.x.test"})
-		p.SetStep("web", nil, []string{"*.x.test"})
-		p.SetStep("db", nil, []string{"*.x.test"})
-
-		assert.Equal(t, []string{".x.test"}, p.EgressPolicy().Wildcards)
-	})
-
-	t.Run("no routes and no egress clears the step", func(t *testing.T) {
-		p, _ := startTestProxyWithClient(t)
-		p.SetStep("web", []proxy.Route{{Host: "x.kevin.test", Upstream: "a:1"}}, []string{"y.test"})
-
-		p.SetStep("web", nil, nil)
+		p.SetRoutes("web", []proxy.Route{{Host: "x.kevin.test", Upstream: "a:1"}})
+		p.SetRoutes("web", nil)
 
 		_, ok := p.Lookup("x.kevin.test")
 		assert.False(t, ok)
+		assert.True(t, p.EgressAllowed("y.test"))
+	})
+}
+
+func TestSetEgress(t *testing.T) {
+	t.Run("a second call replaces the hosts of the first", func(t *testing.T) {
+		p, _ := startTestProxyWithClientAndEgressFiltering(t, nil, true)
+
+		p.SetEgress("web", []string{"old.test"})
+		p.SetEgress("web", []string{"new.test"})
+
+		assert.False(t, p.EgressAllowed("old.test"))
+		assert.True(t, p.EgressAllowed("new.test"))
+	})
+
+	t.Run("an empty list removes the hosts of the step", func(t *testing.T) {
+		p, _ := startTestProxyWithClientAndEgressFiltering(t, nil, true)
+		p.SetEgress("web", []string{"y.test"})
+
+		p.SetEgress("web", nil)
+
 		assert.False(t, p.EgressAllowed("y.test"))
+	})
+
+	t.Run("keeps the routes of the step and which step wins a shared host", func(t *testing.T) {
+		p, _ := startTestProxyWithClient(t)
+		p.SetRoutes("a", []proxy.Route{{Host: "x.kevin.test", Upstream: "a:1"}})
+		p.SetRoutes("b", []proxy.Route{{Host: "x.kevin.test", Upstream: "b:1"}})
+
+		p.SetEgress("a", []string{"y.test"})
+		p.SetEgress("b", nil)
+
+		route, ok := p.Lookup("x.kevin.test")
+		require.True(t, ok)
+		assert.Equal(t, "b:1", route.Upstream)
+	})
+
+	t.Run("a wildcard host is listed once however often it is set", func(t *testing.T) {
+		p, _ := startTestProxyWithClientAndEgressFiltering(t, nil, true)
+
+		p.SetEgress("web", []string{"*.x.test"})
+		p.SetEgress("web", []string{"*.x.test"})
+		p.SetEgress("db", []string{"*.x.test"})
+
+		assert.Equal(t, []string{".x.test"}, p.EgressPolicy().Wildcards)
 	})
 }
 
@@ -365,7 +400,8 @@ func TestStepsConcurrentUse(t *testing.T) {
 		step := fmt.Sprintf("step%d", i)
 		wg.Go(func() {
 			for range 50 {
-				p.SetStep(step, []proxy.Route{{Host: step + ".kevin.test", Upstream: "a:1"}}, []string{"*.x.test"})
+				p.SetEgress(step, []string{"*.x.test"})
+				p.SetRoutes(step, []proxy.Route{{Host: step + ".kevin.test", Upstream: "a:1"}})
 				_, _ = p.Lookup(step + ".kevin.test")
 				_ = p.Routes()
 				_ = p.EgressPolicy()
@@ -382,8 +418,10 @@ func TestStepsConcurrentUse(t *testing.T) {
 func TestClearStep(t *testing.T) {
 	t.Run("removes the routes and egress hosts of a step only", func(t *testing.T) {
 		p, _ := startTestProxyWithClientAndEgressFiltering(t, []string{"base.test"}, true)
-		p.SetStep("web", []proxy.Route{{Host: "web.kevin.test", Upstream: "a:1"}}, []string{"web.test", "*.web.test"})
-		p.SetStep("db", []proxy.Route{{Host: "db.kevin.test", Upstream: "a:2"}}, []string{"db.test"})
+		p.SetRoutes("web", []proxy.Route{{Host: "web.kevin.test", Upstream: "a:1"}})
+		p.SetEgress("web", []string{"web.test", "*.web.test", "shared.test"})
+		p.SetRoutes("db", []proxy.Route{{Host: "db.kevin.test", Upstream: "a:2"}})
+		p.SetEgress("db", []string{"db.test", "shared.test"})
 
 		p.ClearStep("web")
 
@@ -394,11 +432,12 @@ func TestClearStep(t *testing.T) {
 		assert.False(t, p.EgressAllowed("web.test"))
 		assert.False(t, p.EgressAllowed("a.web.test"))
 		assert.True(t, p.EgressAllowed("db.test"))
+		assert.True(t, p.EgressAllowed("shared.test"), "another step still lists the host")
 	})
 
 	t.Run("keeps the hosts from Options.Allow", func(t *testing.T) {
 		p, _ := startTestProxyWithClientAndEgressFiltering(t, []string{"base.test", "*.base.test"}, true)
-		p.SetStep("web", nil, []string{"base.test"})
+		p.SetEgress("web", []string{"base.test"})
 
 		p.ClearStep("web")
 
@@ -746,7 +785,7 @@ func getTestURL(t *testing.T, client *http.Client, rawURL string) (*http.Respons
 // route for the same host replaces an earlier one.
 func addRoutes(p *proxy.Proxy, routes ...proxy.Route) {
 	for _, r := range routes {
-		p.SetStep(r.Host, []proxy.Route{r}, nil)
+		p.SetRoutes(r.Host, []proxy.Route{r})
 	}
 }
 

@@ -436,7 +436,7 @@ A receiver is named with the type's first letter (or first letters, for a multi-
 
 **DO:**
 ```go
-func (p *Proxy) SetStep(step string, routes []Route, egress []string) { ... }
+func (p *Proxy) SetRoutes(step string, routes []Route) { ... }
 func (p *Proxy) ClearStep(step string) { ... }
 
 func (g *Graph) Steps() []string { ... }
@@ -447,7 +447,7 @@ func (g *Graph) TopoSort() []string { ... }
 ```go
 // Same type, two different receiver names across its methods, and self
 // instead of a short abbreviation.
-func (self *Proxy) SetStep(step string, routes []Route, egress []string) { ... }
+func (self *Proxy) SetRoutes(step string, routes []Route) { ... }
 func (proxy *Proxy) ClearStep(step string) { ... }
 ```
 
@@ -544,7 +544,7 @@ type Client struct { ... }
 ```go
 // Proxy is the kevin proxy.
 //
-// A reader has no way to tell from this comment whether calling SetStep
+// A reader has no way to tell from this comment whether calling SetRoutes
 // from one goroutine while Serve runs in another is safe, short of reading
 // every method body for a mutex.
 type Proxy struct { ... }

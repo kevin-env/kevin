@@ -30,7 +30,8 @@ func TestRerun(t *testing.T) {
 				r.store.Record(session.Request{Time: time.Now().Add(time.Minute), Host: "allowed.example.com"})
 				return step.Result{EgressAllow: []string{"x.example.com"}}, nil
 			})
-		routes.EXPECT().SetStep("a", []proxy.Route{}, []string{"x.example.com"}).Return()
+		routes.EXPECT().SetEgress("a", []string{"x.example.com"}).Return()
+		routes.EXPECT().SetRoutes("a", []proxy.Route{}).Return()
 
 		got, err := r.Rerun(t.Context(), api.RerunRequest{Step: "a"})
 
@@ -93,7 +94,8 @@ func TestRerun(t *testing.T) {
 				}
 				return step.Result{EgressAllow: []string{"x.example.com"}}, nil
 			})
-		routes.EXPECT().SetStep("a", []proxy.Route{}, []string{"x.example.com"}).Return()
+		routes.EXPECT().SetEgress("a", []string{"x.example.com"}).Return()
+		routes.EXPECT().SetRoutes("a", []proxy.Route{}).Return()
 		routes.EXPECT().ClearStep("b").Return()
 
 		got, err := r.Rerun(t.Context(), api.RerunRequest{Step: "a", Cascade: true})

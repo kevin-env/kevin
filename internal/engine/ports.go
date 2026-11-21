@@ -21,7 +21,8 @@ type stepPlugin interface {
 
 // routeTable is the part of the proxy that a step's result changes.
 type routeTable interface {
-	SetStep(step string, routes []proxy.Route, egress []string)
+	SetRoutes(step string, routes []proxy.Route)
+	SetEgress(step string, hosts []string)
 	ClearStep(step string)
 }
 

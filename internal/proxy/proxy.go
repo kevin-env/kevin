@@ -3,7 +3,7 @@
 //
 //	p, err := proxy.New(authority, proxy.Options{Domain: "kevin.home", Allow: allow, Deny: true})
 //	go p.Serve(ctx, listener)
-//	p.SetStep("api", []proxy.Route{{Host: "api.kevin.test", Upstream: "api:8080"}}, nil)
+//	p.SetRoutes("api", []proxy.Route{{Host: "api.kevin.test", Upstream: "api:8080"}})
 //
 // A client points HTTP_PROXY and HTTPS_PROXY at the listener. The proxy then
 //
@@ -191,9 +191,9 @@ type Proxy struct {
 	// baseAllow is Options.Allow, which no step owns.
 	baseAllow []string
 
-	// steps holds what each step added, and order lists the steps from the
-	// oldest SetStep to the newest, so the newest wins a route for the same
-	// host.
+	// steps holds what each step added, and order lists the steps that own
+	// routes from the oldest SetRoutes to the newest, so the newest wins a
+	// route for the same host.
 	steps map[string]stepRules
 	order []string
 
@@ -219,7 +219,7 @@ type Options struct {
 	Domain string
 
 	// Allow lists the hosts that every step may reach, in addition to the
-	// hosts that [Proxy.SetStep] adds for a step. [Proxy.ClearStep] never
+	// hosts that [Proxy.SetEgress] adds for a step. [Proxy.ClearStep] never
 	// removes them.
 	Allow []string
 
@@ -307,28 +307,49 @@ func New(authority *ca.CA, opt Options) (*Proxy, error) {
 	return p, nil
 }
 
-// SetStep replaces the routes and egress hosts that step owns. A route's Host
-// with a leading "*." wildcard, such as "*.s3.amazonaws.com", matches any
-// subdomain the same way a wildcard entry in egress does, and does not match
-// the bare domain. An egress host is an exact name or a leading-dot wildcard,
-// such as "*.github.com". A wildcard matches a subdomain, such as
-// "api.github.com", and does not match the bare name "github.com". List the
-// bare name too when both need to reach the internet. Matching ignores case
-// and ignores any port.
+// SetRoutes replaces the routes that step owns, and keeps its egress hosts. A
+// route's Host with a leading "*." wildcard, such as "*.s3.amazonaws.com",
+// matches any subdomain the same way a wildcard egress host does, and does not
+// match the bare domain. Matching ignores case.
 //
-// When two steps route the same host, the step that called SetStep last wins.
-// SetStep with no routes and no egress hosts is the same as [Proxy.ClearStep].
-func (p *Proxy) SetStep(step string, routes []Route, egress []string) {
+// When two steps route the same host, the step that called SetRoutes last
+// wins.
+func (p *Proxy) SetRoutes(step string, routes []Route) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	rules := p.steps[step]
+	rules.routes = slices.Clone(routes)
 	p.dropOrder(step)
-	if len(routes) == 0 && len(egress) == 0 {
-		delete(p.steps, step)
-	} else {
-		p.steps[step] = stepRules{routes: append([]Route(nil), routes...), egress: append([]string(nil), egress...)}
+	if len(routes) > 0 {
 		p.order = append(p.order, step)
 	}
+	p.setRules(step, rules)
 	p.rebuild()
+}
+
+// SetEgress replaces the egress hosts that step owns, and keeps its routes. It
+// does not change which step wins a shared route. An egress host is an exact
+// name or a leading-dot wildcard, such as "*.github.com". A wildcard matches a
+// subdomain, such as "api.github.com", and does not match the bare name
+// "github.com". List the bare name too when both need to reach the internet.
+// Matching ignores case and ignores any port.
+func (p *Proxy) SetEgress(step string, hosts []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	rules := p.steps[step]
+	rules.egress = slices.Clone(hosts)
+	p.setRules(step, rules)
+	p.rebuild()
+}
+
+// setRules stores rules for step, or forgets step when rules hold nothing. The
+// caller holds p.mu.
+func (p *Proxy) setRules(step string, rules stepRules) {
+	if len(rules.routes) == 0 && len(rules.egress) == 0 {
+		delete(p.steps, step)
+		return
+	}
+	p.steps[step] = rules
 }
 
 // ClearStep removes every route and egress host that step owns. It leaves the
@@ -346,8 +367,8 @@ func (p *Proxy) dropOrder(step string) {
 	p.order = slices.DeleteFunc(p.order, func(s string) bool { return s == step })
 }
 
-// rebuild computes the effective tables from baseAllow and the steps, oldest
-// SetStep first. The caller holds p.mu, except in New.
+// rebuild computes the effective tables from baseAllow and the steps. Routes
+// apply in order, oldest SetRoutes first. The caller holds p.mu, except in New.
 func (p *Proxy) rebuild() {
 	p.routes = map[string]Route{}
 	p.routeWildcards = map[string]Route{}
@@ -355,10 +376,11 @@ func (p *Proxy) rebuild() {
 	p.wildcards = map[string]struct{}{}
 
 	p.allowHosts(p.baseAllow)
-	for _, name := range p.order {
-		rules := p.steps[name]
+	for _, rules := range p.steps {
 		p.allowHosts(rules.egress)
-		for _, r := range rules.routes {
+	}
+	for _, name := range p.order {
+		for _, r := range p.steps[name].routes {
 			host := strings.ToLower(r.Host)
 			if suffix, ok := strings.CutPrefix(host, "*."); ok {
 				p.routeWildcards["."+suffix] = r
