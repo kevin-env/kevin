@@ -170,8 +170,10 @@ type UpRequest struct {
 // PrepareResult is what a step needs before its Up runs.
 type PrepareResult struct {
 	// EgressAllow lists external hosts to add to the proxy allowlist before Up.
-	// The contribution is replaced on rerun and cleared on failed bring-up
-	// or successful removal. Other steps and global policy can also allow hosts.
+	// A successful preparation replaces the contribution. Ordinary failure
+	// or successful removal clears it. Cancellation, timeout, or transport
+	// failure can leave the current or previous contribution in place. Other
+	// steps and global policy can also allow hosts.
 	EgressAllow []string
 }
 

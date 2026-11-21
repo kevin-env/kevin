@@ -7,7 +7,7 @@ weight: 14
 
 # `kevin rerun`
 
-Reruns one step of a running `kevin run`, the same as the console's rerun button. It returns once the rerun finishes, prints the state of the step and of any other step that changed, and exits nonzero if the step failed. It fails if the step does not exist or is already running, and if kevin is not running for this project and environment. Interrupting the command cancels the rerun.
+Reruns one step of a running `kevin run`, the same as the console's rerun button. It returns once the rerun finishes, prints the state of the step and of any other step that changed, and exits nonzero if the step failed. It fails if the step does not exist or is already running, or if kevin is shutting down or is not running for this project and environment. Interrupting the command cancels the rerun request; a remote plugin may continue working after cancellation.
 
 With `--cascade`, kevin also reruns the steps that depend on the step. A dependent that never completed always runs. A dependent that already completed runs only if its step type is idempotent.
 

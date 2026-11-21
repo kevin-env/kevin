@@ -14,13 +14,17 @@ The engine runs each step in its own goroutine. A goroutine waits for the steps 
 
 When a step fails, the engine cancels the steps still running. A step whose dependency failed is skipped, not failed, so the error kevin reports is the cause, not a list of failures that follow from it.
 
-A step can set `timeout` to bound its `Up`. A step that runs past it fails like any other failure, and kevin removes it on exit because its `Up` was cut off partway.
+A step can set `timeout` to bound `Prepare` and `Up` together. If `Up` is cut off by the timeout, kevin includes the step in teardown. A timeout in `Prepare` does not create a new teardown obligation, though a prior successful run can still need teardown.
 
 The engine returns the outputs of every step that finished. kevin uses this list to remove the steps that came up. It also removes a step whose `Up` was still running when the run was canceled.
 
 ## Removing
 
 Teardown reverses every edge and uses the same scheduler. Steps are removed in parallel wherever the graph allows.
+
+At shutdown, the engine stops admitting reruns and waits for admitted reruns to finish before teardown. The wait shares a five-minute shutdown deadline with cleanup. If the deadline expires while waiting, kevin reports incomplete cleanup and skips step teardown, relay shutdown, and orphan cleanup. Resources can remain in place.
+
+The wait tracks the engine's rerun calls. If a plugin call is canceled or times out, the remote plugin may still be working after the call returns, so the wait does not guarantee that all plugin work has stopped.
 
 ## Rerunning a step
 

@@ -1070,8 +1070,10 @@ func (x *UpRequest) GetContainers() []*StepContainers {
 type PrepareResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// EgressAllow lists external hosts to add to the proxy allowlist before Up.
-	// The contribution is replaced on rerun and cleared on failed bring-up
-	// or successful removal. Other steps and global policy can also allow hosts.
+	// A successful preparation replaces the contribution. Ordinary failure
+	// or successful removal clears it. Cancellation, timeout, or transport
+	// failure can leave the current or previous contribution in place. Other
+	// steps and global policy can also allow hosts.
 	EgressAllow   []string `protobuf:"bytes,1,rep,name=egress_allow,json=egressAllow,proto3" json:"egress_allow,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
