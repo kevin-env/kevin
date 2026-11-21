@@ -89,6 +89,7 @@ func TestAPIRerun(t *testing.T) {
 			err  error
 			want int
 		}{
+			{name: "shutting down", err: session.ErrShuttingDown, want: http.StatusServiceUnavailable},
 			{name: "busy", err: session.ErrStepBusy, want: http.StatusConflict},
 			{name: "unknown", err: session.ErrUnknownStep, want: http.StatusNotFound},
 			{name: "anything else", err: errors.New("boom"), want: http.StatusInternalServerError},

@@ -23,7 +23,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 // apiRerun runs a step again and writes what the rerun changed as JSON. A
 // step that ran and failed is a normal result with Failed set. A step that
 // did not start is an error: 404 for a name the environment does not
-// declare, 409 for a step that is already running.
+// declare, 409 for a step that is already running, and 503 during shutdown.
 func (s *Server) apiRerun(w http.ResponseWriter, r *http.Request) {
 	if s.rerunFn == nil {
 		http.Error(w, "rerun is not available", http.StatusServiceUnavailable)
@@ -41,6 +41,8 @@ func (s *Server) apiRerun(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.rerunFn(r.Context(), req)
 	switch {
+	case errors.Is(err, session.ErrShuttingDown):
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	case errors.Is(err, session.ErrStepBusy):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, session.ErrUnknownStep):

@@ -193,8 +193,12 @@ func (s *Server) rerun(w http.ResponseWriter, r *http.Request) {
 		// A step that ran and failed already reported it over the SSE
 		// stream (RerunStep's own doc comment); this handler has nothing
 		// to add. A step rejected before it ran at all (ErrStepBusy,
-		// ErrUnknownStep) never touched the store, so those are the cases
+		// ErrUnknownStep, ErrShuttingDown) never touched the store, so those are the cases
 		// worth an HTTP error.
+		if errors.Is(err, session.ErrShuttingDown) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if errors.Is(err, session.ErrStepBusy) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return

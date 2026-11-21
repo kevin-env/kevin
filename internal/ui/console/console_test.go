@@ -808,6 +808,14 @@ func TestRerun(t *testing.T) {
 		assert.Equal(t, api.RerunRequest{Step: "web", Cascade: true}, got)
 	})
 
+	t.Run("reports shutdown", func(t *testing.T) {
+		s := withRerun(func(context.Context, api.RerunRequest) (api.RerunResult, error) {
+			return api.RerunResult{}, session.ErrShuttingDown
+		})
+
+		assert.Equal(t, http.StatusServiceUnavailable, post(s, "/steps/web/rerun").Code)
+	})
+
 	t.Run("reports a step that is already running", func(t *testing.T) {
 		s := withRerun(func(context.Context, api.RerunRequest) (api.RerunResult, error) {
 			return api.RerunResult{}, session.ErrStepBusy
