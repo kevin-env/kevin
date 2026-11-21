@@ -250,6 +250,26 @@ type Networks interface {
 	NetworkGateway(ctx context.Context, name string) (Gateway, error)
 }
 
+// NetworkAddressing is a runtime that joins a container to a network at an
+// address of its own choosing, and reads the subnet that the engine gave a
+// network.
+type NetworkAddressing interface {
+	// NetworkSubnet returns the first IPv4 subnet of a network. It returns
+	// ErrNotFound when the network does not exist, and ErrNoSubnet when it has
+	// no IPv4 subnet.
+	NetworkSubnet(ctx context.Context, name string) (netip.Prefix, error)
+
+	// NetworkConnectAt joins a container to a network with the address addr.
+	// Unlike NetworkConnect it leaves the default route of the container as it
+	// is. A container that is on the network at another address leaves it and
+	// joins it again at addr.
+	NetworkConnectAt(ctx context.Context, network, container string, addr netip.Addr) error
+
+	// NetworkDisconnect takes a container off a network. A container that is
+	// not on the network is not an error.
+	NetworkDisconnect(ctx context.Context, network, container string) error
+}
+
 // Lister finds containers without a state file.
 type Lister interface {
 	// ListByLabel returns the names of the containers that carry a label.

@@ -15,6 +15,7 @@ func (flavor) Dialect() clirt.Dialect {
 		Binary:           "docker",
 		VersionTemplate:  "{{.ServerVersion}}",
 		GatewayTemplate:  "{{range .IPAM.Config}}{{.Gateway}} {{end}}",
+		SubnetTemplate:   "{{range .IPAM.Config}}{{.Subnet}} {{end}}",
 		DisableIPv6:      true,
 		NotInstalledHint: "docker isn't installed, or isn't on PATH",
 		NotRunningHint:   "Docker isn't running - start Docker Desktop (or dockerd), then retry",
@@ -28,4 +29,7 @@ type Client struct {
 	clirt.Client[flavor]
 }
 
-var _ container.Runtime = Client{}
+var (
+	_ container.Runtime           = Client{}
+	_ container.NetworkAddressing = Client{}
+)

@@ -145,6 +145,7 @@ For each `expose` entry:
 - The `k3d` nodes pull the k3s system images, such as `rancher/mirrored-pause`, while the cluster starts. This step's `egress` applies later, so `proxy.egress.allow` must cover those registries when `proxy.egress.deny` is `true`.
 - The `minikube` driver runs on the `docker` and `podman` engines. Under `podman`, minikube needs a rootful Podman.
 - The `minikube` driver publishes the API server on `127.0.0.1` only.
+- With the `minikube` driver, the nodes reach the kevin proxy while the cluster starts. This works on the Docker engine, not on Podman. The cluster network needs an IPv4 subnet of `/28` or larger.
 - `mounts` applies to every node. With the `kind` driver, `kind.config` replaces the generated configuration, so `mounts` has no effect. The `minikube` driver accepts at most one `mounts` entry.
 - With the `k3d` driver, `trust_ca` mounts the kevin root certificate into each node at cluster creation. With the `minikube` driver, it installs the certificate in each node at cluster creation. The step replaces a cluster whose certificate no longer matches.
 - Each node also joins the project network. See [The project network]({{< relref "/docs/concepts/container-engine" >}}#the-project-network).

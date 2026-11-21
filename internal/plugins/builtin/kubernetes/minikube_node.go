@@ -24,6 +24,21 @@ const containerdProxyDropIn = "/etc/systemd/system/containerd.service.d/http-pro
 // setContainerdProxy gives containerd on one node the proxy variables, and
 // restarts it.
 func (d *minikubeDriver) setContainerdProxy(ctx context.Context, container string, proxy map[string]string) error {
+	if err := d.writeContainerdProxy(ctx, container, proxy); err != nil {
+		return err
+	}
+	if _, err := d.rt.Exec(ctx, container, "systemctl", "daemon-reload"); err != nil {
+		return fmt.Errorf("kubernetes: minikube: reload systemd on %s: %w", container, err)
+	}
+	if _, err := d.rt.Exec(ctx, container, "systemctl", "restart", "containerd"); err != nil {
+		return fmt.Errorf("kubernetes: minikube: restart containerd on %s: %w", container, err)
+	}
+	return waitContainerdReady(ctx, d.rt, container)
+}
+
+// writeContainerdProxy writes the drop-in that gives containerd on one node
+// the proxy variables. It takes effect when containerd next restarts.
+func (d *minikubeDriver) writeContainerdProxy(ctx context.Context, container string, proxy map[string]string) error {
 	var unit strings.Builder
 	unit.WriteString("[Service]\n")
 	for _, key := range slices.Sorted(maps.Keys(proxy)) {
@@ -36,13 +51,7 @@ func (d *minikubeDriver) setContainerdProxy(ctx context.Context, container strin
 	if _, err := d.rt.ExecInput(ctx, container, strings.NewReader(unit.String()), "tee", containerdProxyDropIn); err != nil {
 		return fmt.Errorf("kubernetes: minikube: write the containerd proxy on %s: %w", container, err)
 	}
-	if _, err := d.rt.Exec(ctx, container, "systemctl", "daemon-reload"); err != nil {
-		return fmt.Errorf("kubernetes: minikube: reload systemd on %s: %w", container, err)
-	}
-	if _, err := d.rt.Exec(ctx, container, "systemctl", "restart", "containerd"); err != nil {
-		return fmt.Errorf("kubernetes: minikube: restart containerd on %s: %w", container, err)
-	}
-	return waitContainerdReady(ctx, d.rt, container)
+	return nil
 }
 
 // TrustCA checks that every node holds the kevin root certificate, which

@@ -15,4 +15,7 @@ const (
 
 	// ErrNoGateway reports that a network carries no IPv4 gateway address.
 	ErrNoGateway = Error("container: the network reports no ipv4 gateway")
+
+	// ErrNoSubnet reports that a network carries no IPv4 subnet.
+	ErrNoSubnet = Error("container: the network reports no ipv4 subnet")
 )

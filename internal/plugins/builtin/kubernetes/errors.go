@@ -76,3 +76,7 @@ const ErrNetworkMismatch = Error("kubernetes: the node is not on the project net
 // ErrNoRuntime reports that a driver call needs the container runtime, but
 // the caller built the driver without one.
 const ErrNoRuntime = Error("no container runtime")
+
+// ErrRelaySubnet reports a cluster network that cannot hold the relay: it has
+// no IPv4 subnet, or the subnet has too few addresses.
+const ErrRelaySubnet = Error("kubernetes: minikube: the cluster network has no IPv4 subnet with room for the relay")

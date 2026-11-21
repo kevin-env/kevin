@@ -288,9 +288,25 @@ func (d *minikubeDriver) createNodes(ctx context.Context, spec createSpec, out p
 
 	out.Log("stdout", "creating cluster "+d.name)
 	out.Progress("creating "+d.name, 0, 0)
-	start := d.startSpec(spec)
-	if err := d.cli.Start(ctx, start, plugin.NewLineWriter(out, "stdout"), plugin.NewLineWriter(out, "stderr")); err != nil {
-		return nil, fmt.Errorf("kubernetes: minikube: create the cluster %q: %w", d.name, err)
+	stopSeeding := func(context.Context) error { return nil }
+	if proxy := proxyEnv(d.cfg, d.env.ProxyEnv); len(proxy) > 0 {
+		// minikube waits for pods whose images containerd pulls, and it
+		// starts containerd without a proxy.
+		seed, err := d.proxyViaClusterNetwork(ctx, proxy)
+		if err != nil {
+			return nil, err
+		}
+		if len(seed) > 0 {
+			stopSeeding = d.startSeedingContainerdProxy(ctx, seed)
+		}
+	}
+	startErr := d.cli.Start(ctx, d.startSpec(spec), plugin.NewLineWriter(out, "stdout"), plugin.NewLineWriter(out, "stderr"))
+	seedErr := stopSeeding(ctx)
+	if startErr != nil {
+		return nil, fmt.Errorf("kubernetes: minikube: create the cluster %q: %w", d.name, startErr)
+	}
+	if seedErr != nil {
+		return nil, fmt.Errorf("kubernetes: minikube: give containerd the proxy on %q: %w", d.name, seedErr)
 	}
 
 	nodes, err := d.Nodes(ctx)
@@ -360,6 +376,10 @@ func (d *minikubeDriver) Delete(ctx context.Context, out plugin.Emitter) error {
 			if err = d.cli.Delete(ctx, node, d.home(), stderr); err != nil {
 				return fmt.Errorf("kubernetes: minikube: delete the node %q: %w", node, err)
 			}
+		}
+		// The relay may sit on the network, which would keep it in place.
+		if err = d.disconnectRelay(ctx); err != nil {
+			return err
 		}
 		// minikube leaves behind a network that it created itself.
 		if err = d.rt.NetworkRemove(ctx, d.network()); err != nil {

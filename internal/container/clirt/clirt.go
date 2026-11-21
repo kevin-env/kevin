@@ -34,6 +34,10 @@ type Dialect struct {
 	// the space-separated gateway addresses of a network.
 	GatewayTemplate string
 
+	// SubnetTemplate is the "network inspect --format" template that prints
+	// the space-separated subnets of a network in CIDR form.
+	SubnetTemplate string
+
 	// DisableIPv6 passes --ipv6=false to "network create" when IPv6 is off,
 	// for a daemon that can default to dual-stack networks.
 	DisableIPv6 bool
@@ -181,6 +185,76 @@ func (c Client[F]) NetworkGateway(ctx context.Context, name string) (container.G
 	return gateway, nil
 }
 
+// NetworkSubnet implements [container.NetworkAddressing] for the engine.
+func (c Client[F]) NetworkSubnet(ctx context.Context, name string) (netip.Prefix, error) {
+	out, err := c.Output(ctx, nil, "network", "inspect", name,
+		"--format", c.dialect().SubnetTemplate)
+	if err != nil {
+		if ok, existsErr := c.networkExists(ctx, name); existsErr == nil && !ok {
+			return netip.Prefix{}, fmt.Errorf("%s: inspect network %q: %w", c.dialect().Binary, name, container.ErrNotFound)
+		}
+		return netip.Prefix{}, fmt.Errorf("%s: inspect network %q: %w", c.dialect().Binary, name, err)
+	}
+	subnet, err := subnetFromInspect(out)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("%s: inspect network %q: %w", c.dialect().Binary, name, err)
+	}
+	return subnet, nil
+}
+
+// subnetFromInspect finds the first IPv4 subnet in the space-separated list
+// that a subnet template produces.
+func subnetFromInspect(out string) (netip.Prefix, error) {
+	for field := range strings.FieldsSeq(out) {
+		prefix, err := netip.ParsePrefix(field)
+		if err == nil && prefix.Addr().Is4() {
+			return prefix.Masked(), nil
+		}
+	}
+	return netip.Prefix{}, container.ErrNoSubnet
+}
+
+// NetworkConnectAt implements [container.NetworkAddressing] for the engine.
+// A container that is on the network at another address leaves the network and
+// joins it again at addr.
+func (c Client[F]) NetworkConnectAt(ctx context.Context, network, ctr string, addr netip.Addr) error {
+	_, err := c.Output(ctx, nil, connectAtArgs(network, ctr, addr)...)
+	if err == nil {
+		return nil
+	}
+	held, onNetwork, checkErr := c.containerNetworkAddr(ctx, ctr, network)
+	if checkErr != nil || !onNetwork {
+		return fmt.Errorf("%s: connect %q to %q at %s: %w", c.dialect().Binary, ctr, network, addr, err)
+	}
+	if held == addr {
+		return nil
+	}
+	if _, err = c.Output(ctx, nil, "network", "disconnect", network, ctr); err != nil {
+		return fmt.Errorf("%s: move %q off %q from %s: %w", c.dialect().Binary, ctr, network, held, err)
+	}
+	if _, err = c.Output(ctx, nil, connectAtArgs(network, ctr, addr)...); err != nil {
+		return fmt.Errorf("%s: connect %q to %q at %s: %w", c.dialect().Binary, ctr, network, addr, err)
+	}
+	return nil
+}
+
+// connectAtArgs builds the engine arguments that join a container to a
+// network with a fixed address.
+func connectAtArgs(network, ctr string, addr netip.Addr) []string {
+	return []string{"network", "connect", "--ip", addr.String(), network, ctr}
+}
+
+// NetworkDisconnect implements [container.NetworkAddressing] for the engine.
+func (c Client[F]) NetworkDisconnect(ctx context.Context, network, ctr string) error {
+	if _, err := c.Output(ctx, nil, "network", "disconnect", network, ctr); err != nil {
+		if ok, checkErr := c.containerOnNetwork(ctx, ctr, network); checkErr == nil && !ok {
+			return nil
+		}
+		return fmt.Errorf("%s: disconnect %q from %q: %w", c.dialect().Binary, ctr, network, err)
+	}
+	return nil
+}
+
 // gatewayFromInspect finds the first IPv4 and first IPv6 address in the
 // space-separated list that a gateway template produces.
 func gatewayFromInspect(out string) (container.Gateway, error) {
@@ -242,18 +316,41 @@ func defaultRouteArgs(gw container.Gateway) []string {
 
 // containerOnNetwork reports if the container is already connected to the network.
 func (c Client[F]) containerOnNetwork(ctx context.Context, container, network string) (bool, error) {
+	_, ok, err := c.containerNetworkAddr(ctx, container, network)
+	return ok, err
+}
+
+// containerNetworkAddr reports if the container is connected to the network,
+// and returns its IPv4 address there. The address is invalid when the engine
+// reports none.
+func (c Client[F]) containerNetworkAddr(ctx context.Context, container, network string) (netip.Addr, bool, error) {
 	out, err := c.Output(ctx, nil, "inspect", "--type", "container",
 		"--format", "{{json .NetworkSettings.Networks}}", container)
 	if err != nil {
-		return false, fmt.Errorf("%s: inspect %q: %w", c.dialect().Binary, container, err)
+		return netip.Addr{}, false, fmt.Errorf("%s: inspect %q: %w", c.dialect().Binary, container, err)
 	}
+	addr, ok, err := networkAddrFromInspect(out, network)
+	if err != nil {
+		return netip.Addr{}, false, fmt.Errorf("%s: inspect %q: %w", c.dialect().Binary, container, err)
+	}
+	return addr, ok, nil
+}
 
-	var networks map[string]json.RawMessage
-	if jsonErr := json.Unmarshal([]byte(out), &networks); jsonErr != nil {
-		return false, fmt.Errorf("%s: inspect %q: decode: %w", c.dialect().Binary, container, jsonErr)
+// networkAddrFromInspect reads the address of a container on network from the
+// JSON of its network settings.
+func networkAddrFromInspect(out, network string) (netip.Addr, bool, error) {
+	var networks map[string]struct {
+		IPAddress string
 	}
-	_, ok := networks[network]
-	return ok, nil
+	if err := json.Unmarshal([]byte(out), &networks); err != nil {
+		return netip.Addr{}, false, fmt.Errorf("decode: %w", err)
+	}
+	entry, ok := networks[network]
+	if !ok {
+		return netip.Addr{}, false, nil
+	}
+	addr, _ := netip.ParseAddr(entry.IPAddress)
+	return addr, true, nil
 }
 
 // runArgs builds the engine arguments for a spec. The arguments are stable
