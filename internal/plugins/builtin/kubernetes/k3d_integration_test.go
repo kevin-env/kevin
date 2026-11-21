@@ -120,7 +120,7 @@ func (s *K3dSuite) SetupSuite() {
 	s.workspace = t.TempDir()
 	s.mountDir = t.TempDir()
 	s.Require().NoError(os.WriteFile(filepath.Join(s.mountDir, "probe.txt"), []byte("from the host"), 0o600))
-	res, _, err := upWithRetry(t, &plugin.UpRequest{
+	res, err := upWithRetry(t, &plugin.UpRequest{
 		Step:   k3dStepName,
 		Env:    s.env(),
 		Config: withDefaults(t, s.configJSON()),

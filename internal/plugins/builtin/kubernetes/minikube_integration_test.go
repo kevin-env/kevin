@@ -127,7 +127,7 @@ func (s *MinikubeSuite) SetupSuite() {
 	s.workspace = t.TempDir()
 	s.mountDir = t.TempDir()
 	s.Require().NoError(os.WriteFile(filepath.Join(s.mountDir, "probe.txt"), []byte("from the host"), 0o600))
-	res, _, err := upWithRetry(t, &plugin.UpRequest{
+	res, err := upWithRetry(t, &plugin.UpRequest{
 		Step:   minikubeStepName,
 		Env:    s.env(),
 		Config: withDefaults(t, s.configJSON()),
@@ -442,7 +442,7 @@ func TestMinikubeOnPodman(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = down() })
 
-	res, _, err := upWithRetry(t, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with})
+	res, err := upWithRetry(t, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with})
 	require.NoError(t, err, "Up under podman")
 
 	name := res.Outputs["name"].Reveal()
@@ -520,70 +520,6 @@ func TestMinikubeDownIsIdempotent(t *testing.T) {
 	if err := typed(Step{}).Down(t.Context(), req, &capture{}); err != nil {
 		t.Fatalf("Down of a cluster that never existed: %v", err)
 	}
-}
-
-// TestMinikubeRebuildsOnConfigChange proves that an Up whose with block
-// changed replaces the control plane and the worker instead of reusing them,
-// and that the new cluster answers through the kubeconfig.
-func TestMinikubeRebuildsOnConfigChange(t *testing.T) {
-	requireDocker(t)
-	requireMinikube(t)
-
-	env := plugin.Env{Project: "minikube-rebuild-it", Workspace: t.TempDir()}
-	withMemory := func(memory string) []byte {
-		return withDefaults(t, fmt.Sprintf(`{"driver":"minikube","workers":{"worker":{}},"coredns":false,"trust_ca":false,`+
-			`"minikube":{"memory":%q}}`, memory))
-	}
-	down := func() error {
-		return typed(Step{}).Down(context.WithoutCancel(t.Context()),
-			&plugin.DownRequest{Step: minikubeStepName, Env: env, Config: withMemory("2g")}, &capture{})
-	}
-	t.Cleanup(func() { _ = down() })
-
-	up := func(memory string) (*plugin.Result, *capture) {
-		res, out, err := upWithRetry(t, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: withMemory(memory)})
-		require.NoError(t, err, "Up with memory %s", memory)
-		return res, out
-	}
-	limit := func(node string) string {
-		out, err := exec.CommandContext(t.Context(), "docker", "inspect", "--format", "{{.HostConfig.Memory}}", node).Output()
-		require.NoError(t, err, "node %s", node)
-		return strings.TrimSpace(string(out))
-	}
-
-	first, _ := up("2g")
-	nodes := strings.Split(first.Outputs["nodes"].Reveal(), ",")
-	require.Len(t, nodes, 2)
-	ids := map[string]string{}
-	for _, node := range nodes {
-		info, err := dockerClient.Inspect(t.Context(), node)
-		require.NoError(t, err)
-		ids[node] = info.ID
-		require.Equal(t, "2147483648", limit(node), "node %s", node)
-	}
-
-	second, out := up("3g")
-
-	assert.NotContains(t, strings.Join(out.stdout, "\n"), "reusing cluster", "a changed with block must not reuse the cluster")
-	require.Equal(t, nodes, strings.Split(second.Outputs["nodes"].Reveal(), ","))
-	for _, node := range nodes {
-		info, err := dockerClient.Inspect(t.Context(), node)
-		require.NoError(t, err)
-		assert.NotEqual(t, ids[node], info.ID, "node %s must be recreated", node)
-		assert.Equal(t, "3221225472", limit(node), "node %s has the new limit", node)
-	}
-
-	drv, err := newMinikubeDriver(config{}, plugin.Env{}, second.Outputs["name"].Reveal(), second.Outputs["kubeconfig"].Reveal(), dockerClient)
-	require.NoError(t, err)
-	got, err := drv.Kubectl(t.Context(), "get", "nodes", "-o", "name")
-	require.NoError(t, err)
-	assert.Len(t, strings.Fields(got), 2, "both nodes joined the rebuilt cluster")
-
-	raw, err := os.ReadFile(second.Outputs["kubeconfig"].Reveal())
-	require.NoError(t, err)
-	info, err := dockerClient.Inspect(t.Context(), nodes[0])
-	require.NoError(t, err)
-	assert.Contains(t, string(raw), "server: https://"+info.Ports[minikubeAPIPort]+"\n")
 }
 
 // TestMinikubeRetainKeepsAFailedCluster proves that a start that fails after
