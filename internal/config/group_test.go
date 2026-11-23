@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kevin-env/kevin/internal/config"
+	"github.com/kevin-env/kevin/internal/config/expr"
+	"github.com/kevin-env/kevin/internal/output"
 )
 
 func TestGroups(t *testing.T) {
@@ -184,5 +186,66 @@ env: db: steps: primary: uses: "echo:echo"
 		names, err := f.StepPlugins()
 		require.NoError(t, err)
 		assert.Equal(t, []string{"echo"}, names)
+	})
+
+	t.Run("a hand-built group parses its outputs on demand", func(t *testing.T) {
+		g := config.Group{Outputs: map[string]string{"addr": "${needs.primary.out.address}"}}
+
+		tpl, err := g.OutputsTemplate()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"primary"}, tpl.Refs().Needs)
+
+		got, err := tpl.Render("db", expr.Scopes{Needs: map[string]output.Map{
+			"primary": {"address": {String: "10.0.0.1:5432"}},
+		}})
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"addr":"10.0.0.1:5432"}`, string(got))
+	})
+
+	t.Run("a hand-built group with no outputs has an empty template", func(t *testing.T) {
+		tpl, err := config.Group{}.OutputsTemplate()
+		require.NoError(t, err)
+		assert.Empty(t, tpl.Refs().Needs)
+
+		got, err := tpl.Render("db", expr.Scopes{})
+		require.NoError(t, err)
+		assert.JSONEq(t, `null`, string(got))
+	})
+
+	t.Run("an unterminated outputs marker is rejected", func(t *testing.T) {
+		g := config.Group{Outputs: map[string]string{"addr": "${needs.primary.out.address"}}
+		_, err := g.OutputsTemplate()
+		require.ErrorIs(t, err, expr.ErrUnbalanced)
+	})
+
+	t.Run("an unterminated outputs marker fails validation naming the group", func(t *testing.T) {
+		f := load(t, `
+plugins: echo: cmd: "echo"
+env: db: {
+	steps: primary: uses: "echo:echo"
+	outputs: addr: "${needs.primary.out.address"
+}
+`)
+		err := f.Validate(offers("echo", "echo"))
+		require.ErrorIs(t, err, expr.ErrUnbalanced)
+		assert.Contains(t, err.Error(), "env.db.outputs")
+	})
+
+	t.Run("an entry is a group only when it has steps", func(t *testing.T) {
+		f := load(t, `
+plugins: echo: cmd: "echo"
+env: {
+	solo: uses: "echo:echo"
+	db: steps: primary: uses: "echo:echo"
+}
+`)
+		require.NoError(t, f.Validate(offers("echo", "echo")))
+		cfg, err := f.Config()
+		require.NoError(t, err)
+
+		groups := cfg.Groups(config.ScopeEnv)
+		assert.Contains(t, groups, "db")
+		assert.NotContains(t, groups, "solo")
+		assert.Contains(t, cfg.Steps(config.ScopeEnv), "solo")
 	})
 }

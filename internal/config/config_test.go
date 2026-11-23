@@ -1,6 +1,8 @@
 package config_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kevin-env/kevin/internal/config"
+	"github.com/kevin-env/kevin/internal/config/expr"
 )
 
 // listenBlockDefault is a "proxy: {...}, console: {...}" CUE snippet
@@ -390,6 +393,77 @@ project: "staging-env"`), 0o600))
 		cfg, err := f.Config()
 		require.NoError(t, err)
 		assert.Equal(t, "base", cfg.Project)
+	})
+}
+
+func TestLoadPackageSiblings(t *testing.T) {
+	t.Run("ignores non-CUE files and directories", func(t *testing.T) {
+		for _, pkg := range []bool{true, false} {
+			t.Run(fmt.Sprintf("package mode %t", pkg), func(t *testing.T) {
+				header, notes := "", "package other\n"
+				if pkg {
+					header = "package kevin\n\n"
+				} else {
+					notes = "package kevin\n"
+				}
+				dir := write(t, header+`project: "base"`)
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.txt"), []byte(notes), 0o600))
+				require.NoError(t, os.Mkdir(filepath.Join(dir, "sub.cue"), 0o700))
+
+				f, err := config.Load(dir, "", nil)
+				require.NoError(t, err)
+				cfg, err := f.Config()
+				require.NoError(t, err)
+				assert.Equal(t, "base", cfg.Project)
+			})
+		}
+	})
+
+	t.Run("a package-mode load reports a clash between same-package files", func(t *testing.T) {
+		dir := write(t, `package kevin
+
+project: "base"`)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "more.cue"), []byte("package kevin\n\nproject: \"other\"\n"), 0o600))
+
+		_, err := config.Load(dir, "", nil)
+		require.ErrorIs(t, err, config.ErrInvalid)
+		assert.Contains(t, err.Error(), `project: conflicting values "other" and "base"`)
+	})
+
+	t.Run("fails on a sibling with an unparsable package clause", func(t *testing.T) {
+		for _, pkg := range []bool{true, false} {
+			t.Run(fmt.Sprintf("package mode %t", pkg), func(t *testing.T) {
+				header := ""
+				if pkg {
+					header = "package kevin\n\n"
+				}
+				dir := write(t, header+`project: "base"`)
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.cue"), []byte("package\n"), 0o600))
+
+				_, err := config.Load(dir, "", nil)
+				require.ErrorContains(t, err, "broken.cue")
+			})
+		}
+	})
+
+	t.Run("names every package-mode sibling, sorted", func(t *testing.T) {
+		dir := write(t, `project: "base"`)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "b.cue"), []byte("package kevin\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.cue"), []byte("package other\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "plain.cue"), []byte("domain: \"x\"\n"), 0o600))
+
+		_, err := config.Load(dir, "", nil)
+		require.ErrorIs(t, err, config.ErrPackageConflict)
+		assert.Contains(t, err.Error(), "a.cue, b.cue")
+		assert.NotContains(t, err.Error(), "plain.cue")
+	})
+
+	t.Run("an environment file with an unparsable package clause fails the load", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "kevin.cue"), []byte("package\n"), 0o600))
+
+		_, err := config.Load(dir, "", nil)
+		require.ErrorContains(t, err, "kevin.cue")
 	})
 }
 
@@ -1023,6 +1097,16 @@ env: a: uses: "echo:echo"
 }
 
 func TestValidateCommands(t *testing.T) {
+	t.Run("an unterminated marker in run names the command", func(t *testing.T) {
+		f := load(t, `
+plugins: echo: cmd: "echo"
+commands: shell: {run: ["echo", "${vars.x"]}
+`)
+		err := f.Validate(offersExport(true))
+		require.ErrorIs(t, err, expr.ErrUnbalanced)
+		assert.Contains(t, err.Error(), "commands.shell.run")
+	})
+
 	t.Run("a needs entry naming an exportable env step", func(t *testing.T) {
 		f := load(t, `
 plugins: echo: cmd: "echo"
@@ -1721,6 +1805,52 @@ variables: tag: default: "x"
 
 	first.Env["extra"] = config.Step{}
 	assert.NotContains(t, second.Env, "extra", "a Config owns its step map")
+}
+
+func TestStepWithTemplate(t *testing.T) {
+	t.Run("a hand-built step parses its with block on demand", func(t *testing.T) {
+		step := config.Step{With: json.RawMessage(`{"image":"${vars.tag}"}`)}
+		tpl, err := step.WithTemplate()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"tag"}, tpl.Refs().Vars)
+	})
+
+	t.Run("a hand-built step with a bad marker reports it", func(t *testing.T) {
+		step := config.Step{With: json.RawMessage(`{"image":"${vars.tag"}`)}
+		_, err := step.WithTemplate()
+		require.ErrorIs(t, err, expr.ErrUnbalanced)
+	})
+}
+
+func TestPluginSpecUnmarshalJSON(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      string
+		want    config.PluginSpec
+		wantErr string
+	}{
+		{name: "no signing key", in: `{"oci":"r/x:1"}`, want: config.PluginSpec{OCI: "r/x:1"}},
+		{name: "signing false", in: `{"oci":"r/x:1","signing":false}`, want: config.PluginSpec{OCI: "r/x:1"}},
+		{
+			name: "signing object",
+			in:   `{"file":"x.tar","signing":{"scheme":"minisign"}}`,
+			want: config.PluginSpec{File: "x.tar", Signing: &config.SigningSpec{Scheme: config.SigningSchemeMinisign}},
+		},
+		{name: "wrong field type", in: `{"oci":5}`, wantErr: "decode plugin spec"},
+		{name: "signing of the wrong type", in: `{"oci":"r/x:1","signing":"minisign"}`, wantErr: "decode plugin spec signing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got config.PluginSpec
+			err := json.Unmarshal([]byte(tt.in), &got)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestPluginsOwnsItsMap(t *testing.T) {

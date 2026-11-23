@@ -18,4 +18,9 @@ func TestScope(t *testing.T) {
 		assert.Equal(t, "env", ScopeEnv.String())
 		assert.Equal(t, "setup", ScopeSetup.String())
 	})
+
+	t.Run("String formats an invalid scope by value", func(t *testing.T) {
+		assert.Equal(t, "Scope(0)", Scope(0).String())
+		assert.Equal(t, "Scope(9)", Scope(9).String())
+	})
 }
