@@ -628,6 +628,36 @@ func TestNSSRunsCertutil(t *testing.T) {
 		assert.Equal(t, "missing in 1 of 1 profile", result.Reason)
 	})
 
+	t.Run("status aggregates a missing authority across profiles", func(t *testing.T) {
+		present := fakeFirefox(t)
+		missing := filepath.Join(filepath.Dir(present), "p2")
+		require.NoError(t, os.MkdirAll(missing, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(missing, "cert9.db"), nil, 0o600))
+
+		seen := map[string]bool{}
+		runner := commandtest.NewMockRunner(t)
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, cmd *exec.Cmd) error {
+				require.Len(t, cmd.Args, 6)
+				assert.Equal(t, []string{"-L", "-d"}, cmd.Args[1:3])
+				assert.Equal(t, []string{"-n", req.CommonName}, cmd.Args[4:])
+				seen[cmd.Args[3]] = true
+				if cmd.Args[3] == "sql:"+missing {
+					return errors.New("exit status 255")
+				}
+				return nil
+			}).Twice()
+		req := req
+		req.Runner = runner
+
+		result, err := nss{}.status(t.Context(), req)
+		require.NoError(t, err)
+		assert.False(t, result.Installed)
+		assert.False(t, result.Skipped)
+		assert.Equal(t, "missing in 1 of 2 profiles", result.Reason)
+		assert.Equal(t, map[string]bool{"sql:" + present: true, "sql:" + missing: true}, seen)
+	})
+
 	t.Run("status reads the authority as installed when every profile holds it", func(t *testing.T) {
 		fakeFirefox(t)
 		runner := commandtest.NewMockRunner(t)
