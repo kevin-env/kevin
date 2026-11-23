@@ -2,10 +2,15 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -253,5 +258,178 @@ func TestServerNameParsers(t *testing.T) {
 				assert.Equal(t, tt.want, got)
 			})
 		}
+	})
+}
+
+func TestReadClientHello(t *testing.T) {
+	t.Run("returns the record and leaves the bytes after it", func(t *testing.T) {
+		hello := captureClientHello(t, &tls.Config{ServerName: "web.kevin.home", InsecureSkipVerify: true})
+		r := bufio.NewReaderSize(bytes.NewReader(append(append([]byte(nil), hello...), "tail"...)), maxClientHello)
+
+		got, err := readClientHello(r)
+
+		require.NoError(t, err)
+		assert.Equal(t, hello, got)
+		rest, err := io.ReadAll(r)
+		require.NoError(t, err)
+		assert.Equal(t, "tail", string(rest))
+	})
+
+	tests := []struct {
+		name  string
+		input []byte
+		want  error
+	}{
+		{"a stream that ends inside the record header", []byte{0x16, 0x03}, ErrTruncated},
+		{"a record that is not a handshake", []byte{0x17, 0x03, 0x03, 0x00, 0x05, 1, 2, 3, 4, 5}, ErrNotHandshake},
+		{"a record whose body is cut short", []byte{0x16, 0x03, 0x01, 0x00, 0x64, 1, 2, 3}, ErrTruncated},
+		{"a record larger than the limit", []byte{0x16, 0x03, 0x01, 0x80, 0x00}, ErrTruncated},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := readClientHello(bufio.NewReaderSize(bytes.NewReader(tt.input), maxClientHello))
+
+			require.ErrorIs(t, err, tt.want)
+		})
+	}
+}
+
+// scriptedProxy accepts one connection, reads its CONNECT request up to the
+// blank line, writes reply and closes. It returns the proxy's address and the
+// request line it read.
+func scriptedProxy(t *testing.T, reply string) (string, <-chan string) {
+	t.Helper()
+
+	ln := listenTCP(t)
+	requests := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		br := bufio.NewReader(conn)
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return
+		}
+		requests <- strings.TrimRight(line, "\r\n")
+		for {
+			header, err := br.ReadString('\n')
+			if err != nil || header == "\r\n" {
+				break
+			}
+		}
+		_, _ = io.WriteString(conn, reply)
+	}()
+	return ln.Addr().String(), requests
+}
+
+func TestConnectProxy(t *testing.T) {
+	t.Run("returns bytes the proxy sent along with its response", func(t *testing.T) {
+		proxy, requests := scriptedProxy(t, "HTTP/1.1 200 OK\r\nX-Note: kept out\r\n\r\nearly")
+
+		conn, br, err := connectProxy(t.Context(), proxy, "example.com", 443)
+
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		assert.Equal(t, "CONNECT example.com:443 HTTP/1.1", <-requests)
+		rest, err := io.ReadAll(br)
+		require.NoError(t, err)
+		assert.Equal(t, "early", string(rest))
+	})
+
+	t.Run("reports a proxy that rejects the request", func(t *testing.T) {
+		proxy, _ := scriptedProxy(t, "HTTP/1.1 403 Forbidden\r\n\r\n")
+
+		_, _, err := connectProxy(t.Context(), proxy, "example.com", 443)
+
+		require.ErrorIs(t, err, ErrProxyRejected)
+		assert.ErrorContains(t, err, "403")
+	})
+
+	t.Run("reports a proxy that closes before it answers", func(t *testing.T) {
+		proxy, _ := scriptedProxy(t, "")
+
+		_, _, err := connectProxy(t.Context(), proxy, "example.com", 443)
+
+		require.ErrorIs(t, err, io.EOF)
+		assert.ErrorContains(t, err, "read connect response")
+	})
+
+	t.Run("reports a proxy that closes inside the response headers", func(t *testing.T) {
+		proxy, _ := scriptedProxy(t, "HTTP/1.1 200 OK\r\nX-Note: cut off\r\n")
+
+		_, _, err := connectProxy(t.Context(), proxy, "example.com", 443)
+
+		require.ErrorIs(t, err, io.EOF)
+		assert.ErrorContains(t, err, "read connect response")
+	})
+
+	t.Run("reports a proxy that cannot be reached", func(t *testing.T) {
+		proxy := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(freeTCPPort(t))))
+
+		_, _, err := connectProxy(t.Context(), proxy, "example.com", 443)
+
+		require.ErrorContains(t, err, "dial proxy")
+	})
+}
+
+func TestHandleHTTPSClosesTheConnection(t *testing.T) {
+	// run plays the client of handleHTTPS: it sends payload, and expects the
+	// relay to close the connection without sending a byte back.
+	run := func(t *testing.T, payload []byte, proxy string) {
+		t.Helper()
+
+		clientConn, serverConn := net.Pipe()
+		t.Cleanup(func() {
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		})
+		done := make(chan struct{})
+		go func() {
+			handleHTTPS(t.Context(), serverConn, proxy, 443)
+			close(done)
+		}()
+		go func() { _, _ = clientConn.Write(payload) }()
+
+		require.NoError(t, clientConn.SetReadDeadline(time.Now().Add(5*time.Second)))
+		n, err := clientConn.Read(make([]byte, 1))
+		require.ErrorIs(t, err, io.EOF)
+		assert.Zero(t, n)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "handleHTTPS did not return after it closed the connection")
+		}
+	}
+
+	t.Run("when the bytes are not a tls handshake", func(t *testing.T) {
+		// A proxy that answers and echoes would send the bytes back if the
+		// relay tunnelled them.
+		proxy := startConnectStub(t, make(chan string, 4))
+
+		run(t, []byte("GET / HTTP/1.1\r\nHost: web.kevin.home\r\n\r\n"), proxy.Addr().String())
+	})
+
+	t.Run("when the client hello names no server", func(t *testing.T) {
+		hello := captureClientHello(t, &tls.Config{ServerName: "127.0.0.1", InsecureSkipVerify: true})
+		proxy := startConnectStub(t, make(chan string, 4))
+
+		run(t, hello, proxy.Addr().String())
+	})
+
+	t.Run("when the proxy rejects the tunnel", func(t *testing.T) {
+		hello := captureClientHello(t, &tls.Config{ServerName: "web.kevin.home", InsecureSkipVerify: true})
+		proxy, _ := scriptedProxy(t, "HTTP/1.1 403 Forbidden\r\n\r\n")
+
+		run(t, hello, proxy)
+	})
+
+	t.Run("when the proxy cannot be reached", func(t *testing.T) {
+		hello := captureClientHello(t, &tls.Config{ServerName: "web.kevin.home", InsecureSkipVerify: true})
+
+		run(t, hello, net.JoinHostPort("127.0.0.1", strconv.Itoa(int(freeTCPPort(t)))))
 	})
 }

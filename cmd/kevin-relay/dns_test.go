@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -168,15 +169,8 @@ func TestDNSServerForwardsAQueryOutsideTheDomain(t *testing.T) {
 	assert.Equal(t, "93.184.216.34", a.A.String())
 }
 
-// startFakeUpstreamDNS runs a minimal DNS server that answers every A query
-// with a fixed address, and returns its address.
-func startFakeUpstreamDNS(t *testing.T) string {
-	t.Helper()
-
-	var lc net.ListenConfig
-	pc, err := lc.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
-	require.NoError(t, err)
-
+// fakeUpstreamHandler answers every A query with a fixed address.
+func fakeUpstreamHandler() *dns.ServeMux {
 	mux := dns.NewServeMux()
 	mux.HandleFunc(".", func(w dns.ResponseWriter, req *dns.Msg) {
 		m := new(dns.Msg)
@@ -187,15 +181,42 @@ func startFakeUpstreamDNS(t *testing.T) string {
 		}
 		_ = w.WriteMsg(m)
 	})
+	return mux
+}
 
-	srv := &dns.Server{PacketConn: pc, Handler: mux}
+// startFakeUpstreamDNS runs a minimal DNS server over UDP that answers every
+// A query with a fixed address, and returns its address.
+func startFakeUpstreamDNS(t *testing.T) string {
+	t.Helper()
+
+	var lc net.ListenConfig
+	pc, err := lc.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	srv := &dns.Server{PacketConn: pc, Handler: fakeUpstreamHandler()}
+	startFakeDNSServer(t, srv)
+	return pc.LocalAddr().String()
+}
+
+// startFakeUpstreamDNSTCP is startFakeUpstreamDNS over TCP only.
+func startFakeUpstreamDNSTCP(t *testing.T) string {
+	t.Helper()
+
+	ln := listenTCP(t)
+	startFakeDNSServer(t, &dns.Server{Listener: ln, Net: "tcp", Handler: fakeUpstreamHandler()})
+	return ln.Addr().String()
+}
+
+// startFakeDNSServer serves srv until the test ends, and returns once it
+// accepts queries.
+func startFakeDNSServer(t *testing.T, srv *dns.Server) {
+	t.Helper()
+
 	ready := make(chan struct{})
 	srv.NotifyStartedFunc = func() { close(ready) }
 	go func() { _ = srv.ActivateAndServe() }()
 	t.Cleanup(func() { _ = srv.ShutdownContext(t.Context()) })
 	<-ready
-
-	return pc.LocalAddr().String()
 }
 
 func TestDNSServerRun(t *testing.T) {
@@ -214,6 +235,121 @@ func TestDNSServerRun(t *testing.T) {
 			require.NoError(t, err)
 		case <-time.After(5 * time.Second):
 			require.FailNow(t, "run kept serving after its context ended")
+		}
+	})
+}
+
+// recordingWriter keeps the reply that a handler writes.
+type recordingWriter struct {
+	dns.ResponseWriter
+
+	remote net.Addr
+	reply  *dns.Msg
+}
+
+func (w *recordingWriter) RemoteAddr() net.Addr { return w.remote }
+
+func (w *recordingWriter) WriteMsg(m *dns.Msg) error {
+	w.reply = m
+	return nil
+}
+
+func TestServeDNS(t *testing.T) {
+	udpClient := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5353}
+	tcpClient := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5353}
+
+	t.Run("fails an intercepted query once the fake addresses run out", func(t *testing.T) {
+		pool, err := newFakeIPPool("198.18.0.0/30", "100::/64")
+		require.NoError(t, err)
+		for _, host := range []string{"a.example.com", "b.example.com", "c.example.com"} {
+			_, err = pool.allocate(host)
+			require.NoError(t, err)
+		}
+		relay := newDNSRelay("kevin.home", selfAddrs{V4: "10.0.0.5"}, "127.0.0.1:1", pool)
+		relay.SetIntercepts([]string{"d.example.com"})
+		req := new(dns.Msg)
+		req.SetQuestion("d.example.com.", dns.TypeA)
+		w := &recordingWriter{remote: udpClient}
+
+		relay.ServeDNS(w, req)
+
+		require.NotNil(t, w.reply)
+		assert.Equal(t, dns.RcodeServerFailure, w.reply.Rcode)
+		assert.Empty(t, w.reply.Answer)
+	})
+
+	t.Run("fails a forwarded query when the upstream cannot be reached", func(t *testing.T) {
+		upstream := net.JoinHostPort("127.0.0.1", strconv.Itoa(freeUDPPorts(t, 1)[0]))
+		relay := newDNSRelay("kevin.home", selfAddrs{V4: "10.0.0.5"}, upstream, testFakeIPPool(t))
+		relay.client.Timeout = 2 * time.Second
+		req := new(dns.Msg)
+		req.SetQuestion("example.com.", dns.TypeA)
+		w := &recordingWriter{remote: udpClient}
+
+		relay.ServeDNS(w, req)
+
+		require.NotNil(t, w.reply)
+		assert.Equal(t, dns.RcodeServerFailure, w.reply.Rcode)
+	})
+
+	t.Run("forwards a query from a tcp client over tcp", func(t *testing.T) {
+		relay := newDNSRelay("kevin.home", selfAddrs{V4: "10.0.0.5"}, startFakeUpstreamDNSTCP(t), testFakeIPPool(t))
+		relay.client.Timeout = 2 * time.Second
+		req := new(dns.Msg)
+		req.SetQuestion("example.com.", dns.TypeA)
+		w := &recordingWriter{remote: tcpClient}
+
+		relay.ServeDNS(w, req)
+
+		require.NotNil(t, w.reply)
+		require.Len(t, w.reply.Answer, 1, "an upstream that only serves tcp answers only if the relay used tcp")
+	})
+
+	t.Run("forwards a query that carries two questions unchanged", func(t *testing.T) {
+		// A DNS server library refuses such a query before any handler runs,
+		// so the upstream here is a bare socket that reports what it received.
+		pc := listenUDP(t)
+		questions := make(chan int, 1)
+		go func() {
+			buf := make([]byte, 1500)
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var got dns.Msg
+			if got.Unpack(buf[:n]) != nil {
+				return
+			}
+			questions <- len(got.Question)
+			reply := new(dns.Msg)
+			reply.SetReply(&got)
+			reply.Answer = append(reply.Answer, &dns.A{
+				Hdr: dns.RR_Header{Name: got.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 30},
+				A:   net.IPv4(192, 0, 2, 7),
+			})
+			if packed, err := reply.Pack(); err == nil {
+				_, _ = pc.WriteTo(packed, from)
+			}
+		}()
+		relay := newDNSRelay("kevin.home", selfAddrs{V4: "10.0.0.5"}, pc.LocalAddr().String(), testFakeIPPool(t))
+		relay.client.Timeout = 2 * time.Second
+		req := new(dns.Msg)
+		req.SetQuestion("web.kevin.home.", dns.TypeA)
+		req.Question = append(req.Question, dns.Question{Name: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET})
+		w := &recordingWriter{remote: udpClient}
+
+		relay.ServeDNS(w, req)
+
+		require.NotNil(t, w.reply)
+		require.Len(t, w.reply.Answer, 1)
+		a, ok := w.reply.Answer[0].(*dns.A)
+		require.True(t, ok)
+		require.Equal(t, "192.0.2.7", a.A.String(), "the upstream answers it, not the relay's own address")
+		select {
+		case got := <-questions:
+			assert.Equal(t, 2, got)
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the upstream never received the query")
 		}
 	})
 }
