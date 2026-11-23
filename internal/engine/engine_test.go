@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -28,11 +30,13 @@ import (
 	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/container"
 	"github.com/kevin-env/kevin/internal/output"
+	"github.com/kevin-env/kevin/internal/plugins/builtin"
 	"github.com/kevin-env/kevin/internal/plugins/launcher"
 	"github.com/kevin-env/kevin/internal/relay/relaytest"
 	"github.com/kevin-env/kevin/internal/run/session"
 	"github.com/kevin-env/kevin/internal/statedir"
 	"github.com/kevin-env/kevin/internal/step"
+	"github.com/kevin-env/kevin/plugin"
 )
 
 // proxyBlock is a "proxy: {listen: ..., gateway_port: ..., egress: deny:
@@ -54,16 +58,21 @@ func proxyBlock(t *testing.T) string {
 // watcher collects the engine output. When the environment is up, watcher
 // cancels the run. Thus a test needs no timer.
 type watcher struct {
-	mu     sync.Mutex
-	buf    bytes.Buffer
-	until  string
-	cancel context.CancelFunc
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	until   string
+	cancel  context.CancelFunc
+	changed chan struct{}
 }
 
 func (w *watcher) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	n, err := w.buf.Write(p)
+	if w.changed != nil {
+		close(w.changed)
+		w.changed = nil
+	}
 	if w.until != "" && strings.Contains(w.buf.String(), w.until) {
 		w.until = ""
 		w.cancel()
@@ -98,24 +107,64 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-// waitForCount polls until w's buffer contains at least n occurrences of
-// substr, or timeout elapses. A poll, not watcher's until/cancel pair,
-// because a rerun test waits for a line it has already seen once before.
+// waitForCount waits until w contains at least n occurrences of substr.
 // A timeout below minWait is raised to it: a wait ends the moment its line
 // appears, so a long one costs nothing, and a short one only fails on a busy host.
 func waitForCount(t *testing.T, w *watcher, substr string, n int, timeout time.Duration) {
 	t.Helper()
 	const minWait = 3 * time.Minute
-	deadline := time.Now().Add(max(timeout, minWait))
+	timer := time.NewTimer(max(timeout, minWait))
+	defer timer.Stop()
 	for {
-		if strings.Count(w.String(), substr) >= n {
+		w.mu.Lock()
+		if strings.Count(w.buf.String(), substr) >= n {
+			w.mu.Unlock()
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %dx %q; got:\n%s", n, substr, w.String())
+		if w.changed == nil {
+			w.changed = make(chan struct{})
 		}
-		time.Sleep(20 * time.Millisecond)
+		changed := w.changed
+		w.mu.Unlock()
+		select {
+		case <-changed:
+		case <-timer.C:
+			require.FailNowf(t, "output wait timed out", "waiting for %dx %q; got:\n%s", n, substr, w.String())
+		}
 	}
+}
+
+func TestWaitForCount(t *testing.T) {
+	t.Run("reads existing output", func(t *testing.T) {
+		w := &watcher{}
+		_, err := w.Write([]byte("a ready\nb ready"))
+		require.NoError(t, err)
+		waitForCount(t, w, "ready", 2, time.Second)
+	})
+
+	t.Run("waits across partial writes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := &watcher{}
+			done := make(chan struct{})
+			go func() {
+				synctest.Wait()
+				for _, chunk := range []string{"ready", " rea"} {
+					_, err := w.Write([]byte(chunk))
+					assert.NoError(t, err)
+					synctest.Wait()
+					select {
+					case <-done:
+						assert.Fail(t, "returned before the second occurrence")
+					default:
+					}
+				}
+				_, err := w.Write([]byte("dy"))
+				assert.NoError(t, err)
+			}()
+			waitForCount(t, w, "ready", 2, time.Second)
+			close(done)
+		})
+	})
 }
 
 // getPage fetches the console's page over base.
@@ -155,46 +204,11 @@ func configDir(t *testing.T, src string) string {
 	return dir
 }
 
-// runUntil runs dir's environment in the env scope, canceling once the
-// output contains until, and returns what the run produced.
-func runUntil(t *testing.T, dir, until string) (*watcher, error) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	w := &watcher{until: until, cancel: cancel}
-	err := Run(ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w})
-	return w, err
-}
-
-// runKeep runs dir's environment under scope with Keep set, canceling once
-// until appears in the output. Keep only skips teardown - Run still waits
-// for cancellation like a normal run.
-func runKeep(t *testing.T, dir string, scope config.Scope, until string) (*watcher, error) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	w := &watcher{until: until, cancel: cancel}
-	err := Run(ctx, Options{Dir: dir, Scope: scope, Keep: true, Events: w})
-	return w, err
-}
-
 // runEnv runs dir's environment in the env scope with no events sink, for a
 // case that only checks the returned error.
 func runEnv(t *testing.T, dir string) error {
 	t.Helper()
 	return Run(t.Context(), Options{Dir: dir, Scope: config.ScopeEnv})
-}
-
-// runAsync starts dir's environment in the background under ctx, and returns
-// the channel Run's error arrives on, for a case that must interact with the
-// environment while it is still up.
-func runAsync(t *testing.T, ctx context.Context, dir string, w *watcher) <-chan error {
-	t.Helper()
-	done := make(chan error, 1)
-	go func() {
-		done <- Run(ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w})
-	}()
-	return done
 }
 
 // TestMain points relay.Ref at relaytest.Tag for every test in this
@@ -206,6 +220,10 @@ func runAsync(t *testing.T, ctx context.Context, dir string, w *watcher) <-chan 
 // Setting this here, once, covers every test that calls Run() even
 // indirectly, not just the ones that remember to call requireRelay first.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "plugin" && os.Args[2] == "run" && os.Args[3] == "builtin" {
+		plugin.Serve(builtin.Provider())
+		return
+	}
 	_ = os.Setenv("KEVIN_RELAY_IMAGE", relaytest.Tag)
 	os.Exit(m.Run())
 }
@@ -669,9 +687,199 @@ func newUpRun(t *testing.T, plugin stepPlugin, routes routeTable, rl trafficRela
 		env:     step.Env{},
 		events:  io.Discard,
 		stepLog: slog.New(slog.DiscardHandler),
-		timings: &timingStore{},
 	}
 	r.store = session.NewStore()
 	require.NoError(t, r.registerScopeSteps(r.store))
 	return r
+}
+
+// configuredRun reads a real environment file but isolates step execution from
+// the plugin protocol and the container daemon.
+func configuredRun(t *testing.T, body string) (*run, *mockstepPlugin) {
+	t.Helper()
+	dir := configDir(t, proxyBlock(t)+"plugins: echo: cmd: \"unused\"\nenv: {}\n"+body)
+	file, err := config.Load(dir, "", nil)
+	require.NoError(t, err)
+	require.NoError(t, file.Validate(map[string]config.PluginSchemas{"echo": {Steps: map[string][]byte{"echo": []byte(`#Config: {...}`)}}}))
+	cfg, err := file.Config()
+	require.NoError(t, err)
+	plugin := newMockstepPlugin(t)
+	routes := newMockrouteTable(t)
+	routes.EXPECT().SetEgress(mock.Anything, mock.Anything).Return().Maybe()
+	routes.EXPECT().SetRoutes(mock.Anything, mock.Anything).Return().Maybe()
+	routes.EXPECT().ClearStep(mock.Anything).Return().Maybe()
+	r := &run{
+		cfg: cfg, scope: config.ScopeEnv, steps: cfg.Env,
+		plugins: map[string]stepPlugin{"echo": plugin}, proxy: routes,
+		relay: newMocktrafficRelay(t), store: session.NewStore(), events: io.Discard,
+		stepLog: slog.New(slog.DiscardHandler), project: statedir.For(dir, "").Vars(),
+		caps: map[string]launcher.Info{"echo": {Steps: []launcher.StepInfo{{Name: "echo", Down: true}}}},
+	}
+	require.NoError(t, r.registerScopeSteps(r.store))
+	return r, plugin
+}
+
+func TestMaxParallel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, plugin := configuredRun(t, `engine: max_parallel: 1
+env: {a: uses: "echo:echo", b: uses: "echo:echo", c: {uses: "echo:echo", needs: ["a", "b"]}}`)
+		entered := make(chan string, 3)
+		release := make(chan struct{})
+		plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+			entered <- req.Step
+			<-release
+			return step.Result{}, nil
+		}).Times(3)
+		done := make(chan error, 1)
+		go func() { done <- r.up(t.Context()) }()
+		first := <-entered
+		assert.Contains(t, []string{"a", "b"}, first)
+		synctest.Wait()
+		select {
+		case name := <-entered:
+			require.FailNowf(t, "steps overlap", "%s and %s", name, first)
+		default:
+		}
+		release <- struct{}{}
+		second := <-entered
+		assert.NotEqual(t, first, second)
+		assert.Contains(t, []string{"a", "b"}, second)
+		synctest.Wait()
+		select {
+		case name := <-entered:
+			require.FailNowf(t, "steps overlap", "%s and %s", name, second)
+		default:
+		}
+		release <- struct{}{}
+		assert.Equal(t, "c", <-entered)
+		release <- struct{}{}
+		require.NoError(t, <-done)
+	})
+}
+
+func TestDownRendering(t *testing.T) {
+	r, plugin := configuredRun(t, `env: {a: uses: "echo:echo", b: {uses: "echo:echo", needs: ["a"], with: message: "bye ${needs.a.out.greeting}"}}`)
+	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+		if req.Step == "a" {
+			return step.Result{Outputs: output.Map{"greeting": {String: "hi"}}}, nil
+		}
+		return step.Result{}, nil
+	}).Times(2)
+	plugin.EXPECT().Down(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.DownRequest, _ step.Events) error {
+		if req.Step == "b" {
+			assert.JSONEq(t, `{"message":"bye hi"}`, string(req.Config))
+		}
+		return nil
+	}).Times(2)
+	require.NoError(t, r.up(t.Context()))
+	require.NoError(t, r.down(t.Context()))
+}
+
+func TestProjectRendering(t *testing.T) {
+	r, plugin := configuredRun(t, `env: a: {uses: "echo:echo", with: message: "cert=${project.root_cert}"}`)
+	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+		assert.JSONEq(t, `{"message":`+strconv.Quote("cert="+statedir.ForUser().RootCert())+"}", string(req.Config))
+		return step.Result{}, nil
+	}).Once()
+	require.NoError(t, r.up(t.Context()))
+}
+
+func TestStepInputsOutputs(t *testing.T) {
+	r, plugin := configuredRun(t, `env: {a: {uses: "echo:echo", with: {message: "A", secret: "sh0uldb3hidden"}}, b: {uses: "echo:echo", needs: ["a"], with: message: "hello ${needs.a.out.greeting}"}}`)
+	r.caps["echo"] = launcher.Info{Steps: []launcher.StepInfo{{Name: "echo", Schema: []byte(`#Config: {message?: string, secret?: string @sensitive()}`)}}}
+	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).Return(step.Result{Outputs: output.Map{"greeting": {String: "hi"}}}, nil).Times(2)
+	require.NoError(t, r.up(t.Context()))
+	rows := r.store.Snapshot().Steps
+	require.Len(t, rows, 2)
+	assert.Equal(t, []session.Detail{{Label: "greeting", Value: "hi", Copyable: true}}, rows[0].Outputs)
+	assert.Equal(t, []session.Detail{{Label: "message", Value: "A", Copyable: true}, {Label: "secret", Value: "sh0uldb3hidden", Sensitive: true}}, rows[0].Inputs)
+	assert.Equal(t, []session.Detail{{Label: "message", Value: "hello hi", Copyable: true}}, rows[1].Inputs)
+	page := consolePage(t, r)
+	assert.Contains(t, page, `title="hello hi"`)
+	assert.Contains(t, page, `title="hi"`)
+	assert.Contains(t, page, ">secret<")
+	assert.NotContains(t, page, "sh0uldb3hidden")
+}
+
+func TestVariables(t *testing.T) {
+	r, plugin := configuredRun(t, `variables: {greeting: default: "bye", token: sensitive: true}
+env: a: {uses: "echo:echo", with: {message: "${vars.greeting}", export: token: "${vars.token}"}}`)
+	require.NoError(t, r.cfg.ResolveVariables(config.VariableInputs{Set: []string{"token=s3cr3t-token"}}))
+	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+		assert.JSONEq(t, `{"message":"bye","export":{"token":"s3cr3t-token"}}`, string(req.Config))
+		return step.Result{}, nil
+	}).Once()
+	require.NoError(t, r.up(t.Context()))
+	assert.Equal(t, []session.Detail{{Label: "export", Value: `{"token":"s3cr3t-token"}`, Sensitive: true}, {Label: "message", Value: "bye", Copyable: true}}, r.store.Snapshot().Steps[0].Inputs)
+	page := consolePage(t, r)
+	assert.Contains(t, page, `title="bye"`)
+	assert.Contains(t, page, ">export<")
+	assert.NotContains(t, page, "s3cr3t-token")
+}
+
+func TestRunScope(t *testing.T) {
+	r, plugin := configuredRun(t, `setup: trust: {uses: "echo:echo", with: message: "installing"}
+env: api: {uses: "echo:echo", with: message: "serving"}`)
+	r.scope = config.ScopeSetup
+	r.steps = r.cfg.Setup
+	r.store = session.NewStore()
+	require.NoError(t, r.registerScopeSteps(r.store))
+	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+		assert.Equal(t, "trust", req.Step)
+		assert.JSONEq(t, `{"message":"installing"}`, string(req.Config))
+		return step.Result{}, nil
+	}).Once()
+	require.NoError(t, r.up(t.Context()))
+}
+
+func TestRunFailure(t *testing.T) {
+	r, plugin := configuredRun(t, `env: {a: uses: "echo:echo", boom: {uses: "echo:echo", needs: ["a"]}, next: {uses: "echo:echo", needs: ["boom"]}}`)
+	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+		if req.Step == "boom" {
+			return step.Result{}, assert.AnError
+		}
+		assert.Equal(t, "a", req.Step)
+		return step.Result{}, nil
+	}).Times(2)
+	plugin.EXPECT().Down(mock.Anything, mock.MatchedBy(func(req step.DownRequest) bool { return req.Step == "a" }), mock.Anything).Return(nil).Once()
+	require.Error(t, r.up(t.Context()))
+	require.Error(t, r.finalStepErr())
+	require.NoError(t, r.down(t.Context()))
+	rows := r.store.Snapshot().Steps
+	assert.Equal(t, session.Removed, rows[0].State)
+	assert.Equal(t, session.Failed, rows[1].State)
+	assert.Equal(t, session.Skipped, rows[2].State)
+}
+
+func TestStepDetails(t *testing.T) {
+	r, plugin := configuredRun(t, `env: a: uses: "echo:echo"`)
+	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).Return(step.Result{Details: []step.Detail{{Label: "admin password", Value: output.Value{String: "hunter2"}, Copyable: true}}}, nil).Times(2)
+	require.NoError(t, r.up(t.Context()))
+	before := r.store.Snapshot().Steps[0].Details
+	require.Len(t, before, 1)
+	require.NoError(t, r.RerunStep(t.Context(), "a", false))
+	assert.Equal(t, before, r.store.Snapshot().Steps[0].Details)
+}
+
+func TestExportRendering(t *testing.T) {
+	r, plugin := configuredRun(t, `env: {a: uses: "echo:echo", b: {uses: "echo:echo", needs: ["a"], with: export: greeting: "${needs.a.out.greeting}"}}`)
+	r.caps["echo"] = launcher.Info{Steps: []launcher.StepInfo{{Name: "echo", Export: true}}}
+	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).Return(step.Result{Outputs: output.Map{"greeting": {String: "hi"}}}, nil).Times(2)
+	require.NoError(t, r.up(t.Context()))
+	plugin.EXPECT().Export(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.ExportRequest) (step.ExportResult, error) {
+		assert.Equal(t, "b", req.Step)
+		assert.JSONEq(t, `{"export":{"greeting":"hi"}}`, string(req.Config))
+		return step.ExportResult{Out: output.Map{"greeting": {String: "hi"}}}, nil
+	}).Once()
+	out, err := r.Export(t.Context(), "b")
+	require.NoError(t, err)
+	assert.Equal(t, "hi", out["greeting"].String)
+}
+
+func consolePage(t *testing.T, r *run) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	r.newMux(r.cfg, t.TempDir(), newEgressProxy(t), nil).ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	return recorder.Body.String()
 }

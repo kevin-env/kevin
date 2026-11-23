@@ -29,13 +29,13 @@ func requireDocker(t *testing.T) {
 func TestReapSkipsTheRelay(t *testing.T) {
 	requireDocker(t)
 
-	project := "kevin-reap-relay-test"
+	project := integrationName("kevin-reap-relay-test")
 	newTestNetwork(t, project)
 
 	relayName := "kevin-" + project + "-relay"
 	orphanName := "kevin-" + project + "-orphan"
 	for _, name := range []string{relayName, orphanName} {
-		t.Cleanup(func() { _ = dockerClient.Remove(context.WithoutCancel(t.Context()), name) })
+		t.Cleanup(func() { assert.NoError(t, dockerClient.Remove(context.WithoutCancel(t.Context()), name)) })
 	}
 
 	_, err := dockerClient.Run(t.Context(), container.RunSpec{
@@ -79,7 +79,7 @@ func TestReapSkipsTheRelay(t *testing.T) {
 func TestReapKeepsTheOtherScopeAlive(t *testing.T) {
 	requireDocker(t)
 
-	project := "kevin-reap-scope-test"
+	project := integrationName("kevin-reap-scope-test")
 	network := newTestNetwork(t, project)
 
 	dbName := "kevin-" + project + "-db"
@@ -134,7 +134,7 @@ func TestReapKeepsTheOtherScopeAlive(t *testing.T) {
 func TestReapRemovesNetworkWhenOtherScopeNeverRan(t *testing.T) {
 	requireDocker(t)
 
-	project := "kevin-reap-scope-unused-test"
+	project := integrationName("kevin-reap-scope-unused-test")
 	network := newTestNetwork(t, project)
 
 	cfg := &config.Config{Project: project}
@@ -150,11 +150,9 @@ func TestReapRemovesNetworkWhenOtherScopeNeverRan(t *testing.T) {
 func newTestNetwork(t *testing.T, project string) string {
 	t.Helper()
 	network := networkName(project)
+	t.Cleanup(func() { assert.NoError(t, dockerClient.NetworkRemove(context.WithoutCancel(t.Context()), network)) })
 	require.NoError(t, dockerClient.NetworkCreate(t.Context(), network, container.NetworkOptions{
 		Labels: map[string]string{container.LabelProject: project},
 	}))
-	t.Cleanup(func() {
-		_ = dockerClient.NetworkRemove(context.WithoutCancel(t.Context()), network)
-	})
 	return network
 }

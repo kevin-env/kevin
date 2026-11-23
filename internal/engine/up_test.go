@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -56,21 +59,23 @@ func TestPlanUp(t *testing.T) {
 
 func TestCallUp(t *testing.T) {
 	t.Run("an Up that outlives its timeout reports ErrStepTimeout", func(t *testing.T) {
-		plugin := newMockstepPlugin(t)
-		routes := newMockrouteTable(t)
-		r := newUpRun(t, plugin, routes, newMocktrafficRelay(t))
-		routes.EXPECT().SetEgress("a", []string(nil)).Return()
-		plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
-			func(ctx context.Context, _ step.UpRequest, _ step.Events) (step.Result, error) {
-				<-ctx.Done()
-				return step.Result{}, ctx.Err()
-			})
+		synctest.Test(t, func(t *testing.T) {
+			plugin := newMockstepPlugin(t)
+			routes := newMockrouteTable(t)
+			r := newUpRun(t, plugin, routes, newMocktrafficRelay(t))
+			routes.EXPECT().SetEgress("a", []string(nil)).Return()
+			plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+				func(ctx context.Context, _ step.UpRequest, _ step.Events) (step.Result, error) {
+					<-ctx.Done()
+					return step.Result{}, ctx.Err()
+				})
 
-		_, err := r.callUp(t.Context(), upPlan{name: "a", client: plugin, req: step.UpRequest{}, timeout: time.Millisecond}, time.Now())
+			_, err := r.callUp(t.Context(), upPlan{name: "a", client: plugin, req: step.UpRequest{}, timeout: time.Millisecond}, time.Now())
 
-		require.ErrorIs(t, err, session.ErrStepTimeout)
-		assert.Equal(t, session.Failed, r.store.Snapshot().Steps[0].State)
-		assert.Equal(t, []string{"a"}, r.state.Interrupted(), "Up ran, so shutdown calls Down")
+			require.ErrorIs(t, err, session.ErrStepTimeout)
+			assert.Equal(t, session.Failed, r.store.Snapshot().Steps[0].State)
+			assert.Equal(t, []string{"a"}, r.state.Interrupted(), "Up ran, so shutdown calls Down")
+		})
 	})
 
 	t.Run("a plugin error fails the step", func(t *testing.T) {
@@ -132,19 +137,21 @@ func TestCallUp(t *testing.T) {
 	})
 
 	t.Run("a Prepare that outlives the timeout reports ErrStepTimeout before Up", func(t *testing.T) {
-		plugin := newMockstepPlugin(t)
-		r := newUpRun(t, plugin, newMockrouteTable(t), newMocktrafficRelay(t))
-		r.caps = preparingCaps(nil)
-		plugin.EXPECT().Prepare(mock.Anything, mock.Anything).RunAndReturn(
-			func(ctx context.Context, _ step.UpRequest) (step.PrepareResult, error) {
-				<-ctx.Done()
-				return step.PrepareResult{}, ctx.Err()
-			})
+		synctest.Test(t, func(t *testing.T) {
+			plugin := newMockstepPlugin(t)
+			r := newUpRun(t, plugin, newMockrouteTable(t), newMocktrafficRelay(t))
+			r.caps = preparingCaps(nil)
+			plugin.EXPECT().Prepare(mock.Anything, mock.Anything).RunAndReturn(
+				func(ctx context.Context, _ step.UpRequest) (step.PrepareResult, error) {
+					<-ctx.Done()
+					return step.PrepareResult{}, ctx.Err()
+				})
 
-		_, err := r.callUp(t.Context(), upPlan{name: "a", ref: echoRef, client: plugin, timeout: time.Millisecond}, time.Now())
+			_, err := r.callUp(t.Context(), upPlan{name: "a", ref: echoRef, client: plugin, timeout: time.Millisecond}, time.Now())
 
-		require.ErrorIs(t, err, session.ErrStepTimeout)
-		assert.Empty(t, r.state.Interrupted(), "Up never ran, so shutdown calls no Down")
+			require.ErrorIs(t, err, session.ErrStepTimeout)
+			assert.Empty(t, r.state.Interrupted(), "Up never ran, so shutdown calls no Down")
+		})
 	})
 }
 
@@ -512,35 +519,37 @@ func TestUpStepEgress(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				plugin := newMockstepPlugin(t)
-				p := newEgressProxy(t)
-				p.SetRoutes("a", []proxy.Route{{Host: "old.example.com", Upstream: "localhost:80"}})
-				r := newUpRun(t, plugin, p, newMocktrafficRelay(t))
-				r.caps = preparingCaps(nil)
-				a := r.steps["a"]
-				a.Timeout = config.Timeout(tt.timeout)
-				r.steps["a"] = a
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				plugin.EXPECT().Prepare(mock.Anything, mock.Anything).Return(step.PrepareResult{EgressAllow: []string{"registry.example.com"}}, nil)
-				plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
-					func(ctx context.Context, _ step.UpRequest, _ step.Events) (step.Result, error) {
-						assert.True(t, p.EgressAllowed("registry.example.com"))
-						if tt.cancel {
-							cancel()
-						}
-						return step.Result{}, tt.up(ctx)
-					})
+				synctest.Test(t, func(t *testing.T) {
+					plugin := newMockstepPlugin(t)
+					p := newEgressProxy(t)
+					p.SetRoutes("a", []proxy.Route{{Host: "old.example.com", Upstream: "localhost:80"}})
+					r := newUpRun(t, plugin, p, newMocktrafficRelay(t))
+					r.caps = preparingCaps(nil)
+					a := r.steps["a"]
+					a.Timeout = config.Timeout(tt.timeout)
+					r.steps["a"] = a
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					plugin.EXPECT().Prepare(mock.Anything, mock.Anything).Return(step.PrepareResult{EgressAllow: []string{"registry.example.com"}}, nil)
+					plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+						func(ctx context.Context, _ step.UpRequest, _ step.Events) (step.Result, error) {
+							assert.True(t, p.EgressAllowed("registry.example.com"))
+							if tt.cancel {
+								cancel()
+							}
+							return step.Result{}, tt.up(ctx)
+						})
 
-				_, err := r.upStep(ctx, "a", nil)
+					_, err := r.upStep(ctx, "a", nil)
 
-				require.ErrorIs(t, err, tt.wantErr)
-				assert.Equal(t, tt.preserve, p.EgressAllowed("registry.example.com"))
-				_, routed := p.Lookup("old.example.com")
-				assert.False(t, routed)
-				if tt.preserve {
-					assert.Equal(t, []string{"a"}, r.state.Interrupted())
-				}
+					require.ErrorIs(t, err, tt.wantErr)
+					assert.Equal(t, tt.preserve, p.EgressAllowed("registry.example.com"))
+					_, routed := p.Lookup("old.example.com")
+					assert.False(t, routed)
+					if tt.preserve {
+						assert.Equal(t, []string{"a"}, r.state.Interrupted())
+					}
+				})
 			})
 		}
 	})
@@ -618,4 +627,34 @@ func newEgressProxy(t *testing.T, allow ...string) *proxy.Proxy {
 	p, err := proxy.New(authority, proxy.Options{Domain: "kevin.home", Deny: true, Allow: allow})
 	require.NoError(t, err)
 	return p
+}
+
+func TestStepTimeout(t *testing.T) {
+	for _, timeout := range []bool{true, false} {
+		t.Run(strconv.FormatBool(timeout), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, plugin := configuredRun(t, `env: {slow: {uses: "echo:echo", timeout: "50ms"}, next: {uses: "echo:echo", needs: ["slow"]}}`)
+				var events bytes.Buffer
+				r.events = &events
+				plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+					if timeout {
+						<-ctx.Done()
+						return step.Result{}, ctx.Err()
+					}
+					return step.Result{}, nil
+				}).Times(map[bool]int{true: 1, false: 2}[timeout])
+				plugin.EXPECT().Down(mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(map[bool]int{true: 1, false: 2}[timeout])
+				err := r.up(t.Context())
+				if timeout {
+					require.Error(t, err)
+					assert.Contains(t, events.String(), "timed out after 50ms; raise timeout in kevin.cue")
+					assert.NotContains(t, events.String(), "next             up")
+				} else {
+					require.NoError(t, err)
+				}
+				require.NoError(t, r.down(t.Context()))
+				assert.Contains(t, events.String(), "slow             removed")
+			})
+		})
+	}
 }

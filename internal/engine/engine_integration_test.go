@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -25,7 +24,6 @@ import (
 	"github.com/kevin-env/kevin/internal/relay/relaytest"
 	"github.com/kevin-env/kevin/internal/statedir"
 	"github.com/kevin-env/kevin/internal/step"
-	"github.com/kevin-env/kevin/internal/ui/mcpserver"
 	"github.com/kevin-env/kevin/plugin"
 )
 
@@ -37,51 +35,15 @@ func requireRelay(t *testing.T) {
 	relaytest.UseDevImage(t, plugin.EngineDocker)
 }
 
-func TestRun(t *testing.T) {
-	// "skips down for a step with no downer" proves that a step type reporting
-	// no Downer via Info never gets its Down RPC called during teardown.
-	// run.down emits "down" right before the RPC, and skips both the RPC and
-	// that line together for a step with no Downer - echo:probe implements no
-	// Down method, so if the skip didn't happen the plugin would return
-	// Unimplemented and Run would return a non-nil error.
-	t.Run("skips down for a step with no downer", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
-env: {
-	p: {uses: "echo:probe"}
-}
-`)
-		w, err := runUntil(t, dir, "p                ready")
-		require.NoError(t, err)
-
-		out := w.String()
-		assert.Contains(t, out, "p                ready", "the probe step must come up")
-		assert.NotContains(t, out, "p                down", "a step type with no Downer must never have Down called")
-	})
-
-	// "forwards plugin-declared details to the card" proves a step's
-	// with-block "details" reach the console: run.up emits "detail: <label>"
-	// right before calling AddStepDetail, for every entry in the Up result's
-	// Details field.
-	t.Run("forwards plugin-declared details to the card", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
-env: {
-	a: {uses: "echo:echo", with: details: [{label: "admin password", value: "hunter2", copyable: true}]}
-}
-`)
-		w, err := runUntil(t, dir, "a                ready")
-		require.NoError(t, err)
-
-		assert.Contains(t, w.String(), "a                detail: admin password")
-	})
-
+// TestRunPluginProtocol checks streamed events, provider configuration and type routing.
+//
+// Tier: integration.
+func TestRunPluginProtocol(t *testing.T) {
 	t.Run("renders progress and carries the environment", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
+		dir := protocolProject(t, `
 env: a: {uses: "echo:echo", with: {message: "A", delay: "10ms"}}
 `)
-		w, err := runUntil(t, dir, "a                ready")
+		w, err := runProtocolUntil(t, dir, "a                ready")
 		require.NoError(t, err)
 
 		assert.Contains(t, w.String(), "a                waiting", "a progress event must reach the output")
@@ -94,112 +56,80 @@ env: a: {uses: "echo:echo", with: {message: "A", delay: "10ms"}}
 		assert.FileExists(t, filepath.Join(dir, statedir.WorkspaceDir, statedir.CACertFile))
 	})
 
-	t.Run("uses the setup scope separately", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
-setup: trust: {uses: "echo:echo", with: message: "installing"}
-env:   api:   {uses: "echo:echo", with: message: "serving"}
+	t.Run("delivers provider config and metadata", func(t *testing.T) {
+		consoleAddr := freeAddr(t)
+		dir := protocolProject(t, `console: listen: "`+consoleAddr+`"
+variables: greeting: {}
+plugins: echo: config: greeting: "${vars.greeting}"
+env: a: {uses: "echo:echo", with: {message: "A", secret: "wire-secret", details: [{label: "wire detail", value: "visible detail"}]}}
 `)
-		w, err := runKeep(t, dir, config.ScopeSetup, fmt.Sprintf("%-16s %s", "trust", "ready"))
-		require.NoError(t, err)
-
-		out := w.String()
-		assert.NotContains(t, out, "removed", "Keep must leave the steps in place")
-
-		// A step's own log lines no longer reach the terminal (w) - they go
-		// to the console and the durable log file.
-		logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
-		require.NoError(t, err)
-		assert.Contains(t, string(logs), "installing", "the setup scope must run")
-		assert.NotContains(t, string(logs), "serving", "the env scope must not run")
-	})
-
-	// An empty scope has no step to wait on, but Keep and NoWait together -
-	// exactly what setup uses - must still let Run return with none.
-	t.Run("accepts an empty scope", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `env: {}`)
-		err := Run(t.Context(), Options{Dir: dir, Scope: config.ScopeEnv, Keep: true, NoWait: true})
-		require.NoError(t, err)
-	})
-
-	// setup relies on NoWait to bring its steps up and return without ever
-	// waiting for ctx - this proves that mechanism directly, with a ctx that
-	// is never canceled: if NoWait stopped skipping the wait, this would
-	// hang until the test times out. NoWait alone, with Keep unset, must
-	// still leave the step in place.
-	t.Run("returns immediately with NoWait", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
-env: a: {uses: "echo:echo", with: message: "A"}
-`)
+		ctx, cancel := context.WithCancel(t.Context())
 		w := &watcher{}
-		err := Run(t.Context(), Options{Dir: dir, Scope: config.ScopeEnv, NoWait: true, Events: w})
-		require.NoError(t, err)
-
-		assert.NotContains(t, w.String(), "removed", "NoWait implies Keep - it must leave the step in place")
-	})
-
-	// "tears down what came up when a step fails" proves a failed step no
-	// longer ends the session on its own: Run only tears down once the
-	// caller cancels ctx (here, once the test has seen boom's failure land),
-	// and it still removes what came up and never lets a skipped dependent
-	// run.
-	t.Run("tears down what came up when a step fails", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
-env: {
-	a:    {uses: "echo:echo", with: message: "A"}
-	boom: {uses: "echo:echo", needs: ["a"], with: fail: true}
-	next: {uses: "echo:echo", needs: ["boom"], with: message: "never"}
-}
-`)
-
-		w, err := runUntil(t, dir, "boom             failed:")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "failure requested by configuration")
-
-		out := w.String()
-		assert.Contains(t, out, "a                removed", "the engine must remove the step that came up")
-		assert.NotContains(t, out, "next             up", "a step after the failure must not run")
-		assert.NotContains(t, out, "boom             removed", "a step that failed on its own is left to its plugin")
-	})
-
-	t.Run("delivers the plugin config before any step runs", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
-plugins: echo: config: greeting: "hello"
-env: a: {uses: "echo:echo", with: message: "A"}
-`)
-
-		_, err := runUntil(t, dir, "a                ready")
-		require.NoError(t, err)
-
-		// A step's own log lines no longer reach the terminal (w) - they go
-		// to the console and the durable log file. Read the file to confirm
-		// the config still reached the step before it ran.
+		done := make(chan error, 1)
+		go func() {
+			done <- runProtocol(t, ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w, Vars: []string{"greeting=hello"}})
+		}()
+		t.Cleanup(func() { cancel(); assert.NoError(t, <-done) })
+		waitForCount(t, w, "a                ready", 1, time.Minute)
+		page := getPage(t, &http.Client{Timeout: time.Minute}, "http://"+consoleAddr)
+		assert.Contains(t, page, "visible detail")
+		assert.Contains(t, w.String(), "a                detail: wire detail")
+		assert.Contains(t, page, ">secret<")
+		assert.NotContains(t, page, "wire-secret")
 		logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
 		require.NoError(t, err)
-		assert.Contains(t, string(logs), "provider greeting: hello",
-			"the engine must deliver the plugin config before the step runs")
+		assert.Contains(t, string(logs), "provider greeting: hello")
 	})
 
 	t.Run("routes two step types of one plugin to one process", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
+		dir := protocolProject(t, `
 env: {
 	ok:   {uses: "echo:echo", with: message: "OK"}
-	boom: {uses: "echo:fail", needs: ["ok"]}
+	probe: {uses: "echo:probe", needs: ["ok"]}
+	boom: {uses: "echo:fail", needs: ["probe"]}
+ next: {uses: "echo:echo", needs: ["boom"]}
+
 }
 `)
-		w, err := runUntil(t, dir, "boom             failed:")
+		w, err := runProtocolUntil(t, dir, "boom             failed:")
 		require.Error(t, err, "the fail step type must fail Up")
 		assert.Contains(t, err.Error(), "the fail step always fails, on purpose",
 			"the step's human-facing message must reach the terminal instead of its raw error chain")
 
 		out := w.String()
+		assert.Contains(t, out, "probe            ready")
+		assert.NotContains(t, out, "probe            down")
+		assert.Contains(t, out, "ok               removed")
+		assert.NotContains(t, out, "boom             removed")
+		assert.NotContains(t, out, "next             up")
 		assert.Contains(t, out, fmt.Sprintf("%-16s %s", "ok", "ready"),
 			"the echo step type must come up in the same run as the fail step type")
+	})
+	t.Run("NoWait leaves a populated scope", func(t *testing.T) {
+		dir := protocolProject(t, `env: a: uses: "echo:echo"`)
+		w := &watcher{}
+		require.NoError(t, runProtocol(t, t.Context(), Options{Dir: dir, Scope: config.ScopeEnv, NoWait: true, Events: w}))
+		assert.Contains(t, w.String(), "a                ready")
+		assert.NotContains(t, w.String(), "removed")
+	})
+	t.Run("Keep leaves a populated setup scope", func(t *testing.T) {
+		dir := protocolProject(t, `setup: trust: uses: "echo:echo"
+env: api: uses: "echo:echo"`)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		w := &watcher{until: "trust            ready", cancel: cancel}
+		require.NoError(t, runProtocol(t, ctx, Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, Events: w}))
+		assert.Contains(t, w.String(), "trust            ready")
+		assert.NotContains(t, w.String(), "api              up")
+		assert.NotContains(t, w.String(), "removed")
+	})
+	t.Run("publishes the relay to the project template scope", func(t *testing.T) {
+		dir := protocolProject(t, `env: a: {uses: "echo:echo", with: message: "relay=${project.relay}"}`)
+		_, err := runProtocolUntil(t, dir, "a                ready")
+		require.NoError(t, err)
+		logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
+		require.NoError(t, err)
+		assert.Contains(t, string(logs), "relay=127.0.0.2")
 	})
 }
 
@@ -207,15 +137,14 @@ env: {
 // Up when the run is canceled gets a Down with no outputs, because it may have
 // made resources that Up never reported.
 func TestRunRemovesAStepThatWasInUpAtCancellation(t *testing.T) {
-	requireRelay(t)
-	dir := project(t, `
+	dir := protocolProject(t, `
 env: {
 	a:    {uses: "echo:echo", with: message: "A"}
 	slow: {uses: "echo:echo", needs: ["a"], with: {message: "S", delay: "1h"}}
 }
 `)
 
-	w, err := runUntil(t, dir, fmt.Sprintf("%-16s %s", "slow", "waiting"))
+	w, err := runProtocolUntil(t, dir, fmt.Sprintf("%-16s %s", "slow", "waiting"))
 	require.NoError(t, err)
 
 	out := w.String()
@@ -226,45 +155,30 @@ env: {
 	assert.Contains(t, string(logs), "removing slow")
 }
 
-func TestStepTimeout(t *testing.T) {
-	requireRelay(t)
-
-	t.Run("fails a step whose Up outlives it and removes it at shutdown", func(t *testing.T) {
-		dir := project(t, `
-env: {
-	slow: {uses: "echo:echo", timeout: "50ms", with: {message: "S", delay: "1h"}}
-	next: {uses: "echo:echo", needs: ["slow"], with: message: "never"}
-}
-`)
-		w, _ := runUntil(t, dir, "slow             failed:")
-
-		out := w.String()
-		assert.Contains(t, out, "timed out after 50ms; raise timeout in kevin.cue")
-		assert.NotContains(t, out, "next             up", "a dependent of a timed-out step must not start")
-		assert.Contains(t, out, "slow             removed", "the cut-off step must get a Down")
-	})
-
-	t.Run("leaves a step that finishes in time alone", func(t *testing.T) {
-		dir := project(t, `
-env: ok: {uses: "echo:echo", timeout: "1m", with: message: "A"}
-`)
-		w, err := runUntil(t, dir, "ok               ready")
-		require.NoError(t, err)
-		assert.NotContains(t, w.String(), "failed:")
-	})
-}
-
 // TestRunCrossScopeNeeds covers an env step's needs naming a setup-scope
 // step via the "setup.<name>" prefix, resolved through Export rather than
 // Up - and each way that resolution can fail.
 func TestRunCrossScopeNeeds(t *testing.T) {
+	t.Run("delivers setup exports to Up", func(t *testing.T) {
+		dir := protocolProject(t, `
+setup: cluster: {uses: "echo:echo", with: {export: {greeting: "from-setup", password: "hunter2"}, export_sensitive: ["password"]}}
+env: app: {uses: "echo:echo", needs: ["setup.cluster"]}
+`)
+		_, err := runProtocolUntil(t, dir, fmt.Sprintf("%-16s %s", "app", "ready"))
+		require.NoError(t, err)
+
+		logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
+		require.NoError(t, err)
+		assert.Contains(t, string(logs), "saw setup.cluster: map[export_calls:1 greeting:from-setup password:[REDACTED]]")
+		assert.NotContains(t, string(logs), "hunter2")
+	})
+
 	t.Run("renders a setup step's own with block before exporting it", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
+		dir := protocolProject(t, `
 setup: cluster: {uses: "echo:echo", with: export: cert: "${project.root_cert}"}
 env:   app:     {uses: "echo:echo", needs: ["setup.cluster"], with: message: "${setup.cluster.out.cert}"}
 `)
-		w, err := runUntil(t, dir, fmt.Sprintf("%-16s %s", "app", "ready"))
+		w, err := runProtocolUntil(t, dir, fmt.Sprintf("%-16s %s", "app", "ready"))
 		require.NoError(t, err)
 		assert.Contains(t, w.String(), fmt.Sprintf("%-16s %s", "app", "ready"))
 
@@ -275,8 +189,7 @@ env:   app:     {uses: "echo:echo", needs: ["setup.cluster"], with: message: "${
 	})
 
 	t.Run("memoizes Export across concurrent consumers of the same setup step", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
+		dir := protocolProject(t, `
 setup: cluster: {uses: "echo:echo", with: export: greeting: "from-setup"}
 env: {
 	app1: {uses: "echo:echo", needs: ["setup.cluster"], with: message: "calls=${setup.cluster.out.export_calls}"}
@@ -284,7 +197,7 @@ env: {
 	join: {uses: "echo:echo", needs: ["app1", "app2"]}
 }
 `)
-		w, err := runUntil(t, dir, fmt.Sprintf("%-16s %s", "join", "ready"))
+		w, err := runProtocolUntil(t, dir, fmt.Sprintf("%-16s %s", "join", "ready"))
 		require.NoError(t, err)
 		assert.Contains(t, w.String(), fmt.Sprintf("%-16s %s", "join", "ready"))
 
@@ -305,11 +218,11 @@ env: {
 	})
 
 	t.Run("a setup step with no Exporter fails", func(t *testing.T) {
-		dir := project(t, `
+		dir := protocolProject(t, `
 setup: cluster: {uses: "echo:probe"}
 env:   app:     {uses: "echo:echo", needs: ["setup.cluster"]}
 `)
-		w, err := runUntil(t, dir, fmt.Sprintf("%-16s %s", "app", "failed:"))
+		w, err := runProtocolUntil(t, dir, fmt.Sprintf("%-16s %s", "app", "failed:"))
 		require.Error(t, err)
 		assert.Contains(t, w.String(), "does not implement export")
 	})
@@ -323,19 +236,49 @@ env:   app:     {uses: "echo:echo", needs: ["setup.cluster"]}
 // this on every exit path.
 func TestRunLeavesTheRelayForAStillLiveOtherScope(t *testing.T) {
 	requireRelay(t)
+	name := integrationName("relay-persist")
 	dir := project(t, `
-project: "engine-relay-persist-test"
+project: "`+name+`"
 setup: cluster: {uses: "echo:echo"}
 `)
-	t.Cleanup(func() {
-		_ = dockerClient.Remove(context.WithoutCancel(t.Context()), "kevin-engine-relay-persist-test-relay")
-		_ = dockerClient.NetworkRemove(context.WithoutCancel(t.Context()), networkName("engine-relay-persist-test"))
-	})
 
 	require.NoError(t, Run(t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
 
-	_, err := dockerClient.Inspect(t.Context(), "kevin-engine-relay-persist-test-relay")
+	_, err := dockerClient.Inspect(t.Context(), "kevin-"+name+"-relay")
 	require.NoError(t, err, "kevin setup's relay must survive once the setup process exits")
+	require.NoError(t, Teardown(t.Context(), Options{Dir: dir}))
+	_, err = dockerClient.Inspect(t.Context(), "kevin-"+name+"-relay")
+	require.ErrorIs(t, err, container.ErrNotFound, "Teardown must remove the setup relay")
+	_, err = dockerClient.NetworkGateway(t.Context(), networkName(name))
+	assert.ErrorIs(t, err, container.ErrNotFound, "Teardown must remove the setup network")
+}
+
+// TestTeardownRemovesEveryContainerOfTheSetupScope proves Teardown leaves
+// nothing labeled with the project behind once a kept setup scope held
+// container steps, not just the relay and the network.
+func TestTeardownRemovesEveryContainerOfTheSetupScope(t *testing.T) {
+	requireRelay(t)
+	name := integrationName("setup-teardown")
+	dir := project(t, `
+project: "`+name+`"
+setup: {
+	web:   {uses: "builtin:container", with: {image: "busybox:stable", cmd: ["sleep", "300"]}}
+	probe: {uses: "builtin:container", needs: ["web"], with: {image: "busybox:stable", cmd: ["sleep", "300"]}}
+}
+`)
+	t.Cleanup(func() { assert.NoError(t, Teardown(context.WithoutCancel(t.Context()), Options{Dir: dir})) })
+
+	require.NoError(t, Run(t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
+	for _, stepName := range []string{"web", "probe"} {
+		names, err := dockerClient.ListByLabel(t.Context(), container.LabelURN, container.URNLabel(name, config.ScopeSetup.String(), stepName))
+		require.NoError(t, err)
+		require.Len(t, names, 1, "the kept setup scope must leave %s running", stepName)
+	}
+
+	require.NoError(t, Teardown(t.Context(), Options{Dir: dir}))
+	names, err := dockerClient.ListByLabel(t.Context(), container.LabelProject, name)
+	require.NoError(t, err)
+	assert.Empty(t, names, "Teardown must remove the step containers and the relay")
 }
 
 // TestTeardownResolvesSameScopeNeeds proves Teardown backfills a setup
@@ -344,168 +287,19 @@ setup: cluster: {uses: "echo:echo"}
 // block still renders during its own Down - Teardown never calls Up, so
 // nothing else would populate it.
 func TestTeardownResolvesSameScopeNeeds(t *testing.T) {
-	dir := project(t, `
+	dir := protocolProject(t, `
 setup: {
 	cluster: {uses: "echo:echo", with: {outputs: greeting: "from-cluster", export: greeting: "from-cluster"}}
 	app:     {uses: "echo:echo", needs: ["cluster"], with: message: "${needs.cluster.out.greeting}"}
 }
 `)
-	require.NoError(t, Run(t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
-	require.NoError(t, Teardown(t.Context(), Options{Dir: dir}))
+	require.NoError(t, runProtocol(t, t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
+	require.NoError(t, Teardown(t.Context(), Options{Dir: dir, Runtime: localRuntime{}}))
 
 	logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
 	require.NoError(t, err)
 	assert.Contains(t, string(logs), "from-cluster",
 		"app's Down must render needs.cluster.out.greeting, not fail or see it empty")
-}
-
-// TestRunAppliesMaxParallelFromConfig proves engine.max_parallel in
-// kevin.cue reaches the DAG walk: two independent steps that would normally
-// overlap must instead run one after the other.
-func TestRunAppliesMaxParallelFromConfig(t *testing.T) {
-	requireRelay(t)
-
-	dir := project(t, `
-engine: max_parallel: 1
-env: {
-	a: {uses: "echo:echo", with: delay: "300ms"}
-	b: {uses: "echo:echo", with: delay: "300ms"}
-	c: {uses: "echo:echo", needs: ["a", "b"]}
-}
-`)
-
-	start := time.Now()
-	_, err := runUntil(t, dir, "c                ready")
-	require.NoError(t, err)
-	assert.GreaterOrEqual(t, time.Since(start), 550*time.Millisecond,
-		"max_parallel: 1 must serialize a and b instead of overlapping their delays")
-}
-
-// TestRunRendersNeedsTemplatesBeforeDown proves down renders a step's with
-// block against upstream outputs exactly like up does, rather than sending
-// the plugin the raw "${needs...}" template string.
-func TestRunRendersNeedsTemplatesBeforeDown(t *testing.T) {
-	requireRelay(t)
-	dir := project(t, `
-env: {
-	a: {uses: "echo:echo", with: {message: "A", outputs: greeting: "hi"}}
-	b: {uses: "echo:echo", needs: ["a"], with: message: "bye ${needs.a.out.greeting}"}
-}
-`)
-	w, err := runUntil(t, dir, "b                ready")
-	require.NoError(t, err)
-	assert.Contains(t, w.String(), "b                removed")
-
-	// A step's own log lines go to the durable log file, not the terminal.
-	logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
-	require.NoError(t, err)
-	assert.Contains(t, string(logs), "bye hi",
-		"Down must receive the rendered value, not the raw needs.* template")
-}
-
-// TestRunRendersProjectTemplates proves a with block can read the
-// project.* CEL scope, alongside needs.*, and that it resolves to the
-// real host path kevin's own ca.RootCertPath computes - not a stand-in
-// or the literal template.
-func TestRunRendersProjectTemplates(t *testing.T) {
-	requireRelay(t)
-	dir := project(t, `
-env: {
-	a: {uses: "echo:echo", with: message: "cert=${project.root_cert}"}
-}
-`)
-	_, err := runUntil(t, dir, "a                ready")
-	require.NoError(t, err)
-
-	logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
-	require.NoError(t, err)
-	assert.Contains(t, string(logs), "cert="+statedir.ForUser().RootCert(),
-		"Up must receive the rendered value, not the raw project.* template")
-}
-
-// TestRunProjectRelayIsPopulated proves project.relay renders to the
-// project's relay container's own address, not an empty string or the
-// literal template.
-func TestRunProjectRelayIsPopulated(t *testing.T) {
-	requireRelay(t)
-	dir := project(t, `
-env: {
-	a: {uses: "echo:echo", with: message: "relay=${project.relay}"}
-}
-`)
-	_, err := runUntil(t, dir, "a                ready")
-	require.NoError(t, err)
-
-	logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
-	require.NoError(t, err)
-	assert.Regexp(t, `relay=\S+`, string(logs),
-		"project.relay must render to the relay container's own address, not go empty")
-	assert.NotContains(t, string(logs), "${project.relay}",
-		"Up must receive the rendered value, not the raw project.* template")
-}
-
-// TestRunExportStepRendersNeedsTemplates proves export_step renders a
-// step's with block against upstream outputs, rather than sending the
-// plugin the raw "${needs...}" template string.
-func TestRunExportStepRendersNeedsTemplates(t *testing.T) {
-	requireRelay(t)
-	dir := project(t, `
-env: {
-	a: {uses: "echo:echo", with: outputs: greeting: "hi"}
-	b: {uses: "echo:echo", needs: ["a"], with: export: greeting: "${needs.a.out.greeting}"}
-}
-`)
-	w := &watcher{}
-	addrCh := make(chan string, 1)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	done := make(chan error, 1)
-	go func() {
-		done <- Run(ctx, Options{
-			Dir: dir, Scope: config.ScopeEnv, Events: w,
-			OnEnvironment: func(env step.Env) { addrCh <- env.ConsoleAddr },
-		})
-	}()
-
-	var addr string
-	select {
-	case addr = <-addrCh:
-	case <-time.After(3 * time.Minute):
-		t.Fatal("timed out waiting for the environment address")
-	}
-	waitForCount(t, w, "b                ready", 1, 5*time.Second)
-
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
-	sess, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
-		Endpoint: "http://" + addr + mcpserver.Path,
-	}, nil)
-	require.NoError(t, err)
-	defer func() { _ = sess.Close() }()
-
-	result, err := sess.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      "export_step",
-		Arguments: map[string]string{"name": "b"},
-	})
-	require.NoError(t, err)
-	require.False(t, result.IsError, "%v", result.Content)
-
-	out, ok := result.StructuredContent.(map[string]any)
-	require.True(t, ok, "expected structured content, got %#v", result.StructuredContent)
-	rows, ok := out["out"].([]any)
-	require.True(t, ok, "expected an out array, got %#v", out["out"])
-
-	var greeting any
-	for _, r := range rows {
-		row, _ := r.(map[string]any)
-		if row["label"] == "greeting" {
-			greeting = row["value"]
-		}
-	}
-	assert.Equal(t, "hi", greeting, "export_step must receive the rendered value, not the raw needs.* template")
-
-	cancel()
-	require.NoError(t, <-done)
 }
 
 // TestRunRerunReExecutesAStepAndFillsInSkippedDependents proves the
@@ -517,10 +311,8 @@ env: {
 // sweeps the skipped dependent back in, attempting it again rather than
 // leaving it stuck on the original failure.
 func TestRunRerunReExecutesAStepAndFillsInSkippedDependents(t *testing.T) {
-	requireRelay(t)
-
 	consoleAddr := freeAddr(t)
-	dir := project(t, `
+	dir := protocolProject(t, `
 console: listen: "`+consoleAddr+`"
 env: {
 	a:    {uses: "echo:echo", with: message: "A"}
@@ -532,7 +324,7 @@ env: {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	w := &watcher{}
-	done := runAsync(t, ctx, dir, w)
+	done := runProtocolAsync(t, ctx, dir, w)
 
 	waitForCount(t, w, "boom             failed:", 1, 30*time.Second)
 
@@ -561,10 +353,8 @@ env: {
 // output for anything - not just the still-running step - and marked its
 // target Skipped instead of actually rerunning it.
 func TestRunRerunWhileAnotherStepIsStillUp(t *testing.T) {
-	requireRelay(t)
-
 	consoleAddr := freeAddr(t)
-	dir := project(t, `
+	dir := protocolProject(t, `
 console: listen: "`+consoleAddr+`"
 env: {
 	a:    {uses: "echo:echo", with: message: "A"}
@@ -576,7 +366,7 @@ env: {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	w := &watcher{}
-	done := runAsync(t, ctx, dir, w)
+	done := runProtocolAsync(t, ctx, dir, w)
 
 	// hold is now blocked inside its own 3s Up call - the walk that used to
 	// be the only source of r.completed has not returned yet.
@@ -590,158 +380,29 @@ env: {
 	<-done //nolint:errcheck // the exit error after cancel is not under test
 }
 
-// TestRunRerunDoesNotDuplicateAStepsCardDetails proves upStep's
-// ClearStepDetails call keeps a rerun from piling a second copy of a step's
-// detail rows onto the first - a step's Up can only republish what is still
-// true, it has no way to say a prior row no longer applies. A direct rerun
-// runs its target regardless of idempotence, so this needs no idempotent
-// step type to exercise.
-func TestRunRerunDoesNotDuplicateAStepsCardDetails(t *testing.T) {
+// TestRunRemovesAnOrphanContainer proves reap finds a container a crashed
+// plugin left behind by its labels alone, and removes it.
+func TestRunRemovesAnOrphanContainer(t *testing.T) {
 	requireRelay(t)
 
-	consoleAddr := freeAddr(t)
+	name := integrationName("reap")
 	dir := project(t, `
-console: listen: "`+consoleAddr+`"
-env: {
-	a: {uses: "echo:echo", with: details: [{label: "admin password", value: "hunter2", copyable: true}]}
-}
-`)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	w := &watcher{}
-	done := runAsync(t, ctx, dir, w)
-
-	waitForCount(t, w, "a                ready", 1, 30*time.Second)
-
-	client := &http.Client{Timeout: time.Minute}
-	consoleURL := "http://" + consoleAddr
-
-	page := getPage(t, client, consoleURL)
-	before := strings.Count(page, "hunter2")
-	assert.Positive(t, before, "the detail row must appear on the card at least once")
-
-	postRerun(t, client, consoleURL, "a", false)
-	waitForCount(t, w, "a                ready", 2, 5*time.Second)
-
-	page = getPage(t, client, consoleURL)
-	assert.Equal(t, before, strings.Count(page, "hunter2"),
-		"a rerun must not pile a second copy of the same detail row onto the card")
-
-	cancel()
-	require.NoError(t, <-done)
-}
-
-// TestRunPopulatesStepInputsAndOutputs proves a step's resolved with block
-// and published outputs reach the console's detail dialog: b's rendered
-// with value (not the raw "${needs...}" template) and a's published output
-// both show up on the page. It also proves a's "secret" field - a plain
-// literal with no "${needs...}" marker to trace, but declared @sensitive()
-// in echo's schema.cue - is still redacted, closing the gap
-// expr.Template.Sensitive alone can't: nothing to trace a literal back to.
-func TestRunPopulatesStepInputsAndOutputs(t *testing.T) {
-	requireRelay(t)
-
-	consoleAddr := freeAddr(t)
-	dir := project(t, `
-console: listen: "`+consoleAddr+`"
-env: {
-	a: {uses: "echo:echo", with: {message: "A", secret: "sh0uldb3hidden", outputs: greeting: "hi"}}
-	b: {uses: "echo:echo", needs: ["a"], with: message: "hello ${needs.a.out.greeting}"}
-}
-`)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	w := &watcher{}
-	done := runAsync(t, ctx, dir, w)
-
-	waitForCount(t, w, "b                ready", 1, 30*time.Second)
-
-	client := &http.Client{Timeout: time.Minute}
-	page := getPage(t, client, "http://"+consoleAddr)
-
-	assert.Contains(t, page, ">greeting<", "a's outputs panel must show its published output's key")
-	assert.Contains(t, page, `title="hi"`, "a's outputs panel must show its published output's value")
-	assert.Contains(t, page, ">message<", "b's inputs panel must show its with block's field name")
-	assert.Contains(t, page, `title="hello hi"`,
-		"b's inputs panel must show the rendered with value, not the raw needs.* template")
-	assert.Contains(t, page, ">secret<", "a's inputs panel must still show the field's label")
-	assert.NotContains(t, page, "sh0uldb3hidden",
-		"a schema-declared @sensitive() field must be redacted even as a literal with no marker to trace")
-
-	cancel()
-	require.NoError(t, <-done)
-}
-
-// TestRunResolvesVariables proves a declared variables: entry reaches
-// "${vars.<name>}" in a with block, sourced from Options.Vars (the "--var"
-// equivalent), and that a field referencing a variable variables: marks
-// sensitive is redacted in the console even though the field itself
-// carries no schema-level @sensitive() attribute of its own.
-func TestRunResolvesVariables(t *testing.T) {
-	requireRelay(t)
-
-	consoleAddr := freeAddr(t)
-	dir := project(t, `
-console: listen: "`+consoleAddr+`"
-variables: {
-	greeting: default: "bye"
-	token: sensitive: true
-}
-env: {
-	a: {uses: "echo:echo", with: {message: "${vars.greeting}", export: token: "${vars.token}"}}
-}
-`)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	w := &watcher{}
-	done := make(chan error, 1)
-	go func() {
-		done <- Run(ctx, Options{
-			Dir: dir, Scope: config.ScopeEnv, Events: w,
-			Vars: []string{"token=s3cr3t-token"},
-		})
-	}()
-
-	waitForCount(t, w, "a                ready", 1, 30*time.Second)
-
-	client := &http.Client{Timeout: time.Minute}
-	page := getPage(t, client, "http://"+consoleAddr)
-
-	assert.Contains(t, page, `title="bye"`, "the message field must show vars.greeting's declared default")
-	assert.Contains(t, page, ">export<", "the export field's label must still show")
-	assert.NotContains(t, page, "s3cr3t-token",
-		"a field referencing a sensitive variable must be redacted, even with no @sensitive() of its own")
-
-	cancel()
-	require.NoError(t, <-done)
-}
-
-// TestRunRemovesAnOrphanContainerAndTheNetwork proves reap finds a container
-// a crashed plugin left behind by its labels alone, and removes it along
-// with the project's network.
-func TestRunRemovesAnOrphanContainerAndTheNetwork(t *testing.T) {
-	requireRelay(t)
-
-	dir := project(t, `
-project: "kevin-reap-test"
+project: "`+name+`"
 env: {}
 `)
 
-	orphan := "kevin-reap-test-orphan"
+	orphan := "kevin-" + name + "-orphan"
+	t.Cleanup(func() { assert.NoError(t, dockerClient.Remove(context.WithoutCancel(t.Context()), orphan)) })
 	_, err := dockerClient.Run(t.Context(), container.RunSpec{
 		Image: "busybox:stable",
 		Name:  orphan,
 		Cmd:   []string{"sleep", "300"},
 		Labels: map[string]string{
-			container.LabelProject: "kevin-reap-test",
-			container.LabelURN:     container.URNLabel("kevin-reap-test", config.ScopeEnv.String(), "orphan"),
+			container.LabelProject: name,
+			container.LabelURN:     container.URNLabel(name, config.ScopeEnv.String(), "orphan"),
 		},
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = dockerClient.Remove(context.WithoutCancel(t.Context()), orphan) })
 
 	// The environment is announced after the reap, so canceling there ends
 	// the run without a clock racing the relay start.
@@ -755,7 +416,7 @@ env: {}
 		OnEnvironment: func(step.Env) { cancel() },
 	}))
 
-	names, err := dockerClient.ListByLabel(t.Context(), container.LabelProject, "kevin-reap-test")
+	names, err := dockerClient.ListByLabel(t.Context(), container.LabelProject, name)
 	require.NoError(t, err)
 	assert.Empty(t, names, "the orphan must be gone")
 
@@ -775,7 +436,7 @@ func TestRunRemovesTheNetworkWhenRelayFailsToStart(t *testing.T) {
 	requireDocker(t)
 	t.Setenv(relay.ImageEnvVar, "INVALID/UPPERCASE:tag")
 
-	const projectName = "kevin-run-removes-network-on-relay-failure-test"
+	projectName := integrationName("relay-failure")
 	dir := project(t, `
 project: "`+projectName+`"
 env: a: {uses: "echo:echo", with: message: "A"}
@@ -804,9 +465,11 @@ func TestRunStopsTheRelayWhenStartupFailsAfterwards(t *testing.T) {
 	bin, err := echoPlugin()
 	require.NoError(t, err)
 
-	const projectName = "kevin-run-stops-relay-on-later-failure-test"
+	projectName := integrationName("console-failure")
 	_, gatewayPort, err := net.SplitHostPort(freeAddr(t))
 	require.NoError(t, err)
+	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
+	removeProject(t, projectName)
 	dir := configDir(t, "plugins: echo: cmd: "+strconv.Quote(bin)+"\n"+
 		"project: "+strconv.Quote(projectName)+"\n"+
 		"proxy: {listen: "+strconv.Quote(freeAddr(t))+", gateway_port: "+gatewayPort+", egress: deny: true}\n"+
@@ -829,7 +492,8 @@ func TestStartProxyGatewayPort(t *testing.T) {
 	t.Run("uses the requested port", func(t *testing.T) {
 		requireDocker(t)
 
-		cfg := &config.Config{Project: "kevin-gwport-pin-test", Dir: t.TempDir()}
+		t.Setenv(statedir.UserStateDirEnv, t.TempDir())
+		cfg := &config.Config{Project: integrationName("gwport"), Dir: t.TempDir()}
 		_, authority, err := prepare(t.Context(), cfg, dockerClient)
 		require.NoError(t, err)
 		network := networkName(cfg.Project)
@@ -866,7 +530,7 @@ func TestStartProxyGatewayPort(t *testing.T) {
 // Tier: integration.
 func TestRunRejectsInvalidPluginConfiguration(t *testing.T) {
 	t.Run("rejects config the plugin schema does not allow", func(t *testing.T) {
-		dir := project(t, `
+		dir := protocolProject(t, `
 env: a: {uses: "echo:echo", with: nonsense: true}
 `)
 

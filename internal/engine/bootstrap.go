@@ -18,7 +18,7 @@ import (
 type host struct {
 	load.Loaded
 
-	Runtime   hostRuntime
+	Runtime   Runtime
 	Workspace string
 
 	// Events is where step output goes, resolved from [Options.Events].
@@ -40,9 +40,13 @@ func bootstrap(ctx context.Context, opts Options) (*host, error) {
 		loaded.Close()
 		return nil, err
 	}
+	rt := opts.Runtime
+	if rt == nil {
+		rt = engines.For(opts.Engine)
+	}
 	return &host{
 		Loaded:    loaded,
-		Runtime:   engines.For(opts.Engine),
+		Runtime:   rt,
 		Workspace: statedir.For(loaded.Config.Dir, loaded.Config.Name).Workspace(),
 		Events:    eventsWriter(opts, live),
 		live:      live,

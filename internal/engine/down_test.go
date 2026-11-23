@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -13,6 +14,43 @@ import (
 	"github.com/kevin-env/kevin/internal/run/session"
 	"github.com/kevin-env/kevin/internal/step"
 )
+
+func TestDownOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, plugin := configuredRun(t, `env: {
+			a: uses: "echo:echo"
+			b: {uses: "echo:echo", needs: ["a"]}
+			c: {uses: "echo:echo", needs: ["a"]}
+			d: {uses: "echo:echo", needs: ["b", "c"]}
+		}`)
+		plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).Return(step.Result{}, nil).Times(4)
+		entered := make(chan string, 4)
+		release := make(chan struct{})
+		plugin.EXPECT().Down(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, req step.DownRequest, _ step.Events) error {
+				entered <- req.Step
+				<-release
+				return nil
+			}).Times(4)
+
+		require.NoError(t, r.up(t.Context()))
+		done := make(chan error, 1)
+		go func() { done <- r.down(t.Context()) }()
+		assert.Equal(t, "d", <-entered)
+		synctest.Wait()
+		assert.Empty(t, entered)
+		release <- struct{}{}
+		first, second := <-entered, <-entered
+		assert.ElementsMatch(t, []string{"b", "c"}, []string{first, second})
+		release <- struct{}{}
+		synctest.Wait()
+		assert.Empty(t, entered)
+		release <- struct{}{}
+		assert.Equal(t, "a", <-entered)
+		release <- struct{}{}
+		require.NoError(t, <-done)
+	})
+}
 
 func TestDownStep(t *testing.T) {
 	newDownRun := func(t *testing.T, plugin stepPlugin, routes routeTable, down bool) *run {
@@ -100,10 +138,14 @@ func TestDownStep(t *testing.T) {
 		routes := newMockrouteTable(t)
 		r := newDownRun(t, newMockstepPlugin(t), routes, false)
 		routes.EXPECT().ClearStep("a").Return()
+		w := &watcher{}
+		r.events = w
 
 		_, err := r.downStep(t.Context(), "a", nil, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, session.Removed, stateOf(r))
+		assert.NotContains(t, w.String(), "a                down")
+		assert.NotContains(t, w.String(), "a                removed")
 	})
 }

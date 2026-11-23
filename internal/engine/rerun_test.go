@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -90,23 +91,25 @@ func TestShutdownDrainsRerun(t *testing.T) {
 }
 
 func TestShutdownDrainTimeout(t *testing.T) {
-	for _, keep := range []bool{false, true} {
-		r := newUpRun(t, newMockstepPlugin(t), newMockrouteTable(t), newMocktrafficRelay(t))
-		rt := &reapRuntime{}
-		r.runtime = rt
-		release, err := r.reruns.admit()
-		require.NoError(t, err)
-		deadline, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-		err = r.drainAndShutdown(deadline, newMocktrafficRelay(t), keep)
-		cancel()
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.ErrorContains(t, err, "cleanup incomplete")
-		assert.False(t, rt.networkRem)
-		_, err = r.Rerun(t.Context(), api.RerunRequest{Step: "a"})
-		require.ErrorIs(t, err, session.ErrShuttingDown)
-		release()
-		<-r.reruns.stop()
-	}
+	synctest.Test(t, func(t *testing.T) {
+		for _, keep := range []bool{false, true} {
+			r := newUpRun(t, newMockstepPlugin(t), newMockrouteTable(t), newMocktrafficRelay(t))
+			rt := &reapRuntime{}
+			r.runtime = rt
+			release, err := r.reruns.admit()
+			require.NoError(t, err)
+			deadline, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+			err = r.drainAndShutdown(deadline, newMocktrafficRelay(t), keep)
+			cancel()
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.ErrorContains(t, err, "cleanup incomplete")
+			assert.False(t, rt.networkRem)
+			_, err = r.Rerun(t.Context(), api.RerunRequest{Step: "a"})
+			require.ErrorIs(t, err, session.ErrShuttingDown)
+			release()
+			<-r.reruns.stop()
+		}
+	})
 }
 
 func TestRerunCanceledBeforeWalk(t *testing.T) {

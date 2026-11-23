@@ -93,6 +93,12 @@ type Options struct {
 	// environment file configures.
 	Engine step.Engine
 
+	// Runtime overrides the container runtime. Nil selects Engine.
+	Runtime Runtime
+
+	// StartRelay starts the traffic relay. Nil uses relay.Start.
+	StartRelay func(context.Context, container.Containers, relay.Options) (Relay, error)
+
 	// Scope selects which DAG to run: config.ScopeSetup or config.ScopeEnv.
 	Scope config.Scope
 
@@ -329,8 +335,16 @@ type relayStart struct {
 }
 
 // startRelay starts the relay.
-func startRelay(ctx context.Context, rt container.Containers, cfg *config.Config, start relayStart) (*relay.Relay, error) {
-	rl, err := relay.Start(ctx, rt, relay.Options{
+//
+//nolint:ireturn // The caller supplies the relay implementation through Options.StartRelay.
+func (opts Options) startRelay(ctx context.Context, rt container.Containers, cfg *config.Config, start relayStart) (Relay, error) {
+	starter := opts.StartRelay
+	if starter == nil {
+		starter = func(ctx context.Context, rt container.Containers, opts relay.Options) (Relay, error) {
+			return relay.Start(ctx, rt, opts)
+		}
+	}
+	rl, err := starter(ctx, rt, relay.Options{
 		Project:       cfg.Project,
 		Network:       networkName(cfg.Project),
 		Domain:        cfg.Domain,
@@ -627,7 +641,7 @@ func (r *run) graph() *dag.Graph {
 // services are the servers and relay a running session owns.
 type services struct {
 	proxy *proxyServer
-	relay *relay.Relay
+	relay Relay
 	web   *consoleServer
 }
 
@@ -661,7 +675,7 @@ func (r *run) startServices(ctx context.Context, h *host, opts Options, p prepar
 	}()
 	log.Ctx(ctx).Info("proxy listening", "addr", server.addr)
 
-	rl, err := startRelay(ctx, h.Runtime, cfg, relayStart{ProxyAddr: server.addr, Scope: opts.Scope, Authority: p.Authority})
+	rl, err := opts.startRelay(ctx, h.Runtime, cfg, relayStart{ProxyAddr: server.addr, Scope: opts.Scope, Authority: p.Authority})
 	if err != nil {
 		return nil, err
 	}

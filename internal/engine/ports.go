@@ -37,6 +37,15 @@ type trafficRelay interface {
 	Close() error
 }
 
+// Relay is a running traffic relay and its published endpoints.
+type Relay interface {
+	trafficRelay
+	Addr() string
+	ProxyEndpoint() string
+	SOCKS5Addr() string
+	SOCKS5UDPAddrs() map[int]string
+}
+
 // gatewayLookup is what the proxy needs of the container engine: the
 // gateway address of the project network.
 type gatewayLookup interface {
@@ -58,15 +67,15 @@ type projectRuntime interface {
 	NetworkRemove(ctx context.Context, name string) error
 }
 
-// hostRuntime is what bootstrap hands to Run, Teardown and PlanCommand.
-type hostRuntime interface {
+// Runtime is the container engine used by Run, Teardown and PlanCommand.
+type Runtime interface {
 	networkPreparer
 	gatewayLookup
 	projectRuntime
 }
 
 var (
-	_ hostRuntime  = container.Runtime(nil)
+	_ Runtime      = container.Runtime(nil)
 	_ stepPlugin   = (*launcher.Client)(nil)
 	_ routeTable   = (*proxy.Proxy)(nil)
 	_ trafficRelay = (*relay.Relay)(nil)

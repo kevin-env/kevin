@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,31 +14,20 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/container"
 	"github.com/kevin-env/kevin/internal/container/docker"
-	"github.com/kevin-env/kevin/internal/pki/ca"
 	"github.com/kevin-env/kevin/internal/relay"
 	"github.com/kevin-env/kevin/internal/statedir"
 	"github.com/kevin-env/kevin/internal/step"
 )
-
-// newTestAuthority builds a fresh project authority for a test - relay.Start
-// mints the control channel's certificates off it.
-func newTestAuthority(t *testing.T) *ca.CA {
-	t.Helper()
-	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
-	t.Setenv(statedir.ProjectStateDirEnv, t.TempDir())
-
-	m := ca.NewManager("cwd", "", "demo", ca.Options{})
-	authority, err := m.LoadOrGenerateIntermediate()
-	require.NoError(t, err)
-	return authority
-}
 
 // RelaySuite runs a full engine.Run against a real docker daemon.
 //
@@ -88,6 +76,8 @@ func (w *integrationWatcher) Write(p []byte) (int, error) {
 // step, and returns the project directory.
 func (s *RelaySuite) writeRelayProject(project string) string {
 	t := s.T()
+	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
+	removeProject(t, project)
 	dir := t.TempDir()
 	src := proxyBlock(t) + `plugins: echo: cmd: ` + strconv.Quote(s.echoPlugin) + `
 project: ` + strconv.Quote(project) + `
@@ -102,7 +92,7 @@ env: web: {uses: "echo:echo", with: message: "hi"}
 // survives after the run ends.
 func (s *RelaySuite) TestRunStartsRelayAndCleansUpEveryResource() {
 	t := s.T()
-	const project = "kevin-it-super"
+	project := integrationName("super")
 	dir := s.writeRelayProject(project)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -130,56 +120,102 @@ func (s *RelaySuite) TestRunStartsRelayAndCleansUpEveryResource() {
 	s.Require().ErrorIs(err, container.ErrNotFound, "the network must be gone once the run ends")
 }
 
-// TestReapLeavesALiveRelayInPlace extends TestReapSkipsTheRelay to the live
-// case: a real relay container runs, and a real reap call must not remove
-// it while it still serves the session.
-func (s *RelaySuite) TestReapLeavesALiveRelayInPlace() {
-	t := s.T()
-	ctx := t.Context()
-	const project = "kevin-it-super-reap"
-	network := networkName(project)
+// TestRunCleansUpDependentContainers checks the engine's teardown against Docker.
+//
+// Tier: integration.
+func TestRunCleansUpDependentContainers(t *testing.T) {
+	requireRelay(t)
+	name := integrationName("cleanup")
+	dir := project(t, `
+project: "`+name+`"
+env: {
+	web: {uses: "builtin:container", with: {image: "busybox:stable", cmd: ["sleep", "300"]}}
+	probe: {uses: "builtin:container", needs: ["web"], with: {image: "busybox:stable", cmd: ["sleep", "300"]}}
+}
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	ready := make(chan struct{})
+	w := &integrationWatcher{until: "probe            ready", cancel: func() { close(ready) }}
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = Run(ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
-	s.Require().NoError(dockerClient.NetworkCreate(ctx, network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: project},
-	}))
-	t.Cleanup(func() { _ = dockerClient.NetworkRemove(context.WithoutCancel(context.Background()), network) })
+	select {
+	case <-ready:
+	case <-done:
+		t.Fatalf("run ended before probe was ready: %v", runErr)
+	case <-ctx.Done():
+		t.Fatalf("waiting for probe: %v", ctx.Err())
+	}
 
-	rl, err := relay.Start(ctx, dockerClient, relay.Options{
-		Project:   project,
-		Network:   network,
-		Domain:    "kevin.home",
-		ProxyAddr: "127.0.0.1:18080",
-		Image:     relay.Ref(""),
-		Authority: newTestAuthority(t),
-	})
-	s.Require().NoError(err)
-	t.Cleanup(func() { _ = rl.Close() })
+	ids := make([]string, 0, 3)
+	for _, stepName := range []string{"web", "probe"} {
+		names, err := dockerClient.ListByLabel(ctx, container.LabelURN, container.URNLabel(name, config.ScopeEnv.String(), stepName))
+		require.NoError(t, err)
+		require.Len(t, names, 1, "expected one container for %s", stepName)
+		info, err := dockerClient.Inspect(ctx, names[0])
+		require.NoError(t, err)
+		require.True(t, info.Running, "%s must be running before teardown", stepName)
+		require.NotEmpty(t, info.ID)
+		ids = append(ids, info.ID)
+	}
+	info, err := dockerClient.Inspect(ctx, "kevin-"+name+"-relay")
+	require.NoError(t, err)
+	require.True(t, info.Running)
+	require.NotEmpty(t, info.ID)
+	ids = append(ids, info.ID)
 
-	orphanName := "kevin-" + project + "-orphan"
-	_, err = dockerClient.Run(ctx, container.RunSpec{
-		Image: "busybox:stable",
-		Name:  orphanName,
-		Cmd:   []string{"sleep", "300"},
-		Labels: map[string]string{
-			container.LabelProject: project,
-		},
-	})
-	s.Require().NoError(err)
-	t.Cleanup(func() { _ = dockerClient.Remove(context.WithoutCancel(context.Background()), orphanName) })
+	cancel()
+	<-done
+	require.NoError(t, runErr)
+	for _, id := range ids {
+		_, inspectErr := dockerClient.Inspect(t.Context(), id)
+		require.ErrorIs(t, inspectErr, container.ErrNotFound, "container %s must be removed", id)
+	}
+	containers, err := dockerClient.ListByLabel(t.Context(), container.LabelProject, name)
+	require.NoError(t, err)
+	assert.Empty(t, containers)
+	_, err = dockerClient.NetworkGateway(t.Context(), networkName(name))
+	assert.ErrorIs(t, err, container.ErrNotFound)
+}
 
-	// reap also removes the network of the project. The relay still joins it
-	// here, unlike the normal flow where the caller closes the relay first,
-	// so this call reports an error on that step. The container-level
-	// assertions below are what this test proves.
-	r := &run{cfg: &config.Config{Project: project}, runtime: dockerClient, events: io.Discard}
-	_ = r.reap(ctx)
+// TestUDPRelayPoolExhaustionFailsTheStep checks that a real relay's refusal
+// propagates through the engine to the dependent step's failure.
+//
+// Tier: integration.
+func TestUDPRelayPoolExhaustionFailsTheStep(t *testing.T) {
+	requireRelay(t)
+	t.Setenv(relay.UDPPoolSizeEnvVar, "1")
+	t.Setenv(relay.UDPHostPortsEnvVar, "")
+	dir := project(t, `
+env: {
+	one: {
+		uses: "builtin:container"
+		with: {image: "busybox:stable", cmd: ["sleep", "300"], expose: echo: {port: 5000, protocol: "udp", relay: true}}
+	}
+	two: {
+		uses: "builtin:container"
+		needs: ["one"]
+		with: {image: "busybox:stable", cmd: ["sleep", "300"], expose: echo: {port: 5000, protocol: "udp", relay: true}}
+	}
+}
+`)
 
-	relayName := "kevin-" + project + "-relay"
-	_, err = dockerClient.Inspect(ctx, relayName)
-	s.Require().NoError(err, "reap must leave a live relay container in place")
-
-	_, err = dockerClient.Inspect(ctx, orphanName)
-	s.Require().ErrorIs(err, container.ErrNotFound, "reap must still remove an orphan that carries no role")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	w := &integrationWatcher{}
+	err := Run(ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w, NoWait: true})
+	require.ErrorContains(t, err, "relay refused associate")
+	assert.Contains(t, w.buf.String(), "one              ready", "run error: %v", err)
+	assert.Contains(t, w.buf.String(), "two              failed: local forward for echo")
+	assert.Contains(t, w.buf.String(), "relay refused associate")
 }
 
 // echoPlugin is the path of the compiled echo plugin, built once.
@@ -209,13 +245,14 @@ func buildEchoPlugin() (string, error) {
 // removal/recreate race.
 func project(t *testing.T, body string) string {
 	t.Helper()
+	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
 	bin, err := echoPlugin()
 	require.NoError(t, err)
 
 	dir := t.TempDir()
 	src := "plugins: echo: cmd: " + strconv.Quote(bin) + "\n" + proxyBlock(t)
 	if !strings.Contains(body, "project:") {
-		name := config.SlugName(t.Name()) + "-" + filepath.Base(dir)
+		name := integrationName(config.SlugName(t.Name()))
 		src += "project: " + strconv.Quote(name) + "\n"
 		removeProject(t, name)
 	} else if m := projectField.FindStringSubmatch(body); m != nil {
@@ -230,16 +267,52 @@ func project(t *testing.T, body string) string {
 var projectField = regexp.MustCompile(`(?m)^\s*project:\s*"([^"]+)"`)
 
 // removeProject removes, when t ends, the containers and the network that a
-// run with Keep leaves behind for the project called name. A failure is
-// ignored: the run may have removed them already.
+// run with Keep leaves behind for the project called name.
 func removeProject(t *testing.T, name string) {
 	t.Helper()
 	t.Cleanup(func() {
 		ctx := context.WithoutCancel(t.Context())
-		containers, _ := dockerClient.ListByLabel(ctx, container.LabelProject, name)
+		containers, err := dockerClient.ListByLabel(ctx, container.LabelProject, name)
+		assert.NoError(t, err)
 		for _, container := range containers {
-			_ = dockerClient.Remove(ctx, container)
+			assert.NoError(t, dockerClient.Remove(ctx, container))
 		}
-		_ = dockerClient.NetworkRemove(ctx, networkName(name))
+		assert.NoError(t, dockerClient.NetworkRemove(ctx, networkName(name)))
 	})
 }
+
+// protocolProject needs a real plugin process, but creates no daemon resources.
+func protocolProject(t *testing.T, body string) string {
+	t.Helper()
+	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
+	bin, err := echoPlugin()
+	require.NoError(t, err)
+	return configDir(t, proxyBlock(t)+"plugins: echo: cmd: "+strconv.Quote(bin)+"\n"+body)
+}
+
+func runProtocolUntil(t *testing.T, dir, until string) (*watcher, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w := &watcher{until: until, cancel: cancel}
+	err := runProtocol(t, ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w})
+	return w, err
+}
+
+func runProtocol(t *testing.T, ctx context.Context, opts Options) error {
+	t.Helper()
+	rl := localRelay{newMocktrafficRelay(t)}
+	rl.EXPECT().Close().Return(nil).Maybe()
+	opts.Runtime = localRuntime{}
+	opts.StartRelay = func(context.Context, container.Containers, relay.Options) (Relay, error) { return rl, nil }
+	return Run(ctx, opts)
+}
+
+func runProtocolAsync(t *testing.T, ctx context.Context, dir string, w *watcher) <-chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- runProtocol(t, ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w}) }()
+	return done
+}
+
+func integrationName(prefix string) string { return prefix + "-" + uuid.NewString()[:8] }

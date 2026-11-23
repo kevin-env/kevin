@@ -15,10 +15,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestStartWatch checks filesystem notifications against a real plugin process.
+//
+// Tier: integration.
 func TestStartWatch(t *testing.T) {
 	t.Run("reruns a watched step and its dependent", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
+		dir := protocolProject(t, `
 env: {
 	a: {uses: "echo:echo", watch: ["src"], with: message: "A"}
 	p: {uses: "echo:probe", needs: ["a"]}
@@ -29,7 +31,7 @@ env: {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		w := &watcher{}
-		done := runAsync(t, ctx, dir, w)
+		done := runProtocolAsync(t, ctx, dir, w)
 		waitForCount(t, w, "p                ready", 1, 30*time.Second)
 
 		// The watcher starts just after bring-up, so keep editing until a
@@ -48,8 +50,7 @@ env: {
 	})
 
 	t.Run("a change during a rerun causes one more rerun", func(t *testing.T) {
-		requireRelay(t)
-		dir := project(t, `
+		dir := protocolProject(t, `
 env: a: {uses: "echo:echo", watch: ["src"], with: {message: "A", delay: "1s"}}
 `)
 		require.NoError(t, os.Mkdir(filepath.Join(dir, "src"), 0o750))
@@ -57,7 +58,7 @@ env: a: {uses: "echo:echo", watch: ["src"], with: {message: "A", delay: "1s"}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		w := &watcher{}
-		done := runAsync(t, ctx, dir, w)
+		done := runProtocolAsync(t, ctx, dir, w)
 		waitForCount(t, w, "a                ready", 1, 30*time.Second)
 		// The watcher starts once Up returns, after the step's delay.
 		time.Sleep(1500 * time.Millisecond)
