@@ -18,10 +18,10 @@ import (
 // the way a real run does, and returns its address. The proxy signs its leaf
 // certificates with authority and reaches the internet the way the host does,
 // through the proxy variables of the test process when it has them.
-func startKevinProxy(t *testing.T, authority *ca.CA, domain string) string {
+func startKevinProxy(t *testing.T, authority *ca.CA) string {
 	t.Helper()
 
-	p, err := proxy.New(authority, proxy.Options{Domain: domain})
+	p, err := proxy.New(authority, proxy.Options{Domain: "kevin.home"})
 	require.NoError(t, err)
 
 	var lc net.ListenConfig

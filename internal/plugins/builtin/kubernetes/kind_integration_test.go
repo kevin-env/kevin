@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -27,11 +28,6 @@ import (
 	"github.com/kevin-env/kevin/plugin"
 )
 
-// kindProject names every docker and kind resource that this suite creates.
-// The name stays unique, so the suite never collides with a developer's own
-// cluster or with another suite.
-const kindProject = "kevin-it-kind"
-
 // kindDomain is the environment domain that CoreDNS forwards to the relay.
 const kindDomain = "kevin.home"
 
@@ -46,12 +42,14 @@ const kindStepName = "cluster"
 type KindSuite struct {
 	suite.Suite
 
-	network     string
-	workspace   string
-	caPEM       string
-	relay       *relay.Relay
-	clusterName string
-	up          *plugin.Result
+	project       string
+	network       string
+	workspace     string
+	caPEM         string
+	relay         *relay.Relay
+	clusterName   string
+	up            *plugin.Result
+	allDir, cpDir string
 }
 
 func TestKindSuite(t *testing.T) {
@@ -63,18 +61,25 @@ func TestKindSuite(t *testing.T) {
 // suite.
 func (s *KindSuite) SetupSuite() {
 	t := s.T()
+	s.project = integrationProject("kind")
+	s.workspace = t.TempDir()
+	s.clusterName = s.project + "-cluster"
+	s.allDir, s.cpDir = t.TempDir(), t.TempDir()
 	requireDocker(t)
 	relaytest.UseDevImage(t, plugin.EngineDocker)
 
-	s.network = "kevin-" + kindProject
-	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: kindProject},
-	}))
-
+	requireKind(t)
+	s.Require().NoError(os.WriteFile(filepath.Join(s.allDir, "all.txt"), []byte("from the host"), 0o600))
+	s.Require().NoError(os.WriteFile(filepath.Join(s.cpDir, "cp.txt"), []byte("control plane only"), 0o600))
 	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
 	t.Setenv(statedir.ProjectStateDirEnv, t.TempDir())
+	t.Cleanup(func() { s.cleanup(t) })
+	s.network = "kevin-" + s.project
+	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{
+		Labels: map[string]string{container.LabelProject: s.project},
+	}))
 
-	m := ca.NewManager("cwd", "", kindProject, ca.Options{})
+	m := ca.NewManager("cwd", "", s.project, ca.Options{})
 	_, err := m.LoadOrGenerateRoot()
 	s.Require().NoError(err)
 	intermediate, err := m.LoadOrGenerateIntermediate()
@@ -82,63 +87,72 @@ func (s *KindSuite) SetupSuite() {
 	s.caPEM = intermediate.RootPEM()
 
 	r, err := relay.Start(t.Context(), dockerClient, relay.Options{
-		Project:   kindProject,
+		Project:   s.project,
 		Network:   s.network,
 		Domain:    kindDomain,
-		ProxyAddr: "127.0.0.1:18080",
+		ProxyAddr: startKevinProxy(t, intermediate),
 		Image:     relay.Ref(""),
 		Authority: intermediate,
 	})
 	s.Require().NoError(err)
 	s.relay = r
 
-	requireKind(t)
-	s.workspace = t.TempDir()
-
-	res, err := upWithRetry(t, &plugin.UpRequest{
+	res, err := upLogged(t, &plugin.UpRequest{
 		Step: kindStepName,
 		Env: plugin.Env{
-			Project:   kindProject,
+			Project:   s.project,
 			Workspace: s.workspace,
 			Network:   s.network,
 			CAPath:    statedir.ForUser().RootCert(),
 			Domain:    kindDomain,
 			Relay:     s.relay.Addr(),
 		},
-		Config: withDefaults(t, `{"driver":"kind","expose":{"apiserver":{"address":"kubernetes.default.svc:443"}}}`),
+		Config: withDefaults(t, s.configJSON()),
 	})
 	s.Require().NoError(err, "Up must create the cluster")
 	s.up = res
 	s.clusterName = res.Outputs["name"].Reveal()
 }
 
-// TearDownSuite removes the cluster, the relay, and the network, even when an
+// cleanup removes the cluster, the relay, and the network, even when an
 // earlier removal failed.
-func (s *KindSuite) TearDownSuite() {
-	t := s.T()
-	ctx := context.WithoutCancel(context.Background())
+//
+//nolint:testifylint // cleanup must attempt every resource after an error
+func (s *KindSuite) cleanup(t *testing.T) {
+	t.Helper()
+	ctx := context.WithoutCancel(t.Context())
+	assert.NoError(t, os.RemoveAll(filepath.Join(s.workspace, "kubeconfig")))
 
-	downErr := typed(Step{}).Down(t.Context(), &plugin.DownRequest{
+	downErr := typed(Step{}).Down(ctx, &plugin.DownRequest{
 		Step:   kindStepName,
-		Env:    plugin.Env{Project: kindProject, Workspace: s.workspace},
+		Env:    plugin.Env{Project: s.project, Workspace: s.workspace},
 		Config: withDefaults(t, `{"driver":"kind"}`),
 	}, &capture{})
-	s.NoError(downErr, "Down must remove the cluster without error")
+	assert.NoError(t, downErr, "Down must remove the cluster without error")
+	if downErr == nil && s.up != nil {
+		for node := range strings.SplitSeq(s.up.Outputs["nodes"].Reveal(), ",") {
+			_, err := dockerClient.Inspect(ctx, node)
+			assert.ErrorIs(t, err, container.ErrNotFound, "node %s must be removed by Down", node)
+		}
+	}
 	if downErr != nil {
 		// Down failed. A leaked cluster holds gigabytes, so remove it
 		// directly as a last resort.
 		_ = kindcmd.New(command.Default).Delete(ctx, kindcmd.DeleteSpec{Name: s.clusterName}, io.Discard)
 	}
 
-	if list, err := kindcmd.New(command.Default).GetClusters(ctx); s.NoError(err) {
-		s.NotContains(list, s.clusterName,
+	if list, err := kindcmd.New(command.Default).GetClusters(ctx); assert.NoError(t, err) {
+		assert.NotContains(t, list, s.clusterName,
 			"the cluster must not appear in the kind cluster list after Down")
 	}
 
 	if s.relay != nil {
-		s.NoError(s.relay.Close())
+		assert.NoError(t, s.relay.Close())
 	}
-	s.NoError(dockerClient.NetworkRemove(ctx, s.network))
+	assert.NoError(t, dockerClient.Remove(ctx, "kevin-"+s.project+"-relay"))
+	if s.network != "" {
+		assert.NoError(t, dockerClient.NetworkRemove(ctx, s.network))
+	}
 }
 
 // controlPlaneNode returns the container name of the control plane node of
@@ -219,8 +233,8 @@ func (s *KindSuite) TestNodeDNSPointsAtRelay() {
 
 // TestContainersReportOnePerNode proves that Up populates Containers with
 // one entry per node, each carrying the cluster's real pod and service
-// CIDRs read from kubeadm-config, and the control-plane node's Name
-// carrying its kevin.node label - the actual kubectl round trip
+// CIDRs read from kubeadm-config, and each node's Name carrying its
+// kevin.node label - the actual kubectl round trip
 // capture.go's unit tests can't exercise without a live cluster.
 func (s *KindSuite) TestContainersReportOnePerNode() {
 	t := s.T()
@@ -230,12 +244,23 @@ func (s *KindSuite) TestContainersReportOnePerNode() {
 	s.Require().NoError(err)
 
 	s.Require().Len(s.up.Containers, len(nodeList))
+	names := make(map[string]string, len(s.up.Containers))
 	for _, c := range s.up.Containers {
 		s.NotEmpty(c.NetnsPath)
 		s.Equal(wantCIDRs, c.ExcludeCIDRs)
+		names[c.ID] = c.Name
 	}
-	s.Equal(controlPlaneNodeName, s.up.Containers[0].Name,
-		"the suite cluster has one node, the control plane, whose Name must carry its kevin.node label")
+	wantNames := make(map[string]string, len(nodeList))
+	for _, node := range nodeList {
+		info, inspectErr := dockerClient.Inspect(t.Context(), node)
+		s.Require().NoError(inspectErr)
+		name := "worker"
+		if node == s.controlPlaneNode() {
+			name = controlPlaneNodeName
+		}
+		wantNames[info.ID] = name
+	}
+	s.Equal(wantNames, names, "each container must carry its own kevin.node label")
 }
 
 // TestNodeTrustsTheKevinRoot proves that Up installs the kevin root
@@ -292,104 +317,62 @@ func (s *KindSuite) TestUpReusesAnExistingClusterWithMatchingConfig() {
 	before, err := kindcmd.New(command.Default).GetNodes(t.Context(), s.clusterName, nil)
 	s.Require().NoError(err)
 
+	beforeInfo, err := dockerClient.Inspect(t.Context(), before[0])
+	s.Require().NoError(err)
 	out := &capture{}
 	res, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{
 		Step: kindStepName,
 		Env: plugin.Env{
-			Project:   kindProject,
+			Project:   s.project,
 			Workspace: s.workspace,
 			Network:   s.network,
 			CAPath:    statedir.ForUser().RootCert(),
 			Domain:    kindDomain,
 			Relay:     s.relay.Addr(),
 		},
-		Config: withDefaults(t, `{"driver":"kind","expose":{"apiserver":{"address":"kubernetes.default.svc:443"}}}`),
+		Config: withDefaults(t, s.configJSON()),
 	}, out)
 	s.Require().NoError(err)
 
 	after, err := kindcmd.New(command.Default).GetNodes(t.Context(), s.clusterName, nil)
 	s.Require().NoError(err)
 	s.ElementsMatch(before, after, "reusing the cluster must not destroy and recreate its nodes")
+	afterInfo, err := dockerClient.Inspect(t.Context(), after[0])
+	s.Require().NoError(err)
+	s.Equal(beforeInfo.ID, afterInfo.ID)
+	corefile, err := s.kindDriver().Kubectl(t.Context(), "-n", "kube-system", "get", "configmap", "coredns", "-o", "jsonpath={.data.Corefile}")
+	s.Require().NoError(err)
+	s.Equal(1, strings.Count(corefile, kindDomain+":53 {"), "reuse must replace the zone, not duplicate it")
+	s.TestNodeTrustsTheKevinRoot()
+	s.TestContainerdAnswersAfterTheRestart()
 	s.Equal(res.Outputs["name"].Reveal(), s.clusterName)
 	s.Contains(strings.Join(out.stdout, "\n"), "reusing cluster")
 }
 
-// TestUpIsIdempotent proves that a second patch of CoreDNS and a second
-// install of the trust certificate succeed against the running cluster.
-//
-// reuseOrCreateCluster only skips the delete-then-create - it still runs
-// finishClusterSetup (CoreDNS patch, trust CA install) every time, so those
-// two must tolerate running twice against a cluster that already has them
-// applied. This calls them directly rather than through a second Up, to
-// isolate the check from TestUpReusesAnExistingClusterWithMatchingConfig's
-// own assertions.
-func (s *KindSuite) TestUpIsIdempotent() {
-	t := s.T()
-	ctx := t.Context()
-
-	allNodes, err := kindcmd.New(command.Default).GetNodes(ctx, s.clusterName, nil)
-	s.Require().NoError(err)
-
-	s.Require().NoError(patchCoreDNS(ctx, s.kindDriver(), allNodes, kindDomain, s.relay.Addr(), &capture{}),
-		"a second patch must not fail")
-	s.Require().NoError(s.kindDriver().TrustCA(ctx, allNodes, s.caPEM, &capture{}),
-		"a second install must not fail")
-
-	out, err := s.kindDriver().Kubectl(ctx, "-n", "kube-system", "get", "configmap", "coredns",
-		"-o", "jsonpath={.data.Corefile}")
-	s.Require().NoError(err)
-	s.Equal(1, strings.Count(out, kindDomain+":53 {"), "a second patch must replace the zone, not add a second one")
-}
-
-// upWithRetry runs Up up to three times and returns its result. A busy host
-// makes a cluster start fail at
-// random: kubeadm gives up on a slow control plane, or etcd times out. Every
-// driver removes a stale cluster before it creates one, so each attempt
-// starts clean. The log of every failed attempt includes the tool's own
-// output.
-func upWithRetry(t *testing.T, req *plugin.UpRequest) (*plugin.Result, error) {
+// upLogged runs Up once and includes subprocess diagnostics on failure.
+func upLogged(t *testing.T, req *plugin.UpRequest) (*plugin.Result, error) {
 	t.Helper()
-	var (
-		res *plugin.Result
-		out *capture
-		err error
-	)
-	for attempt := 1; attempt <= 3; attempt++ {
-		out = &capture{}
-		res, err = typed(Step{}).Up(t.Context(), req, out)
-		if err == nil {
-			return res, nil
-		}
-		t.Logf("attempt %d failed: %v\noutput:\n%s", attempt, err, strings.Join(append(out.stdout, out.stderr...), "\n"))
+	out := &capture{}
+	res, err := typed(Step{}).Up(t.Context(), req, out)
+	if err != nil {
+		t.Logf("Up failed: %v\noutput:\n%s", err, strings.Join(append(out.stdout, out.stderr...), "\n"))
 	}
-	return nil, err
+	return res, err
 }
 
-// TestKindNodeSettings proves node-level settings reach a real cluster: a
+func integrationProject(prefix string) string { return prefix + "-it-" + uuid.NewString()[:8] }
+
+func (s *KindSuite) configJSON() string {
+	return fmt.Sprintf(`{"driver":"kind","expose":{"apiserver":{"address":"kubernetes.default.svc:443"}},"mounts":[{"host":%q,"container":"/mnt/all"}],"kind":{"control_plane":{"extraMounts":[{"hostPath":%q,"containerPath":"/mnt/cp"}]}},"workers":{"worker":{"image":%q}}}`, s.allDir, s.cpDir, "kindest/node:v1.34.0")
+}
+
+// TestNodeSettings proves node-level settings reach a real cluster: a
 // mount lands in every node, control_plane extraMounts land on the control
 // plane alone, and a worker's own image applies to that node only.
-func TestKindNodeSettings(t *testing.T) {
-	requireDocker(t)
-	requireKind(t)
-
-	allDir, cpDir := t.TempDir(), t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(allDir, "all.txt"), []byte("from the host"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(cpDir, "cp.txt"), []byte("control plane only"), 0o600))
-
+func (s *KindSuite) TestNodeSettings() {
+	t := s.T()
 	const workerImage = "kindest/node:v1.34.0"
-	env := plugin.Env{Project: "kind-node-settings-it", Workspace: t.TempDir()}
-	config := withDefaults(t, fmt.Sprintf(`{"driver":"kind","coredns":false,"trust_ca":false,`+
-		`"mounts":[{"host":%q,"container":"/mnt/all"}],`+
-		`"kind":{"control_plane":{"extraMounts":[{"hostPath":%q,"containerPath":"/mnt/cp"}]}},`+
-		`"workers":{"worker":{"image":%q}}}`, allDir, cpDir, workerImage))
-	t.Cleanup(func() {
-		_ = typed(Step{}).Down(context.WithoutCancel(t.Context()), &plugin.DownRequest{Step: "cluster", Env: env, Config: config}, &capture{})
-	})
-
-	res, err := upWithRetry(t, &plugin.UpRequest{Step: "cluster", Env: env, Config: config})
-	require.NoError(t, err)
-
-	nodes := strings.Split(res.Outputs["nodes"].Reveal(), ",")
+	nodes := strings.Split(s.up.Outputs["nodes"].Reveal(), ",")
 	require.Len(t, nodes, 2)
 	image := func(node string) string {
 		out, inspectErr := exec.CommandContext(t.Context(), "docker", "inspect", "--format", "{{.Config.Image}}", node).Output()
@@ -420,16 +403,17 @@ func TestKindDownIsIdempotent(t *testing.T) {
 	requireDocker(t)
 	requireKind(t)
 
+	project := integrationProject("kind-absent")
 	out := &capture{}
 	err := typed(Step{}).Down(t.Context(), &plugin.DownRequest{
 		Step:   "cluster",
 		Config: withDefaults(t, `{"driver":"kind"}`),
 		Env: plugin.Env{
-			Project:   "kevin-kind-absent",
+			Project:   project,
 			Workspace: t.TempDir(),
 		},
 	}, out)
 
 	require.NoError(t, err)
-	assert.Contains(t, strings.Join(out.stdout, "\n"), "removing cluster kevin-kind-absent-cluster")
+	assert.Contains(t, strings.Join(out.stdout, "\n"), "removing cluster "+project+"-cluster")
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -32,18 +33,16 @@ func testEnv(t *testing.T) plugin.Env {
 	t.Helper()
 	requireDocker(t)
 
+	name := "container-it-" + uuid.NewString()[:8]
 	env := plugin.Env{
-		Project: "kevin-plugin-test",
-		Network: "kevin-plugin-test",
+		Project: name,
+		Network: "kevin-" + name,
+		Scope:   plugin.ScopeEnv,
 		Domain:  "kevin.home",
 	}
 	client := docker.Client{}
-	require.NoError(t, client.NetworkCreate(t.Context(), env.Network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: env.Project},
-	}))
-	t.Cleanup(func() {
-		_ = client.NetworkRemove(context.WithoutCancel(t.Context()), env.Network)
-	})
+	t.Cleanup(func() { assert.NoError(t, client.NetworkRemove(context.WithoutCancel(t.Context()), env.Network)) })
+	require.NoError(t, client.NetworkCreate(t.Context(), env.Network, container.NetworkOptions{Labels: map[string]string{container.LabelProject: env.Project}}))
 	return env
 }
 
@@ -51,7 +50,7 @@ func TestUp(t *testing.T) {
 	t.Run("brings up and tears down against docker", func(t *testing.T) {
 		env := testEnv(t)
 		name := containerName(env.Project, "web")
-		t.Cleanup(func() { _ = (docker.Client{}).Remove(context.WithoutCancel(t.Context()), name) })
+		t.Cleanup(func() { assert.NoError(t, (docker.Client{}).Remove(context.WithoutCancel(t.Context()), name)) })
 
 		result, err := typed(Container{}).Up(t.Context(), &plugin.UpRequest{
 			Step:   "web",
@@ -79,6 +78,9 @@ func TestUp(t *testing.T) {
 		info, err := (docker.Client{}).Inspect(t.Context(), name)
 		require.NoError(t, err)
 		assert.True(t, info.Running)
+		assert.Equal(t, env.Project, info.Labels[container.LabelProject])
+		assert.Equal(t, container.ScopeLabel(env.Project, env.Scope.String()), info.Labels[container.LabelScope])
+		assert.Equal(t, container.URNLabel(env.Project, env.Scope.String(), "web"), info.Labels[container.LabelURN])
 
 		// A second Up replaces the container instead of failing on the name.
 		_, err = typed(Container{}).Up(t.Context(), &plugin.UpRequest{
@@ -87,13 +89,16 @@ func TestUp(t *testing.T) {
 			Config: withDefaults(t, `{"image":"busybox:stable","cmd":["sleep","60"]}`),
 		}, &noopEmitter{})
 		require.NoError(t, err, "Up must be idempotent")
+		replaced, err := (docker.Client{}).Inspect(t.Context(), name)
+		require.NoError(t, err)
+		assert.NotEqual(t, info.ID, replaced.ID, "Up must replace a stale resource")
 
 		require.NoError(t, typed(Container{}).Down(t.Context(), &plugin.DownRequest{Step: "web", Env: env}, &noopEmitter{}))
 
 		_, err = (docker.Client{}).Inspect(t.Context(), name)
 		require.ErrorIs(t, err, container.ErrNotFound)
 
-		// Down is idempotent.
+		// Down receives no Up outputs, as after a process crash.
 		require.NoError(t, typed(Container{}).Down(t.Context(), &plugin.DownRequest{Step: "web", Env: env}, &noopEmitter{}))
 	})
 

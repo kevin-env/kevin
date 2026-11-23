@@ -4,7 +4,6 @@ package kubernetes
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/net/proxy"
 
@@ -25,10 +26,6 @@ import (
 	"github.com/kevin-env/kevin/internal/statedir"
 	"github.com/kevin-env/kevin/plugin"
 )
-
-// k3dProject names every docker and k3d resource that this suite creates, so
-// the suite never collides with a developer's own cluster or another suite.
-const k3dProject = "k3d-it"
 
 // k3dDomain is the environment domain that CoreDNS forwards to the relay.
 const k3dDomain = "kevin.home"
@@ -55,6 +52,7 @@ func (s *K3dSuite) configJSON() string {
 type K3dSuite struct {
 	suite.Suite
 
+	project     string
 	network     string
 	workspace   string
 	caPEM       string
@@ -72,7 +70,7 @@ func TestK3dSuite(t *testing.T) {
 // env is the plugin environment that Up and Down receive.
 func (s *K3dSuite) env() plugin.Env {
 	return plugin.Env{
-		Project:   k3dProject,
+		Project:   s.project,
 		Workspace: s.workspace,
 		Network:   s.network,
 		CAPath:    statedir.ForUser().RootCert(),
@@ -87,19 +85,23 @@ func (s *K3dSuite) env() plugin.Env {
 // suite.
 func (s *K3dSuite) SetupSuite() {
 	t := s.T()
+	s.project = integrationProject("k3d")
+	s.workspace = t.TempDir()
+	s.clusterName = s.project + "-cluster"
+	s.mountDir = t.TempDir()
 	requireDocker(t)
 	requireK3d(t)
 	relaytest.UseDevImage(t, plugin.EngineDocker)
 
-	s.network = "kevin-" + k3dProject
-	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: k3dProject},
-	}))
-
 	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
 	t.Setenv(statedir.ProjectStateDirEnv, t.TempDir())
+	t.Cleanup(func() { s.cleanup(t) })
+	s.network = "kevin-" + s.project
+	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{
+		Labels: map[string]string{container.LabelProject: s.project},
+	}))
 
-	m := ca.NewManager("cwd", "", k3dProject, ca.Options{})
+	m := ca.NewManager("cwd", "", s.project, ca.Options{})
 	_, err := m.LoadOrGenerateRoot()
 	s.Require().NoError(err)
 	intermediate, err := m.LoadOrGenerateIntermediate()
@@ -107,20 +109,18 @@ func (s *K3dSuite) SetupSuite() {
 	s.caPEM = intermediate.RootPEM()
 
 	r, err := relay.Start(t.Context(), dockerClient, relay.Options{
-		Project:   k3dProject,
+		Project:   s.project,
 		Network:   s.network,
 		Domain:    k3dDomain,
-		ProxyAddr: startKevinProxy(t, intermediate, k3dDomain),
+		ProxyAddr: startKevinProxy(t, intermediate),
 		Image:     relay.Ref(""),
 		Authority: intermediate,
 	})
 	s.Require().NoError(err)
 	s.relay = r
 
-	s.workspace = t.TempDir()
-	s.mountDir = t.TempDir()
 	s.Require().NoError(os.WriteFile(filepath.Join(s.mountDir, "probe.txt"), []byte("from the host"), 0o600))
-	res, err := upWithRetry(t, &plugin.UpRequest{
+	res, err := upLogged(t, &plugin.UpRequest{
 		Step:   k3dStepName,
 		Env:    s.env(),
 		Config: withDefaults(t, s.configJSON()),
@@ -131,33 +131,39 @@ func (s *K3dSuite) SetupSuite() {
 	s.kubeconfig = res.Outputs["kubeconfig"].Reveal()
 }
 
-// TearDownSuite removes the cluster, the relay, and the network, even when an
+// cleanup removes the cluster, the relay, and the network, even when an
 // earlier removal failed.
-func (s *K3dSuite) TearDownSuite() {
-	t := s.T()
-	ctx := context.WithoutCancel(context.Background())
+//
+//nolint:testifylint // cleanup must attempt every resource after an error
+func (s *K3dSuite) cleanup(t *testing.T) {
+	t.Helper()
+	ctx := context.WithoutCancel(t.Context())
+	assert.NoError(t, os.RemoveAll(filepath.Join(s.workspace, "kubeconfig")))
 
 	if s.clusterName != "" {
-		downErr := typed(Step{}).Down(t.Context(), &plugin.DownRequest{
+		downErr := typed(Step{}).Down(ctx, &plugin.DownRequest{
 			Step:   k3dStepName,
-			Env:    plugin.Env{Project: k3dProject, Workspace: s.workspace},
+			Env:    plugin.Env{Project: s.project, Workspace: s.workspace},
 			Config: withDefaults(t, s.configJSON()),
 		}, &capture{})
-		s.NoError(downErr, "Down must remove the cluster without error")
+		assert.NoError(t, downErr, "Down must remove the cluster without error")
 		if downErr != nil {
 			_ = k3dcmd.New(command.Default).Delete(ctx, s.clusterName, nil, os.Stderr)
 		}
 		nodes, err := k3dcmd.New(command.Default).GetNodes(ctx, s.clusterName, nil)
-		s.NoError(err)
-		s.Empty(nodes, "Down must remove every node")
+		assert.NoError(t, err)
+		assert.Empty(t, nodes, "Down must remove every node")
 		_, gwErr := dockerClient.NetworkGateway(ctx, "kevin-k3d-"+s.clusterName)
-		s.ErrorIs(gwErr, container.ErrNotFound, "Down must remove the network that Create made")
+		assert.ErrorIs(t, gwErr, container.ErrNotFound, "Down must remove the network that Create made")
 	}
 
 	if s.relay != nil {
-		s.NoError(s.relay.Close())
+		assert.NoError(t, s.relay.Close())
 	}
-	s.NoError(dockerClient.NetworkRemove(ctx, s.network))
+	assert.NoError(t, dockerClient.Remove(ctx, "kevin-"+s.project+"-relay"))
+	if s.network != "" {
+		assert.NoError(t, dockerClient.NetworkRemove(ctx, s.network))
+	}
 }
 
 // k3dDriver returns the driver for the suite cluster.
@@ -378,37 +384,28 @@ func TestK3dOnPodman(t *testing.T) {
 		t.Skip("podman is unavailable:", err)
 	}
 
-	env := plugin.Env{Project: "k3d-podman-it", Workspace: t.TempDir(), Engine: plugin.EnginePodman}
+	env := plugin.Env{Project: integrationProject("k3d-podman"), Workspace: t.TempDir(), Engine: plugin.EnginePodman}
 	config := withDefaults(t, `{"driver":"k3d","coredns":false,"trust_ca":false}`)
 	down := func() error {
 		return typed(Step{}).Down(context.WithoutCancel(t.Context()),
 			&plugin.DownRequest{Step: k3dStepName, Env: env, Config: config}, &capture{})
 	}
-	t.Cleanup(func() { _ = down() })
+	t.Cleanup(func() { assert.NoError(t, down()) })
 
-	res, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: k3dStepName, Env: env, Config: config}, &capture{})
-	if err != nil {
-		t.Fatalf("Up under podman: %v", err)
-	}
+	res, err := upLogged(t, &plugin.UpRequest{Step: k3dStepName, Env: env, Config: config})
+	require.NoError(t, err, "Up under podman")
 
 	nodes := strings.Split(res.Outputs["nodes"].Reveal(), ",")
 	for _, node := range nodes {
 		info, inspectErr := client.Inspect(t.Context(), node)
-		if inspectErr != nil {
-			t.Fatalf("podman does not hold node %s: %v", node, inspectErr)
-		}
-		if !info.Running {
-			t.Errorf("node %s is not running", node)
-		}
+		require.NoError(t, inspectErr, "podman holds node %s", node)
+		assert.True(t, info.Running, "node %s is running", node)
 	}
 
-	if err = down(); err != nil {
-		t.Fatalf("Down under podman: %v", err)
-	}
+	require.NoError(t, down(), "Down under podman")
 	for _, node := range nodes {
-		if _, inspectErr := client.Inspect(t.Context(), node); !errors.Is(inspectErr, container.ErrNotFound) {
-			t.Errorf("node %s survived Down: %v", node, inspectErr)
-		}
+		_, inspectErr := client.Inspect(t.Context(), node)
+		assert.ErrorIs(t, inspectErr, container.ErrNotFound, "node %s survived Down", node)
 	}
 }
 
@@ -418,10 +415,8 @@ func TestK3dDownIsIdempotent(t *testing.T) {
 
 	req := &plugin.DownRequest{
 		Step:   "never-created",
-		Env:    plugin.Env{Project: "k3d-idempotent", Workspace: t.TempDir()},
+		Env:    plugin.Env{Project: integrationProject("k3d-idempotent"), Workspace: t.TempDir()},
 		Config: withDefaults(t, `{"driver":"k3d"}`),
 	}
-	if err := typed(Step{}).Down(t.Context(), req, &capture{}); err != nil {
-		t.Fatalf("Down of a cluster that never existed: %v", err)
-	}
+	require.NoError(t, typed(Step{}).Down(t.Context(), req, &capture{}))
 }

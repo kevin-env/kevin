@@ -4,6 +4,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -29,11 +30,6 @@ import (
 	"github.com/kevin-env/kevin/internal/statedir"
 	"github.com/kevin-env/kevin/plugin"
 )
-
-// minikubeProject names every docker and minikube resource that this suite
-// creates, so the suite never collides with a developer's own cluster or
-// another suite.
-const minikubeProject = "minikube-it"
 
 // minikubeDomain is the environment domain that CoreDNS forwards to the
 // relay.
@@ -62,6 +58,7 @@ func (s *MinikubeSuite) configJSON() string {
 type MinikubeSuite struct {
 	suite.Suite
 
+	project     string
 	network     string
 	workspace   string
 	caPEM       string
@@ -79,7 +76,7 @@ func TestMinikubeSuite(t *testing.T) {
 // env is the plugin environment that Up and Down receive.
 func (s *MinikubeSuite) env() plugin.Env {
 	return plugin.Env{
-		Project:   minikubeProject,
+		Project:   s.project,
 		Workspace: s.workspace,
 		Network:   s.network,
 		CAPath:    statedir.ForUser().RootCert(),
@@ -94,19 +91,23 @@ func (s *MinikubeSuite) env() plugin.Env {
 // suite.
 func (s *MinikubeSuite) SetupSuite() {
 	t := s.T()
+	s.project = integrationProject("minikube")
+	s.workspace = t.TempDir()
+	s.clusterName = s.project + "-cluster"
+	s.mountDir = t.TempDir()
 	requireDocker(t)
 	requireMinikube(t)
 	relaytest.UseDevImage(t, plugin.EngineDocker)
 
-	s.network = "kevin-" + minikubeProject
-	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: minikubeProject},
-	}))
-
 	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
 	t.Setenv(statedir.ProjectStateDirEnv, t.TempDir())
+	t.Cleanup(func() { s.cleanup(t) })
+	s.network = "kevin-" + s.project
+	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{
+		Labels: map[string]string{container.LabelProject: s.project},
+	}))
 
-	m := ca.NewManager("cwd", "", minikubeProject, ca.Options{})
+	m := ca.NewManager("cwd", "", s.project, ca.Options{})
 	_, err := m.LoadOrGenerateRoot()
 	s.Require().NoError(err)
 	intermediate, err := m.LoadOrGenerateIntermediate()
@@ -114,20 +115,18 @@ func (s *MinikubeSuite) SetupSuite() {
 	s.caPEM = intermediate.RootPEM()
 
 	r, err := relay.Start(t.Context(), dockerClient, relay.Options{
-		Project:   minikubeProject,
+		Project:   s.project,
 		Network:   s.network,
 		Domain:    minikubeDomain,
-		ProxyAddr: startKevinProxy(t, intermediate, minikubeDomain),
+		ProxyAddr: startKevinProxy(t, intermediate),
 		Image:     relay.Ref(""),
 		Authority: intermediate,
 	})
 	s.Require().NoError(err)
 	s.relay = r
 
-	s.workspace = t.TempDir()
-	s.mountDir = t.TempDir()
 	s.Require().NoError(os.WriteFile(filepath.Join(s.mountDir, "probe.txt"), []byte("from the host"), 0o600))
-	res, err := upWithRetry(t, &plugin.UpRequest{
+	res, err := upLogged(t, &plugin.UpRequest{
 		Step:   minikubeStepName,
 		Env:    s.env(),
 		Config: withDefaults(t, s.configJSON()),
@@ -138,36 +137,44 @@ func (s *MinikubeSuite) SetupSuite() {
 	s.kubeconfig = res.Outputs["kubeconfig"].Reveal()
 }
 
-// TearDownSuite removes the cluster, the relay, and the network, even when an
+// cleanup removes the cluster, the relay, and the network, even when an
 // earlier removal failed. It removes the state directory of minikube first,
 // as a crash would leave it, so Down must find the nodes from the engine.
-func (s *MinikubeSuite) TearDownSuite() {
-	t := s.T()
-	ctx := context.WithoutCancel(context.Background())
+//
+//nolint:testifylint // cleanup must attempt every resource after an error
+func (s *MinikubeSuite) cleanup(t *testing.T) {
+	t.Helper()
+	ctx := context.WithoutCancel(t.Context())
 
 	if s.clusterName != "" {
-		s.Require().NoError(os.RemoveAll(filepath.Join(s.workspace, "minikube")))
+		assert.NoError(t, os.RemoveAll(filepath.Join(s.workspace, "minikube")))
 
-		downErr := typed(Step{}).Down(t.Context(), &plugin.DownRequest{
+		downErr := typed(Step{}).Down(ctx, &plugin.DownRequest{
 			Step:   minikubeStepName,
-			Env:    plugin.Env{Project: minikubeProject, Workspace: s.workspace},
+			Env:    plugin.Env{Project: s.project, Workspace: s.workspace},
 			Config: withDefaults(t, s.configJSON()),
 		}, &capture{})
-		s.NoError(downErr, "Down must remove the cluster without error")
+		assert.NoError(t, downErr, "Down must remove the cluster without error")
 		if downErr != nil {
-			_ = minikubecmd.New(command.Default).Delete(ctx, s.clusterName, filepath.Join(s.T().TempDir(), ".minikube"), os.Stderr)
+			_ = minikubecmd.New(command.Default).Delete(ctx, s.clusterName, filepath.Join(t.TempDir(), ".minikube"), os.Stderr)
 		}
-		nodes, err := s.minikubeDriver().Nodes(ctx)
-		s.NoError(err)
-		s.Empty(nodes, "Down must remove every node, the worker included")
+		drv, err := newMinikubeDriver(config{}, plugin.Env{}, s.clusterName, s.kubeconfig, dockerClient)
+		if assert.NoError(t, err) {
+			nodes, listErr := drv.Nodes(ctx)
+			assert.NoError(t, listErr)
+			assert.Empty(t, nodes, "Down must remove every node, the worker included")
+		}
 		_, gwErr := dockerClient.NetworkGateway(ctx, "kevin-minikube-"+s.clusterName)
-		s.ErrorIs(gwErr, container.ErrNotFound, "Down must remove the network that Create made")
+		assert.ErrorIs(t, gwErr, container.ErrNotFound, "Down must remove the network that Create made")
 	}
 
 	if s.relay != nil {
-		s.NoError(s.relay.Close())
+		assert.NoError(t, s.relay.Close())
 	}
-	s.NoError(dockerClient.NetworkRemove(ctx, s.network))
+	assert.NoError(t, dockerClient.Remove(ctx, "kevin-"+s.project+"-relay"))
+	if s.network != "" {
+		assert.NoError(t, dockerClient.NetworkRemove(ctx, s.network))
+	}
 }
 
 // minikubeDriver returns the driver for the suite cluster.
@@ -403,7 +410,7 @@ func TestMinikubeOnPodman(t *testing.T) {
 
 	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
 	t.Setenv(statedir.ProjectStateDirEnv, t.TempDir())
-	m := ca.NewManager("cwd", "", "minikube-podman-it", ca.Options{})
+	m := ca.NewManager("cwd", "", "minikube-podman", ca.Options{})
 	_, err := m.LoadOrGenerateRoot()
 	require.NoError(t, err)
 	intermediate, err := m.LoadOrGenerateIntermediate()
@@ -412,25 +419,26 @@ func TestMinikubeOnPodman(t *testing.T) {
 	mountDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(mountDir, "probe.txt"), []byte("from the host"), 0o600))
 
-	network := "kevin-minikube-podman-it"
+	project := integrationProject("minikube-podman")
+	network := "kevin-" + project
+	t.Cleanup(func() { assert.NoError(t, client.NetworkRemove(context.WithoutCancel(t.Context()), network)) })
 	require.NoError(t, client.NetworkCreate(t.Context(), network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: "minikube-podman-it"},
+		Labels: map[string]string{container.LabelProject: project},
 	}))
-	t.Cleanup(func() { _ = client.NetworkRemove(context.WithoutCancel(t.Context()), network) })
 
 	r, err := relay.Start(t.Context(), client, relay.Options{
-		Project:   "minikube-podman-it",
+		Project:   project,
 		Network:   network,
 		Domain:    minikubeDomain,
-		ProxyAddr: "127.0.0.1:18080",
+		ProxyAddr: startKevinProxy(t, intermediate),
 		Image:     relay.Ref(""),
 		Authority: intermediate,
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = r.Close() })
+	t.Cleanup(func() { assert.NoError(t, r.Close()) })
 
 	env := plugin.Env{
-		Project: "minikube-podman-it", Workspace: t.TempDir(), Engine: plugin.EnginePodman, CAPath: statedir.ForUser().RootCert(),
+		Project: project, Workspace: t.TempDir(), Engine: plugin.EnginePodman, CAPath: statedir.ForUser().RootCert(),
 		Network: network, Domain: minikubeDomain, Relay: r.Addr(),
 	}
 	with := withDefaults(t, fmt.Sprintf(`{"driver":"minikube","workers":{"worker":{}},`+
@@ -440,9 +448,21 @@ func TestMinikubeOnPodman(t *testing.T) {
 		return typed(Step{}).Down(context.WithoutCancel(t.Context()),
 			&plugin.DownRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{})
 	}
-	t.Cleanup(func() { _ = down() })
+	t.Cleanup(func() {
+		assert.NoError(t, down())
+		// minikube can leave named volumes behind after a partial Podman start.
+		for _, name := range []string{env.Project + "-cluster", env.Project + "-cluster-m02"} {
+			_, inspectErr := client.Inspect(context.WithoutCancel(t.Context()), name)
+			assert.ErrorIs(t, inspectErr, container.ErrNotFound, "Down must remove partial-start node %s", name)
+			assert.NoError(t, client.Remove(context.WithoutCancel(t.Context()), name))
+			removePodmanVolume(t, name)
+		}
+		// Podman names the network after the profile. It stays while a node
+		// is attached, so it can only go once the nodes are removed.
+		assert.NoError(t, client.NetworkRemove(context.WithoutCancel(t.Context()), env.Project+"-cluster"))
+	})
 
-	res, err := upWithRetry(t, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with})
+	res, err := upLogged(t, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with})
 	require.NoError(t, err, "Up under podman")
 
 	name := res.Outputs["name"].Reveal()
@@ -508,18 +528,32 @@ func TestMinikubeOnPodman(t *testing.T) {
 	}
 }
 
+func removePodmanVolume(t *testing.T, name string) {
+	t.Helper()
+	ctx := context.WithoutCancel(t.Context())
+	err := exec.CommandContext(ctx, "podman", "volume", "exists", name).Run()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return
+		}
+		assert.NoError(t, err, "check owned volume %s", name)
+		return
+	}
+	out, err := exec.CommandContext(ctx, "podman", "volume", "rm", name).CombinedOutput()
+	assert.NoError(t, err, "remove owned volume %s: %s", name, out)
+}
+
 func TestMinikubeDownIsIdempotent(t *testing.T) {
 	requireDocker(t)
 	requireMinikube(t)
 
 	req := &plugin.DownRequest{
 		Step:   "never-created",
-		Env:    plugin.Env{Project: "minikube-idempotent", Workspace: t.TempDir()},
+		Env:    plugin.Env{Project: integrationProject("minikube-idempotent"), Workspace: t.TempDir()},
 		Config: withDefaults(t, `{"driver":"minikube"}`),
 	}
-	if err := typed(Step{}).Down(t.Context(), req, &capture{}); err != nil {
-		t.Fatalf("Down of a cluster that never existed: %v", err)
-	}
+	require.NoError(t, typed(Step{}).Down(t.Context(), req, &capture{}))
 }
 
 // TestMinikubeRetainKeepsAFailedCluster proves that a start that fails after
@@ -538,11 +572,11 @@ func TestMinikubeRetainKeepsAFailedCluster(t *testing.T) {
 		{name: "no retain removes the nodes", retain: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := plugin.Env{Project: fmt.Sprintf("minikube-retain-%t-it", tc.retain), Workspace: t.TempDir()}
+			env := plugin.Env{Project: integrationProject(fmt.Sprintf("minikube-retain-%t", tc.retain)), Workspace: t.TempDir()}
 			with := withDefaults(t, fmt.Sprintf(`{"driver":"minikube","workers":{"worker":{}},"retain":%t,"coredns":false,"trust_ca":false}`, tc.retain))
 			t.Cleanup(func() {
-				_ = typed(Step{}).Down(context.WithoutCancel(t.Context()),
-					&plugin.DownRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{})
+				assert.NoError(t, typed(Step{}).Down(context.WithoutCancel(t.Context()),
+					&plugin.DownRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{}))
 			})
 
 			drv, err := newMinikubeDriver(config{}, plugin.Env{}, env.Project+"-"+minikubeStepName, "", dockerClient)
@@ -588,32 +622,35 @@ func TestMinikubeConcurrentClusters(t *testing.T) {
 	type cluster struct {
 		env  plugin.Env
 		with []byte
+		out  capture
 		res  *plugin.Result
 		err  error
 	}
 	clusters := make([]*cluster, 2)
 	for i := range clusters {
 		clusters[i] = &cluster{
-			env: plugin.Env{Project: fmt.Sprintf("minikube-concurrent-%d-it", i), Workspace: t.TempDir()},
+			env: plugin.Env{Project: integrationProject(fmt.Sprintf("minikube-concurrent-%d", i)), Workspace: t.TempDir()},
 			with: withDefaults(t, `{"driver":"minikube","coredns":false,"trust_ca":false,`+
 				`"minikube":{"kubernetes_version":"v1.30.0"}}`),
 		}
 		t.Cleanup(func() {
-			_ = typed(Step{}).Down(context.WithoutCancel(t.Context()),
-				&plugin.DownRequest{Step: minikubeStepName, Env: clusters[i].env, Config: clusters[i].with}, &capture{})
+			assert.NoError(t, typed(Step{}).Down(context.WithoutCancel(t.Context()),
+				&plugin.DownRequest{Step: minikubeStepName, Env: clusters[i].env, Config: clusters[i].with}, &capture{}))
 		})
 	}
 
 	var wg sync.WaitGroup
 	for _, c := range clusters {
 		wg.Go(func() {
-			c.res, c.err = typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: minikubeStepName, Env: c.env, Config: c.with}, &capture{})
+			c.res, c.err = typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: minikubeStepName, Env: c.env, Config: c.with}, &c.out)
 		})
 	}
 	wg.Wait()
 
 	for i, c := range clusters {
-		require.NoError(t, c.err, "cluster %d", i)
+		if !assert.NoError(t, c.err, "cluster %d output:\n%s", i, strings.Join(append(c.out.stdout, c.out.stderr...), "\n")) { //nolint:testifylint // report diagnostics from both concurrent starts
+			continue
+		}
 		drv, err := newMinikubeDriver(config{}, plugin.Env{}, c.res.Outputs["name"].Reveal(), c.res.Outputs["kubeconfig"].Reveal(), dockerClient)
 		require.NoError(t, err)
 		out, err := drv.Kubectl(t.Context(), "get", "nodes", "-o", "name")

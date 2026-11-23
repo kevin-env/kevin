@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -131,69 +132,73 @@ func (r *addressingRuntime) writes() int {
 }
 
 func TestMinikubeDriverSeedsContainerdProxyThroughTheRelay(t *testing.T) {
-	rt := newAddressingRuntime()
-	var connectedAtStart []string
-	d, _ := stubbedMinikube(t, rt, func() error {
-		rt.mu.Lock()
-		connectedAtStart = append([]string(nil), rt.connected...)
-		rt.mu.Unlock()
-		require.Eventually(t, func() bool {
+	synctest.Test(t, func(t *testing.T) {
+		rt := newAddressingRuntime()
+		var connectedAtStart []string
+		d, _ := stubbedMinikube(t, rt, func() error {
 			rt.mu.Lock()
-			defer rt.mu.Unlock()
-			return len(rt.drops["demo"]) > 0 && len(rt.drops["demo-m02"]) > 0
-		}, 5*time.Second, 10*time.Millisecond)
-		return nil
+			connectedAtStart = append([]string(nil), rt.connected...)
+			rt.mu.Unlock()
+			synctest.Wait()
+			rt.mu.Lock()
+			seeded := len(rt.drops["demo"]) > 0 && len(rt.drops["demo-m02"]) > 0
+			rt.mu.Unlock()
+			require.True(t, seeded, "both nodes are seeded while Start is running")
+			return nil
+		})
+		d.cfg.Proxy = true
+		d.env.ProxyEnv = map[string]string{"HTTP_PROXY": "http://172.20.0.2:3128", "NO_PROXY": "localhost"}
+
+		_, err := d.Create(t.Context(), createSpec{}, &capture{})
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"kevin-proj-relay@kevin-minikube-demo=172.19.255.254"}, connectedAtStart,
+			"the relay joins the cluster network before the start")
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		assert.Contains(t, rt.drops["demo"][0], `"HTTP_PROXY=http://172.19.255.254:3128"`)
+		assert.Contains(t, rt.drops["demo"][0], `"NO_PROXY=localhost"`)
+		assert.Contains(t, rt.drops["demo-m02"][0], `"HTTP_PROXY=http://172.19.255.254:3128"`)
 	})
-	d.cfg.Proxy = true
-	d.env.ProxyEnv = map[string]string{"HTTP_PROXY": "http://172.20.0.2:3128", "NO_PROXY": "localhost"}
-
-	_, err := d.Create(t.Context(), createSpec{}, &capture{})
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"kevin-proj-relay@kevin-minikube-demo=172.19.255.254"}, connectedAtStart,
-		"the relay joins the cluster network before the start")
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	assert.Contains(t, rt.drops["demo"][0], `"HTTP_PROXY=http://172.19.255.254:3128"`)
-	assert.Contains(t, rt.drops["demo"][0], `"NO_PROXY=localhost"`)
-	assert.Contains(t, rt.drops["demo-m02"][0], `"HTTP_PROXY=http://172.19.255.254:3128"`)
 }
 
 func TestMinikubeDriverSeedingStopsWhenTheStartReturns(t *testing.T) {
-	rt := newAddressingRuntime()
-	d, _ := stubbedMinikube(t, rt, func() error {
+	synctest.Test(t, func(t *testing.T) {
+		rt := newAddressingRuntime()
+		d, _ := stubbedMinikube(t, rt, func() error {
+			time.Sleep(3 * seedPollInterval)
+			return nil
+		})
+		d.cfg.Proxy = true
+		d.env.ProxyEnv = map[string]string{"HTTP_PROXY": "http://172.20.0.2:3128"}
+
+		_, err := d.Create(t.Context(), createSpec{}, &capture{})
+		require.NoError(t, err)
+
+		before := rt.writes()
 		time.Sleep(3 * seedPollInterval)
-		return nil
+		assert.Equal(t, before, rt.writes(), "nothing writes after Create returns")
 	})
-	d.cfg.Proxy = true
-	d.env.ProxyEnv = map[string]string{"HTTP_PROXY": "http://172.20.0.2:3128"}
-
-	_, err := d.Create(t.Context(), createSpec{}, &capture{})
-	require.NoError(t, err)
-
-	before := rt.writes()
-	time.Sleep(3 * seedPollInterval)
-	assert.Equal(t, before, rt.writes(), "nothing writes after Create returns")
 }
 
 func TestMinikubeDriverSeedingStopsWhenTheContextEnds(t *testing.T) {
-	rt := newAddressingRuntime()
-	d, _ := stubbedMinikube(t, rt, nil)
-	ctx, cancel := context.WithCancel(t.Context())
+	synctest.Test(t, func(t *testing.T) {
+		rt := newAddressingRuntime()
+		d, _ := stubbedMinikube(t, rt, nil)
+		ctx, cancel := context.WithCancel(t.Context())
 
-	stop := d.startSeedingContainerdProxy(ctx, map[string]string{"HTTP_PROXY": "http://172.19.255.254:3128"})
-	cancel()
+		stop := d.startSeedingContainerdProxy(ctx, map[string]string{"HTTP_PROXY": "http://172.19.255.254:3128"})
+		cancel()
 
-	done := make(chan struct{})
-	go func() {
-		_ = stop(t.Context())
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the seeding did not stop")
-	}
+		done := make(chan error, 1)
+		go func() { done <- stop(t.Context()) }()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the seeding did not stop")
+		}
+	})
 }
 
 func TestMinikubeDriverReportsANodeThatHasNoDropIn(t *testing.T) {
@@ -251,17 +256,19 @@ func TestMinikubeDriverLeavesThePodmanNetworkAlone(t *testing.T) {
 }
 
 func TestMinikubeDriverSeedsNothingWithoutAProxy(t *testing.T) {
-	rt := newAddressingRuntime()
-	d, _ := stubbedMinikube(t, rt, func() error {
-		time.Sleep(3 * seedPollInterval)
-		return nil
+	synctest.Test(t, func(t *testing.T) {
+		rt := newAddressingRuntime()
+		d, _ := stubbedMinikube(t, rt, func() error {
+			time.Sleep(3 * seedPollInterval)
+			return nil
+		})
+
+		_, err := d.Create(t.Context(), createSpec{}, &capture{})
+
+		require.NoError(t, err)
+		assert.Empty(t, rt.connected)
+		assert.Zero(t, rt.writes())
 	})
-
-	_, err := d.Create(t.Context(), createSpec{}, &capture{})
-
-	require.NoError(t, err)
-	assert.Empty(t, rt.connected)
-	assert.Zero(t, rt.writes())
 }
 
 func TestMinikubeDriverDeleteDisconnectsTheRelay(t *testing.T) {
