@@ -199,12 +199,13 @@ func (c *Client) runBuffered(ctx context.Context, env []string, args ...string) 
 		cmd.Env = env
 	}
 
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr tailWriter
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	if err := c.runner.Run(ctx, cmd); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		msg := strings.TrimSpace(string(stderr.buf))
 		if msg == "" {
 			return "", notInstalled(fmt.Errorf("kind %s: %w", strings.Join(args, " "), err))
 		}
@@ -233,13 +234,41 @@ func (c *Client) runStreamed(ctx context.Context, stdin io.Reader, stdout, stder
 	cmd := exec.CommandContext(ctx, Binary, args...)
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	var tail tailWriter
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	cmd.Stderr = io.MultiWriter(&tail, stderr)
 	if env != nil {
 		cmd.Env = env
 	}
 
 	if err := c.runner.Run(ctx, cmd); err != nil {
+		msg := strings.TrimSpace(string(tail.buf))
+		if msg != "" {
+			return notInstalled(fmt.Errorf("kind %s: %s: %w", strings.Join(args, " "), msg, err))
+		}
 		return notInstalled(fmt.Errorf("kind %s: %w", strings.Join(args, " "), err))
 	}
 	return nil
+}
+
+const stderrTailSize = 4096
+
+type tailWriter struct {
+	buf []byte
+}
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if len(p) >= stderrTailSize {
+		t.buf = append(t.buf[:0], p[len(p)-stderrTailSize:]...)
+		return n, nil
+	}
+	if extra := len(t.buf) + len(p) - stderrTailSize; extra > 0 {
+		copy(t.buf, t.buf[extra:])
+		t.buf = t.buf[:len(t.buf)-extra]
+	}
+	t.buf = append(t.buf, p...)
+	return n, nil
 }

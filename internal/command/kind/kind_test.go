@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +100,12 @@ func TestEnvWith(t *testing.T) {
 	})
 }
 
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
 func TestClient(t *testing.T) {
 	// run answers the one call a test expects, handing cmd to check first.
 	run := func(t *testing.T, stdout string, runErr error, check func(cmd *exec.Cmd)) *Client {
@@ -136,9 +143,75 @@ func TestClient(t *testing.T) {
 	})
 
 	t.Run("Create wraps a failure", func(t *testing.T) {
-		c := run(t, "", errors.New("exit status 1"), nil)
-		err := c.Create(t.Context(), CreateSpec{Name: "demo"}, io.Discard, io.Discard)
+		runErr := errors.New("exit status 1")
+		var stderr bytes.Buffer
+		c := run(t, "", runErr, func(cmd *exec.Cmd) {
+			_, _ = io.WriteString(cmd.Stderr, "kind diagnostic\n")
+		})
+		err := c.Create(t.Context(), CreateSpec{Name: "demo"}, io.Discard, &stderr)
+		require.ErrorIs(t, err, runErr)
 		require.ErrorContains(t, err, "kind: create cluster")
+		require.ErrorContains(t, err, "kind diagnostic")
+		assert.Equal(t, "kind diagnostic\n", stderr.String())
+	})
+
+	t.Run("stderr tail is bounded across writes", func(t *testing.T) {
+		runErr := errors.New("exit status 1")
+		c := run(t, "", runErr, func(cmd *exec.Cmd) {
+			_, _ = io.WriteString(cmd.Stderr, strings.Repeat("a", stderrTailSize*2))
+			_, _ = io.WriteString(cmd.Stderr, "end")
+		})
+		err := c.Create(t.Context(), CreateSpec{Name: "demo"}, io.Discard, io.Discard)
+		require.ErrorIs(t, err, runErr)
+		assert.Contains(t, err.Error(), strings.Repeat("a", stderrTailSize-3)+"end")
+		assert.NotContains(t, err.Error(), strings.Repeat("a", stderrTailSize-2)+"end")
+	})
+
+	t.Run("stderr tail handles boundaries", func(t *testing.T) {
+		var tail tailWriter
+		_, _ = io.WriteString(&tail, strings.Repeat("a", stderrTailSize-1))
+		_, _ = io.WriteString(&tail, "b")
+		assert.Equal(t, strings.Repeat("a", stderrTailSize-1)+"b", string(tail.buf))
+		_, _ = io.WriteString(&tail, "cd")
+		assert.Equal(t, strings.Repeat("a", stderrTailSize-3)+"bcd", string(tail.buf))
+	})
+
+	t.Run("stderr is captured when its destination fails", func(t *testing.T) {
+		runErr := errors.New("exit status 1")
+		c := run(t, "", runErr, func(cmd *exec.Cmd) {
+			_, _ = io.WriteString(cmd.Stderr, "diagnostic")
+		})
+		err := c.Create(t.Context(), CreateSpec{Name: "demo"}, io.Discard, failingWriter{})
+		require.ErrorIs(t, err, runErr)
+		require.ErrorContains(t, err, "diagnostic")
+	})
+
+	t.Run("nil stderr is discarded", func(t *testing.T) {
+		c := run(t, "", nil, func(cmd *exec.Cmd) {
+			_, err := io.WriteString(cmd.Stderr, "progress")
+			require.NoError(t, err)
+		})
+		require.NoError(t, c.Create(t.Context(), CreateSpec{Name: "demo"}, io.Discard, nil))
+	})
+
+	t.Run("successful stderr is streamed once", func(t *testing.T) {
+		var stderr bytes.Buffer
+		c := run(t, "", nil, func(cmd *exec.Cmd) {
+			_, _ = io.WriteString(cmd.Stderr, "progress\n")
+		})
+		require.NoError(t, c.Create(t.Context(), CreateSpec{Name: "demo"}, io.Discard, &stderr))
+		assert.Equal(t, "progress\n", stderr.String())
+	})
+
+	t.Run("buffered failure includes bounded stderr", func(t *testing.T) {
+		runErr := errors.New("exit status 1")
+		c := run(t, "", runErr, func(cmd *exec.Cmd) {
+			_, _ = io.WriteString(cmd.Stderr, strings.Repeat("a", stderrTailSize)+"diagnostic")
+		})
+		_, err := c.GetNodes(t.Context(), "demo", nil)
+		require.ErrorIs(t, err, runErr)
+		require.ErrorContains(t, err, "diagnostic")
+		assert.NotContains(t, err.Error(), strings.Repeat("a", stderrTailSize))
 	})
 
 	t.Run("Delete names the cluster and kubeconfig", func(t *testing.T) {

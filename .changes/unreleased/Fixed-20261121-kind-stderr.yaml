@@ -1,0 +1,3 @@
+kind: Fixed
+body: Kind command failures include the tail of stderr in the error message, making cluster startup failures easier to diagnose.
+time: 2026-11-21T12:00:00Z
