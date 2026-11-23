@@ -12,7 +12,8 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// PackageSuite covers a user selecting a CUE package mode with the --tag flag.
+// PackageSuite covers selecting a CUE package mode with --tag and supplying
+// local package settings.
 //
 // Tier: e2e.
 type PackageSuite struct {
@@ -23,6 +24,24 @@ func TestPackageSuite(t *testing.T) {
 	suite.Run(t, new(PackageSuite))
 }
 
+// TestLocalSettings covers a local CUE file supplying a package value.
+func (s *PackageSuite) TestLocalSettings() {
+	dir := s.T().TempDir()
+	s.writeCUE(dir, fmt.Sprintf(`package kevin
+%s
+project: %q
+note: string
+plugins: echo: cmd: %s
+env: a: {uses: "echo:echo", with: message: "local setting: \(note)"}
+`, proxyBlock(s.T()), s.name("kevin-e2e-local"), strconv.Quote(s.echoPluginBin())))
+	s.writeCUEFile(dir, "kevin.local.cue", "package kevin\nnote: \"from-local\"\n")
+	out, code := s.runUntil(dir, stepLine("a", "ready"), "-C", dir, "run")
+	s.Require().Equal(0, code, "output:\n%s", out)
+	out, code = s.runToCompletion(dir, "-C", dir, "logs", "a")
+	s.Require().Equal(0, code, "output:\n%s", out)
+	s.Contains(out, "local setting: from-local")
+}
+
 // TestTagFlipsMode covers --tag: a bare -t airgap flips an @tag-gated field,
 // bridged into a schema-defaulted field via the "if airgap {...}" pattern
 // docs/guides/proxy-and-egress.md documents, and spliced into a step's
@@ -30,9 +49,8 @@ func TestPackageSuite(t *testing.T) {
 // landed.
 func (s *PackageSuite) TestTagFlipsMode() {
 	dir := s.T().TempDir()
-	project := "kevin-e2e-tag-flip"
+	project := s.name("kevin-e2e-tag-flip")
 	echoBin := strconv.Quote(s.echoPluginBin())
-	s.cleanupProject(project)
 
 	s.writeCUE(dir, fmt.Sprintf(`package kevin
 

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -38,7 +37,7 @@ func TestConsoleSuite(t *testing.T) {
 func (s *ConsoleSuite) TestConsole() {
 	s.requireDocker()
 
-	const project = "kevin-e2e-console"
+	project := s.name("kevin-e2e-console")
 	dir := s.project(project, webCUE)
 
 	p := s.startKevin(dir, "-C", dir, "run")
@@ -59,7 +58,7 @@ func (s *ConsoleSuite) TestConsole() {
 
 	s.T().Cleanup(func() {
 		require := s.Require()
-		require.NoError(p.cmd.Process.Signal(syscall.SIGINT))
+		require.NoError(p.interrupt())
 		s.waitExit(p, defaultTimeout)
 	})
 
@@ -115,11 +114,11 @@ func (s *ConsoleSuite) generateProxyTraffic(dir, proxyAddr string) {
 	s.Equal(http.StatusOK, resp.StatusCode, "traffic generation request must itself succeed")
 }
 
-// ConsoleBrowserSuite drives the console in a real Chrome (found on this
-// machine, skipped when there is none): the parts the HTTP-only
-// ConsoleSuite cannot see, namely client-side rendering and the htmx/SSE
-// updates. It runs the groups environment, which needs no containers. It
-// covers the rerun button, the group sidebar, and the Graph tab.
+// ConsoleBrowserSuite covers a user working in the console in a browser: the
+// rerun button, the group sidebar, and the Graph tab. It drives a real
+// Chrome, and skips when there is none, to see the client-side rendering
+// and live updates that the HTTP-only ConsoleSuite cannot. It runs the
+// groups environment, which needs no containers.
 //
 // Tier: e2e.
 type ConsoleBrowserSuite struct {
@@ -138,8 +137,7 @@ func (s *ConsoleBrowserSuite) SetupSuite() {
 	s.requireDocker()
 
 	dir := s.T().TempDir()
-	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf(groupsCUE, "kevin-e2e-console-browser", strconv.Quote(s.echoPluginBin())))
-	s.cleanupProject("kevin-e2e-console-browser")
+	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf(groupsCUE, s.name("kevin-e2e-console-browser"), strconv.Quote(s.echoPluginBin())))
 	s.p = s.startKevin(dir, "-C", dir, "run")
 	s.waitFor(s.p, stepLine("hold", "up"), defaultTimeout)
 	for _, row := range addrRE.FindAllStringSubmatch(s.p.buf.String(), -1) {
@@ -349,8 +347,7 @@ func (s *ConsoleSuite) TestOpenFlagLaunchesTheBrowserOnTheConsole() {
 	}
 
 	dir := s.T().TempDir()
-	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf(groupsCUE, "kevin-e2e-console-open", strconv.Quote(s.echoPluginBin())))
-	s.cleanupProject("kevin-e2e-console-open")
+	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf(groupsCUE, s.name("kevin-e2e-console-open"), strconv.Quote(s.echoPluginBin())))
 	p := s.startKevinWithEnv(dir, []string{"PATH=" + shim + string(os.PathListSeparator) + os.Getenv("PATH")},
 		"-C", dir, "run", "--open")
 	s.waitFor(p, stepLine("hold", "up"), defaultTimeout)

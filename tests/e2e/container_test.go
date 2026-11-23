@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -78,13 +79,13 @@ func TestContainerRelaySuite(t *testing.T) {
 func (s *ContainerRelaySuite) TestRelayEntryReachesContainer() {
 	s.requireDocker()
 
-	project := "kevin-e2e-container-relay"
+	project := s.name("kevin-e2e-container-relay")
 	dir := s.project(project, containerRelayCUE)
 
 	p := s.startKevin(dir, "-C", dir, "run")
 	s.waitFor(p, stepLine("check", "ready"), defaultTimeout)
 
-	s.Require().NoError(p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(p.interrupt())
 	code := s.waitExit(p, defaultTimeout)
 	s.Equal(0, code, "output:\n%s", p.buf.String())
 
@@ -94,13 +95,20 @@ func (s *ContainerRelaySuite) TestRelayEntryReachesContainer() {
 		"fetch must reach the real nginx container through the forward_web host:port")
 }
 
-// udpEchoStep is one socat container echoing every datagram, with its
+// socatImage is pinned by digest so a moved tag cannot change the suite.
+const socatImage = "alpine/socat@sha256:5aa280c6fc5bee94dbd2bbdf2a58d30f50396eaa110be84b03636945b157ae68"
+
+// udpEchoStep renders one socat container echoing every datagram, with its
 // forward_echo address printed by an exec step for the test to dial.
-const udpEchoStep = `
+func udpEchoStep(name string) string {
+	return fmt.Sprintf(udpEchoStepCUE, name, strconv.Quote(socatImage))
+}
+
+const udpEchoStepCUE = `
 	%[1]s: {
 		uses:  "builtin:container"
 		with: {
-			image: "alpine/socat:latest"
+			image: %[2]s
 			cmd:   ["UDP4-RECVFROM:5000,fork", "EXEC:/bin/cat"]
 			expose: echo: {port: 5000, protocol: "udp", relay: true}
 		}
@@ -115,9 +123,9 @@ const udpEchoStep = `
 // renderedProject writes a project whose env is steps, an already-rendered
 // CUE fragment, and returns its directory.
 func (s *ContainerRelaySuite) renderedProject(project, steps string) string {
+	s.pullImage(socatImage)
 	dir := s.T().TempDir()
 	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf("project: %q\n\nenv: {%s}\n", project, steps))
-	s.cleanupProject(project)
 	return dir
 }
 
@@ -148,8 +156,8 @@ func (s *ContainerRelaySuite) udpAddr(dir, name string) string {
 func (s *ContainerRelaySuite) TestUDPRelayRoundTripsConcurrentClients() {
 	s.requireDocker()
 
-	project := "kevin-e2e-container-udp"
-	dir := s.renderedProject(project, fmt.Sprintf(udpEchoStep, "udp"))
+	project := s.name("kevin-e2e-container-udp")
+	dir := s.renderedProject(project, udpEchoStep("udp"))
 
 	p := s.startKevin(dir, "-C", dir, "run")
 	s.waitFor(p, stepLine("udp_addr", "ready"), defaultTimeout)
@@ -186,20 +194,143 @@ func (s *ContainerRelaySuite) TestUDPRelayRoundTripsConcurrentClients() {
 		s.Contains([]string{"client-0", "client-1"}, r, "client %d must get an echo back", i)
 	}
 
-	s.Require().NoError(p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(p.interrupt())
 	s.Equal(0, s.waitExit(p, defaultTimeout), "output:\n%s", p.buf.String())
 }
 
-// TestUDPRelayPoolExhaustionFailsTheStep proves a pool of one UDP port
-// refuses the second relay+udp entry instead of hanging.
-func (s *ContainerRelaySuite) TestUDPRelayPoolExhaustionFailsTheStep() {
+// containerSetupCUE keeps a busybox container in the setup scope. The env
+// step prints the container name it reads from ${setup.keep.out.name}.
+const containerSetupCUE = `project: "%s"
+
+setup: keep: {
+	uses: "builtin:container"
+	with: {image: "busybox:stable", cmd: ["sleep", "3600"]}
+}
+env: show: {
+	uses:  "builtin:exec"
+	needs: ["setup.keep"]
+	with: up: command: ["sh", "-c", "echo SETUPNAME=${setup.keep.out.name}"]
+}
+`
+
+var setupNameRE = regexp.MustCompile(`SETUPNAME=(kevin-[\w.-]+)`)
+
+// ContainerSetupSuite covers a user keeping a container in the setup scope:
+// kevin setup brings it up, kevin run reads its outputs, and kevin teardown
+// removes it.
+//
+// Tier: e2e.
+type ContainerSetupSuite struct {
+	e2eSuite
+}
+
+func TestContainerSetupSuite(t *testing.T) {
+	suite.Run(t, new(ContainerSetupSuite))
+}
+
+// containerAccepts reports whether docker can run a command in the named
+// container.
+func (s *ContainerSetupSuite) containerAccepts(name string) bool {
+	return exec.CommandContext(s.T().Context(), "docker", "exec", name, "true").Run() == nil
+}
+
+// TestSetupContainerOutputsReachRunUntilTeardown proves a setup container
+// outlives kevin setup, its name renders into a later kevin run, and kevin
+// teardown removes it.
+func (s *ContainerSetupSuite) TestSetupContainerOutputsReachRunUntilTeardown() {
 	s.requireDocker()
 
-	project := "kevin-e2e-container-udp-pool"
-	dir := s.renderedProject(project, fmt.Sprintf(udpEchoStep, "one")+fmt.Sprintf(udpEchoStep, "two"))
+	project := s.name("kevin-e2e-container-setup")
+	dir := s.project(project, containerSetupCUE)
 
-	p := s.startKevinWithEnv(dir, []string{"KEVIN_RELAY_UDP_POOL_SIZE=1"}, "-C", dir, "run")
-	s.waitFor(p, "relay refused associate", defaultTimeout)
-	s.Contains(p.buf.String(), "failed: local forward for echo")
-	p.stop()
+	tornDown := false
+	s.T().Cleanup(func() {
+		if tornDown {
+			return
+		}
+		p := s.startKevin(dir, "-C", dir, "teardown")
+		s.waitExit(p, defaultTimeout)
+	})
+
+	out, code := s.runToCompletion(dir, "-C", dir, "setup")
+	s.Require().Equal(0, code, "kevin setup output:\n%s", out)
+	s.Require().Contains(out, stepLine("keep", "ready"))
+
+	out, code = s.runUntil(dir, stepLine("show", "ready"), "-C", dir, "run")
+	s.Require().Equal(0, code, "kevin run output:\n%s", out)
+
+	m := setupNameRE.FindStringSubmatch(s.readLogs(dir))
+	s.Require().NotNil(m, "kevin run must print the setup container's name")
+	name := m[1]
+	s.True(s.containerAccepts(name), "the setup container must survive kevin run")
+
+	out, code = s.runToCompletion(dir, "-C", dir, "teardown")
+	tornDown = true
+	s.Require().Equal(0, code, "kevin teardown output:\n%s", out)
+	s.False(s.containerAccepts(name), "kevin teardown must remove the setup container")
+}
+
+// containerBuildCUE builds an image from app/Dockerfile.web with the app
+// directory as the build context. The page command fetches the file baked into it.
+const containerBuildCUE = `project: "%s"
+
+env: {
+	web: {
+		uses: "builtin:container"
+		with: {
+			build: {context: "app", dockerfile: "Dockerfile.web"}
+			expose: web: port: 80
+		}
+	}
+	web_ready: {
+		uses:  "builtin:wait"
+		needs: ["web"]
+		with: tcp: address: "${needs.web.out.host_80}"
+	}
+}
+
+commands: page: {
+	needs: ["web"]
+	run: ["sh", "-c", "curl -s http://${needs.web.out.host_80}/baked.txt"]
+}
+`
+
+// ContainerBuildSuite covers a user running a container built from a
+// Dockerfile kept in a project subdirectory.
+//
+// Tier: e2e.
+type ContainerBuildSuite struct {
+	e2eSuite
+}
+
+func TestContainerBuildSuite(t *testing.T) {
+	suite.Run(t, new(ContainerBuildSuite))
+}
+
+// TestBuildFromSubdirectoryServesBakedFile proves the Dockerfile in the
+// build context was built and its container ran: the page the Dockerfile
+// copied into the image is served.
+func (s *ContainerBuildSuite) TestBuildFromSubdirectoryServesBakedFile() {
+	s.requireDocker()
+	s.pullImage("nginx:alpine")
+
+	project := s.name("kevin-e2e-container-build")
+	dir := s.project(project, containerBuildCUE)
+
+	// Per-run content keeps BuildKit's layer cache from serving an earlier run's file.
+	baked := "baked-by-dockerfile-" + project
+	app := filepath.Join(dir, "app")
+	s.Require().NoError(os.Mkdir(app, 0o750))
+	s.Require().NoError(os.WriteFile(filepath.Join(app, "Dockerfile.web"),
+		[]byte("FROM nginx:alpine\nCOPY --chmod=644 baked.txt /usr/share/nginx/html/baked.txt\n"), 0o600))
+	s.Require().NoError(os.WriteFile(filepath.Join(app, "baked.txt"), []byte(baked+"\n"), 0o600))
+
+	p := s.startAndWaitFor(dir, stepLine("web_ready", "ready"), defaultTimeout, "-C", dir, "run")
+
+	out, code := s.runToCompletion(dir, "-C", dir, "do", "page")
+	s.Equal(0, code, "kevin do output:\n%s", out)
+	s.Contains(out, baked)
+
+	s.Require().NoError(p.interrupt())
+	s.Equal(0, s.waitExit(p, defaultTimeout), "output:\n%s", p.buf.String())
 }

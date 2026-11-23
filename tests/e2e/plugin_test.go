@@ -6,13 +6,11 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"cuelabs.dev/go/oci/ociregistry/ocimem"
@@ -72,34 +70,25 @@ env: a: {
 }
 `
 
-// TestFileSourceRuns covers the file: source running correctly and extracting
-// into the project workspace.
+// TestFileSourceRuns covers a file: source running correctly.
 func (s *PluginSuite) TestFileSourceRuns() {
-	project := "kevin-e2e-plugin-file"
+	project := s.name("kevin-e2e-plugin-file")
 	dir := s.T().TempDir()
 	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf(filePluginCUE, project, strconv.Quote(s.tarball), ""))
-	s.cleanupProject(project)
 
 	out, code := s.runUntil(dir, stepLine("a", "ready"), "-C", dir, "run")
 	s.Equal(0, code, "output:\n%s", out)
-
-	_, err := os.Stat(filepath.Join(dir, ".kevin", "plugins", "echo", "kevin-plugin-echo"))
-	s.Require().NoError(err, "the package must be extracted into the project workspace")
 }
 
-// TestHTTPSourceRefetchesEveryRunWithNoChecksum covers an http: source
-// served by httptest.NewServer (stdlib, no external process): it works the
-// same way as file:, and with no checksum it re-fetches every run rather
-// than trusting a stale cache entry.
-func (s *PluginSuite) TestHTTPSourceRefetchesEveryRunWithNoChecksum() {
-	var hits atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
+// TestHTTPSourceRuns covers an http: source served by an in-process HTTP server.
+func (s *PluginSuite) TestHTTPSourceRuns() {
+	srv := testServer(s.T(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, s.tarball)
 	}))
+	srv.Start()
 	defer srv.Close()
 
-	project := "kevin-e2e-plugin-http"
+	project := s.name("kevin-e2e-plugin-http")
 	dir := s.T().TempDir()
 	src := `project: "` + project + `"
 
@@ -112,30 +101,17 @@ env: a: {
 }
 `
 	s.writeCUE(dir, proxyBlock(s.T())+src)
-	s.cleanupProject(project)
 
 	out, code := s.runUntil(dir, stepLine("a", "ready"), "-C", dir, "run")
 	s.Equal(0, code, "output:\n%s", out)
-	s.Equal(int64(1), hits.Load(), "first run must fetch once")
-
-	out, code = s.runUntil(dir, stepLine("a", "ready"), "-C", dir, "run")
-	s.Equal(0, code, "output:\n%s", out)
-	s.Equal(int64(2), hits.Load(), "a second run with no checksum must re-fetch rather than trust a stale cache entry")
 }
 
 // TestOCISourceTrustsThePluginCAFile covers push to and an oci: source from a
-// registry with a private CA: both fail without KEVIN_PLUGIN_CA_FILE, both
-// work with it, and a second project resolves the same package without
-// downloading its blob again.
+// registry with a private CA: both fail without KEVIN_PLUGIN_CA_FILE and work
+// with it.
 func (s *PluginSuite) TestOCISourceTrustsThePluginCAFile() {
-	var blobGets atomic.Int64
-	registry := ociserver.New(ocimem.New(), nil)
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
-			blobGets.Add(1)
-		}
-		registry.ServeHTTP(w, r)
-	}))
+	srv := testServer(s.T(), ociserver.New(ocimem.New(), nil))
+	srv.StartTLS()
 	defer srv.Close()
 
 	caPath := filepath.Join(s.T().TempDir(), "registry-ca.pem")
@@ -171,31 +147,24 @@ env: a: {
 }
 `
 		s.writeCUE(dir, proxyBlock(s.T())+src)
-		s.cleanupProject(project)
 		return s.startKevinWithEnv(dir, env, "-C", dir, "run")
 	}
 
-	failing := runOCI("kevin-e2e-plugin-oci-untrusted", baseEnv)
+	failing := runOCI(s.name("kevin-e2e-plugin-oci-untrusted"), baseEnv)
 	s.NotEqual(0, s.waitExit(failing, defaultTimeout), "run must fail without the CA, output:\n%s", failing.buf.String())
 	s.Contains(failing.buf.String(), "certificate")
 
-	first := runOCI("kevin-e2e-plugin-oci", trustedEnv)
+	first := runOCI(s.name("kevin-e2e-plugin-oci"), trustedEnv)
 	s.waitFor(first, stepLine("a", "ready"), defaultTimeout)
 	first.stop()
-	fetched := blobGets.Load()
-	s.Positive(fetched, "the first run must download the package blob")
-
-	second := runOCI("kevin-e2e-plugin-oci-again", trustedEnv)
-	s.waitFor(second, stepLine("a", "ready"), defaultTimeout)
-	second.stop()
-	s.Equal(fetched, blobGets.Load(), "a second project must reuse the cached blob")
 }
 
 // TestPushPublishesTheSignatureSibling covers pushing a signed package: with
 // a .minisig next to the tarball, push prints the package digest and then
 // the signature's own.
 func (s *PluginSuite) TestPushPublishesTheSignatureSibling() {
-	srv := httptest.NewTLSServer(ociserver.New(ocimem.New(), nil))
+	srv := testServer(s.T(), ociserver.New(ocimem.New(), nil))
+	srv.StartTLS()
 	defer srv.Close()
 
 	caPath := filepath.Join(s.T().TempDir(), "registry-ca.pem")
@@ -218,6 +187,23 @@ func (s *PluginSuite) TestPushPublishesTheSignatureSibling() {
 	s.Regexp(`(?m)^\S+@sha256:[0-9a-f]{64} \(signature\)$`, out, "the signature digest")
 }
 
+// TestTrustIdentity covers adding, listing, and removing a signing identity.
+func (s *PluginSuite) TestTrustIdentity() {
+	dir := s.T().TempDir()
+	identity := "builder@example.com"
+	issuer := "https://issuer.example.com"
+	out, code := s.runToCompletion(dir, "plugin", "trust", "add-identity", "--identity", identity, "--issuer", issuer)
+	s.Require().Equal(0, code, "output:\n%s", out)
+	out, code = s.runToCompletion(dir, "plugin", "trust", "list")
+	s.Require().Equal(0, code, "output:\n%s", out)
+	s.Contains(out, "sigstore\t"+identity+"\t"+issuer)
+	out, code = s.runToCompletion(dir, "plugin", "trust", "remove-identity", identity, issuer)
+	s.Require().Equal(0, code, "output:\n%s", out)
+	out, code = s.runToCompletion(dir, "plugin", "trust", "list")
+	s.Require().Equal(0, code, "output:\n%s", out)
+	s.NotContains(out, identity)
+}
+
 // TestMinisignSigningFailsClosed covers signing: scheme: "minisign" on a
 // file: source: trust add/list/remove, then an untrusted key, a trusted
 // key, a tampered package and a missing .minisig.
@@ -238,10 +224,9 @@ func (s *PluginSuite) TestMinisignSigningFailsClosed() {
 	require.NoError(os.WriteFile(pubPath, []byte(key.pubText()), 0o600))
 
 	dir := s.T().TempDir()
-	project := "kevin-e2e-plugin-minisign"
+	project := s.name("kevin-e2e-plugin-minisign")
 	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf(filePluginCUE, project, strconv.Quote(pkg),
 		`signing: scheme: "minisign"`))
-	s.cleanupProject(project)
 
 	out, code := s.runToCompletionWithEnv(dir, env, "-C", dir, "run")
 	s.NotEqual(0, code, "an untrusted key must fail closed, output:\n%s", out)

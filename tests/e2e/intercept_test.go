@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"syscall"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -52,6 +54,7 @@ env: {
 		with: {
 			image:      "amazon/aws-cli"
 			entrypoint: ["sh", "-c"]
+			volumes: [RESULT_VOLUME]
 			env: {
 				AWS_ACCESS_KEY_ID:     "test"
 				AWS_SECRET_ACCESS_KEY: "test"
@@ -59,6 +62,7 @@ env: {
 				AWS_CA_BUNDLE:         "/usr/local/share/ca-certificates/kevin.crt"
 			}
 			cmd: ["""
+				set -e
 				echo hello from kevin > /tmp/hello.txt
 				echo '--- aws s3 mb: create the bucket ---'
 				aws s3 mb s3://kevin-example
@@ -67,7 +71,8 @@ env: {
 				echo '--- aws s3 ls: list the bucket ---'
 				aws s3 ls s3://kevin-example
 				echo '--- aws s3 cp: read the file back ---'
-				aws s3 cp s3://kevin-example/hello.txt -
+				aws s3 cp s3://kevin-example/hello.txt /result/hello.tmp
+				mv /result/hello.tmp /result/hello.txt
 				sleep 3600
 				"""]
 		}
@@ -90,8 +95,10 @@ func TestInterceptSuite(t *testing.T) {
 func (s *InterceptSuite) TestIntercept() {
 	s.requireDocker()
 
-	const project = "kevin-e2e-intercept"
-	dir := s.project(project, interceptCUE)
+	project := s.name("kevin-e2e-intercept")
+	resultDir := s.T().TempDir()
+	cue := strings.Replace(interceptCUE, "RESULT_VOLUME", strconv.Quote(resultDir+":/result"), 1)
+	dir := s.project(project, cue)
 
 	p := s.startKevin(dir, "-C", dir, "run")
 	s.waitFor(p, stepLine("probe", "ready"), 3*defaultTimeout)
@@ -108,21 +115,17 @@ func (s *InterceptSuite) TestIntercept() {
 
 	s.T().Cleanup(func() {
 		require := s.Require()
-		require.NoError(p.cmd.Process.Signal(syscall.SIGINT))
+		require.NoError(p.interrupt())
 		s.waitExit(p, defaultTimeout)
 	})
 
-	// probe runs the real, unmodified aws-cli against the real AWS
-	// hostnames - kevin's interception is the only reason any of it lands
-	// on fake_s3. The final read-back's own stdout ("hello from kevin") is
-	// the unique marker that every step (mb, cp, ls, and the read-back)
-	// succeeded, since the earlier "echo ... > /tmp/hello.txt" writes to a
-	// file rather than stdout.
-	logs := s.waitDockerLogs(s.stepContainer(project, "probe"), "hello from kevin", defaultTimeout)
-	s.Contains(logs, "aws s3 mb: create the bucket")
-	s.Contains(logs, "aws s3 cp: upload a file")
-	s.Contains(logs, "aws s3 ls: list the bucket")
-	s.Contains(logs, "aws s3 cp: read the file back")
+	var result []byte
+	s.Require().Eventually(func() bool {
+		var err error
+		result, err = os.ReadFile(filepath.Join(resultDir, "hello.txt"))
+		return err == nil
+	}, defaultTimeout, 100*time.Millisecond, "probe did not complete the S3 operations")
+	s.Equal("hello from kevin\n", string(result))
 
 	// From the host: the interception isn't container-only.
 	pem, err := os.ReadFile(filepath.Join(dir, ".kevin", "root.crt"))

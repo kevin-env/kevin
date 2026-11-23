@@ -28,7 +28,7 @@ func TestCLISuite(t *testing.T) {
 // touching Docker.
 func (s *CLISuite) TestValidateNeedsNoDockerDaemon() {
 	dir := s.T().TempDir()
-	src := fmt.Sprintf(oneStepCUE, "kevin-e2e-validate-nodocker", strconv.Quote(s.echoPluginBin()), strconv.Quote("hi"))
+	src := fmt.Sprintf(oneStepCUE, s.name("kevin-e2e-validate-nodocker"), strconv.Quote(s.echoPluginBin()), strconv.Quote("hi"))
 	s.writeCUE(dir, proxyBlock(s.T())+src)
 
 	p := s.startKevinWithEnv(dir, []string{"DOCKER_HOST=unix:///nonexistent/docker.sock"}, "-C", dir, "validate")
@@ -43,7 +43,7 @@ func (s *CLISuite) TestValidateNeedsNoDockerDaemon() {
 func (s *CLISuite) TestDotfileEnvRuns() {
 	dir := s.T().TempDir()
 	echoBin := strconv.Quote(s.echoPluginBin())
-	s.writeCUEFile(dir, ".kevin.cue", proxyBlock(s.T())+fmt.Sprintf(oneStepCUE, "kevin-e2e-format-dotfile", echoBin, strconv.Quote("hello from dotfile")))
+	s.writeCUEFile(dir, ".kevin.cue", proxyBlock(s.T())+fmt.Sprintf(oneStepCUE, s.name("kevin-e2e-format-dotfile"), echoBin, strconv.Quote("hello from dotfile")))
 
 	out, code := s.runUntil(dir, stepLine("a", "ready"), "-C", dir, "run")
 	s.Equal(0, code, "output:\n%s", out)

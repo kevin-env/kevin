@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -76,10 +75,11 @@ env: {
 }
 `
 
-// DAGSuite covers a user running a DAG: ordering and failure
-// propagation. SetupSuite runs the DAG once to completion and
-// captures its output/exit code; the TestXxx methods each assert a
-// different facet of that one run.
+// DAGSuite covers a user running a DAG: ordering, failure propagation, and
+// rerunning a step with its dependents. SetupSuite runs the DAG once to
+// completion and captures its output/exit code; the TestXxx methods each
+// assert a different facet of that one run, except TestRerunCascade, which
+// starts a run of its own.
 //
 // Tier: e2e.
 type DAGSuite struct {
@@ -97,11 +97,10 @@ func TestDAGSuite(t *testing.T) {
 func (s *DAGSuite) SetupSuite() {
 	s.requireDocker()
 
-	const project = "kevin-e2e-dag"
+	project := s.name("kevin-e2e-dag")
 	dir := s.T().TempDir()
 	src := fmt.Sprintf(dagCUE, project, strconv.Quote(s.echoPluginBin()))
 	s.writeCUE(dir, proxyBlock(s.T())+src)
-	s.cleanupProject(project)
 
 	p := s.startKevin(dir, "-C", dir, "run")
 
@@ -110,10 +109,9 @@ func (s *DAGSuite) SetupSuite() {
 	// - this is the regression guard for the bug where a failed step made
 	// the process exit 0 with no interrupt at all.
 	s.waitFor(p, stepLine("boom", "failed:"), defaultTimeout)
-	time.Sleep(1 * time.Second)
-	s.Require().True(s.running(p), "kevin must still block for the interrupt after a step fails")
+	s.assertServing(p, time.Second)
 
-	s.Require().NoError(p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(p.interrupt())
 	s.exitCode = s.waitExit(p, defaultTimeout)
 	s.output = p.buf.String()
 
@@ -186,6 +184,61 @@ func (s *DAGSuite) TestStepOutputReachesDependent() {
 	s.Contains(line, "hi", "a's step-level output (outputs: greeting: \"hi\") must reach its dependent")
 }
 
+// cascadeCUE is a chain a -> b -> c of exec steps. b fails until the file
+// named by its second format argument exists, which leaves c skipped. A
+// dependent that never completed always joins a cascade, so once the file
+// exists, rerunning a with --cascade moves b and c to ready.
+const cascadeCUE = `project: "%s"
+
+env: {
+	a: {
+		uses: "builtin:exec"
+		with: up: command: ["true"]
+	}
+	b: {
+		uses:  "builtin:exec"
+		needs: ["a"]
+		with: up: command: ["test", "-f", "%s"]
+	}
+	c: {
+		uses:  "builtin:exec"
+		needs: ["b"]
+		with: up: command: ["true"]
+	}
+}
+`
+
+// TestRerunCascade reruns a step of a live run whose dependents b and c never
+// completed. Without --cascade only the target is reported, with it the
+// dependents are reported too.
+func (s *DAGSuite) TestRerunCascade() {
+	dir := s.T().TempDir()
+	marker := filepath.Join(dir, "b-may-pass")
+	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf(cascadeCUE, s.name("kevin-e2e-cascade"), marker))
+
+	p := s.startKevin(dir, "-C", dir, "run")
+	s.T().Cleanup(func() {
+		_ = p.interrupt()
+		s.waitExit(p, defaultTimeout)
+	})
+	s.waitFor(p, stepLine("b", "failed:"), defaultTimeout)
+	s.Require().NoError(os.WriteFile(marker, nil, 0o600))
+
+	plain, code := s.runToCompletion(dir, "-C", dir, "rerun", "a")
+	s.Equal(0, code, "output:\n%s", plain)
+	lines := strings.Split(strings.TrimSpace(plain), "\n")
+	s.Contains(lines, "a ready", "output:\n%s", plain)
+	s.NotContains(plain, "b ready", "only the target is reported without --cascade")
+	s.NotContains(plain, "c ready", "only the target is reported without --cascade")
+
+	cascaded, code := s.runToCompletion(dir, "-C", dir, "rerun", "a", "--cascade")
+	s.Equal(0, code, "output:\n%s", cascaded)
+	lines = strings.Split(strings.TrimSpace(cascaded), "\n")
+	s.Contains(lines, "a ready", "output:\n%s", cascaded)
+	s.Contains(lines, "b ready", "output:\n%s", cascaded)
+	s.Contains(lines, "c ready", "output:\n%s", cascaded)
+}
+
 // groupsCUE mirrors examples/groups/kevin.cue.
 const groupsCUE = `project: "%s"
 
@@ -246,11 +299,11 @@ func TestGroupsSuite(t *testing.T) {
 // then interrupts it.
 func (s *GroupsSuite) TestGroupLifecycleOrderAndValues() {
 	dir := s.T().TempDir()
-	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf(groupsCUE, "kevin-e2e-groups", strconv.Quote(s.echoPluginBin())))
+	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf(groupsCUE, s.name("kevin-e2e-groups"), strconv.Quote(s.echoPluginBin())))
 
 	p := s.startKevin(dir, "-C", dir, "run")
 	s.waitFor(p, stepLine("hold", "up"), defaultTimeout)
-	s.Require().NoError(p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(p.interrupt())
 	s.Equal(0, s.waitExit(p, defaultTimeout), "output:\n%s", p.buf.String())
 	out := p.buf.String()
 

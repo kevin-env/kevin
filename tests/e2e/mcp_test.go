@@ -5,7 +5,6 @@ package e2e
 import (
 	"fmt"
 	"strconv"
-	"syscall"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -43,7 +42,7 @@ env: {
 
 func (s *MCPSuite) TestPluginToolAppearsAndRoundTrips() {
 	dir := s.T().TempDir()
-	src := fmt.Sprintf(mcpCUE, "kevin-e2e-mcp-tool", strconv.Quote(s.echoPluginBin()))
+	src := fmt.Sprintf(mcpCUE, s.name("kevin-e2e-mcp-tool"), strconv.Quote(s.echoPluginBin()))
 	s.writeCUE(dir, proxyBlock(s.T())+src)
 
 	p := s.startKevin(dir, "-C", dir, "run")
@@ -51,7 +50,7 @@ func (s *MCPSuite) TestPluginToolAppearsAndRoundTrips() {
 	out := p.buf.String()
 	s.T().Cleanup(func() {
 		require := s.Require()
-		require.NoError(p.cmd.Process.Signal(syscall.SIGINT))
+		require.NoError(p.interrupt())
 		s.waitExit(p, defaultTimeout)
 	})
 

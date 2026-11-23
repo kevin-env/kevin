@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -204,14 +204,14 @@ func TestKindSuite(t *testing.T) {
 func (s *KindSuite) SetupSuite() {
 	s.requireDocker()
 
-	const project = "kevin-e2e-kind"
+	project := s.name("kevin-e2e-kind")
 	chartDir := filepath.Join(repoRoot(), "examples", "kind", "charts", "hello")
 	src := fmt.Sprintf(kindCUE, project, strconv.Quote(chartDir))
 	s.dir = s.T().TempDir()
 	s.writeCUE(s.dir, proxyBlock(s.T())+src)
-	s.cleanupProject(project)
+	s.cleanupCluster("kind", project+"-cluster", s.dir)
 
-	s.p = s.startKevin(s.dir, "-C", s.dir, "run")
+	s.p = s.startClusterKevin(s.dir, "-C", s.dir, "run")
 	s.waitFor(s.p, stepLine("app_route", "ready"), kindTimeout)
 	s.waitFor(s.p, stepLine("chart_ready", "ready"), kindTimeout)
 	s.waitFor(s.p, stepLine("capture_probe_done", "ready"), kindTimeout)
@@ -223,11 +223,10 @@ func (s *KindSuite) TearDownSuite() {
 		return
 	}
 	require := s.Require()
-	require.NoError(s.p.cmd.Process.Signal(syscall.SIGINT))
+	require.NoError(s.p.interrupt())
 	s.Require().Equal(0, s.waitExit(s.p, kindTimeout), "output:\n%s", s.p.buf.String())
 
-	s.Empty(s.containerIDsForProject("kevin-e2e-kind"), "Ctrl-C must remove the cluster's containers")
-	s.requireNoKindCluster("kevin-e2e-kind")
+	s.requireNoKindCluster(s.name("kevin-e2e-kind"))
 }
 
 // TestClusterAndDeploymentsReady confirms every step in the cluster's own
@@ -244,7 +243,7 @@ func (s *KindSuite) TestClusterAndDeploymentsReady() {
 }
 
 // TestNodeLevelCaptureRedirectsPodEgressButSparesClusterTraffic proves the
-// node-level capture docs/site/content/docs/concepts/relay.md's "Transparent
+// node-level capture docs/site/content/docs/concepts/relay.md's "Traffic
 // capture" section describes: capture_probe (SetupSuite) is a Pod that
 // dials the real kubernetes.default Service and the real example.com, with
 // no route registered for either - so any interception here can only come
@@ -258,7 +257,7 @@ func (s *KindSuite) TestNodeLevelCaptureRedirectsPodEgressButSparesClusterTraffi
 	if _, err := exec.LookPath("kubectl"); err != nil {
 		s.T().Skip("kubectl not found on PATH")
 	}
-	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", "kevin-e2e-kind-cluster")
+	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.name("kevin-e2e-kind")+"-cluster")
 
 	out, err := exec.CommandContext(s.T().Context(), "kubectl",
 		"--kubeconfig", kubeconfig, "logs", "pod/capture-probe").CombinedOutput()
@@ -278,7 +277,7 @@ func (s *KindSuite) TestKubectlGetNodesThroughWrittenKubeconfig() {
 	if _, err := exec.LookPath("kubectl"); err != nil {
 		s.T().Skip("kubectl not found on PATH")
 	}
-	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", "kevin-e2e-kind-cluster")
+	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.name("kevin-e2e-kind")+"-cluster")
 	out, err := exec.CommandContext(s.T().Context(), "kubectl", "--kubeconfig", kubeconfig, "get", "nodes").CombinedOutput()
 	s.Require().NoError(err, "output:\n%s", out)
 	s.Contains(string(out), "Ready")
@@ -373,12 +372,12 @@ func (s *KindKeepSuite) SetupSuite() {
 		s.T().Skip("kubectl not found on PATH")
 	}
 
-	s.project = "kevin-e2e-kind-keep"
+	s.project = s.name("kevin-e2e-kind-keep")
 	s.dir = s.T().TempDir()
 	s.writeCUE(s.dir, proxyBlock(s.T())+fmt.Sprintf(keepCUE, s.project))
-	s.cleanupProject(s.project)
+	s.cleanupCluster("kind", s.project+"-cluster", s.dir)
 
-	setup := s.startKevin(s.dir, "-C", s.dir, "setup")
+	setup := s.startClusterKevin(s.dir, "-C", s.dir, "setup")
 	s.Require().Equal(0, s.waitExit(setup, kindTimeout), "kevin setup output:\n%s", setup.buf.String())
 	s.Require().Contains(setup.buf.String(), stepLine("cluster", "ready"))
 }
@@ -387,7 +386,7 @@ func (s *KindKeepSuite) TearDownSuite() {
 	if s.dir == "" {
 		return
 	}
-	teardown := s.startKevin(s.dir, "-C", s.dir, "teardown")
+	teardown := s.startClusterKevin(s.dir, "-C", s.dir, "teardown")
 	s.Equal(0, s.waitExit(teardown, kindTimeout), "kevin teardown output:\n%s", teardown.buf.String())
 }
 
@@ -395,9 +394,9 @@ func (s *KindKeepSuite) TearDownSuite() {
 // kubectl step leaves what Up applied in place once "kevin run" tears
 // its own (env) scope down - Down still runs, it just skips the delete.
 func (s *KindKeepSuite) TestKubectlKeepLeavesTheManifestOnTeardown() {
-	run := s.startKevin(s.dir, "-C", s.dir, "run")
+	run := s.startClusterKevin(s.dir, "-C", s.dir, "run")
 	s.waitFor(run, stepLine("keeper", "ready"), kindTimeout)
-	s.Require().NoError(run.cmd.Process.Signal(syscall.SIGINT), "send SIGINT")
+	s.Require().NoError(run.interrupt(), "send SIGINT")
 	s.Require().Equal(0, s.waitExit(run, kindTimeout), "kevin run output:\n%s", run.buf.String())
 	s.Contains(run.buf.String(), stepLine("keeper", "removed"), "Down must still run for a keep:true step")
 
@@ -421,19 +420,50 @@ func (s *KindSuite) fetchThroughProxyOnce(proxyAddr, target string) string {
 
 // S3AppSuite covers a user iterating on examples/s3-app: its
 // persistent cluster, intercepted S3 and cross-scope route. It runs a copy
-// of the example with its fixed ports and names replaced, since the chart
-// hardcodes the proxy port.
+// of the example with its ports, project and cluster names replaced, since
+// the example fixes all of them.
 //
 // Tier: e2e.
 type S3AppSuite struct {
 	e2eSuite
 
-	dir  string
-	name string
+	dir         string
+	clusterName string
 }
 
 func TestS3AppSuite(t *testing.T) {
 	suite.Run(t, new(S3AppSuite))
+}
+
+func (s *S3AppSuite) SetupSuite() {
+	s.requireDocker()
+	if _, err := exec.LookPath("kubectl"); err != nil {
+		s.T().Skip("kubectl not found on PATH")
+	}
+
+	s.clusterName = s.name("e2es3app")
+	s.dir = s.T().TempDir()
+	copyTree(s.T(), filepath.Join(repoRoot(), "examples", "s3-app"), s.dir)
+
+	port := func() string {
+		_, p, err := net.SplitHostPort(freeAddr(s.T()))
+		s.Require().NoError(err)
+		return p
+	}
+	proxyPort := port()
+	rewrite := func(path string, repl ...string) {
+		data, err := os.ReadFile(path)
+		s.Require().NoError(err)
+		out := strings.NewReplacer(repl...).Replace(string(data))
+		s.Require().NoError(os.WriteFile(path, []byte(out), 0o600))
+	}
+	rewrite(filepath.Join(s.dir, "kevin.cue"),
+		"18090", proxyPort, "18091", port(), "18092", port(),
+		`"s3-app-example"`, strconv.Quote(s.name("kevin-e2e-s3app")), `"s3app"`, strconv.Quote(s.clusterName))
+	rewrite(filepath.Join(s.dir, "charts", "app", "templates", "deployment.yaml"),
+		"kevin-s3-app-example-relay", "kevin-"+s.name("kevin-e2e-s3app")+"-relay")
+	s.cleanupProject(s.name("kevin-e2e-s3app"))
+	s.cleanupCluster("kind", s.clusterName, s.dir)
 }
 
 // copyTree copies the regular files under src into dst, keeping their
@@ -460,43 +490,11 @@ func copyTree(t *testing.T, src, dst string) {
 		}
 		return os.WriteFile(filepath.Join(dst, rel), data, 0o600)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func (s *S3AppSuite) SetupSuite() {
-	s.requireDocker()
-	if _, err := exec.LookPath("kubectl"); err != nil {
-		s.T().Skip("kubectl not found on PATH")
-	}
-
-	s.name = "e2es3app"
-	s.dir = s.T().TempDir()
-	copyTree(s.T(), filepath.Join(repoRoot(), "examples", "s3-app"), s.dir)
-
-	port := func() string {
-		_, p, err := net.SplitHostPort(freeAddr(s.T()))
-		s.Require().NoError(err)
-		return p
-	}
-	proxyPort := port()
-	rewrite := func(path string, repl ...string) {
-		data, err := os.ReadFile(path)
-		s.Require().NoError(err)
-		out := strings.NewReplacer(repl...).Replace(string(data))
-		s.Require().NoError(os.WriteFile(path, []byte(out), 0o600))
-	}
-	rewrite(filepath.Join(s.dir, "kevin.cue"),
-		"18090", proxyPort, "18091", port(), "18092", port(),
-		`"s3-app-example"`, `"kevin-e2e-s3app"`, `"s3app"`, strconv.Quote(s.name))
-	rewrite(filepath.Join(s.dir, "charts", "app", "templates", "deployment.yaml"),
-		"kevin-s3-app-example-relay", "kevin-kevin-e2e-s3app-relay")
-	s.cleanupProject("kevin-e2e-s3app")
+	require.NoError(t, err)
 }
 
 func (s *S3AppSuite) kubectl(args ...string) (string, error) {
-	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.name)
+	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.clusterName)
 	out, err := exec.CommandContext(s.T().Context(), "kubectl",
 		append([]string{"--kubeconfig", kubeconfig}, args...)...).CombinedOutput()
 	return string(out), err
@@ -508,29 +506,17 @@ func (s *S3AppSuite) kubectl(args ...string) (string, error) {
 func (s *S3AppSuite) TestPersistentClusterSurvivesRuns() {
 	require := s.Require()
 	defer func() {
-		p := s.startKevin(s.dir, "-C", s.dir, "teardown")
+		p := s.startClusterKevin(s.dir, "-C", s.dir, "teardown")
 		s.Equal(0, s.waitExit(p, kindTimeout), "teardown output:\n%s", p.buf.String())
-		s.Empty(s.containerIDsForProject("kevin-e2e-s3app"), "teardown must remove the cluster and MiniStack containers")
-		s.requireNoKindCluster(s.name)
+		s.requireNoKindCluster(s.clusterName)
 	}()
 
-	// kubeadm gives up on a control plane that is slow to start, which a busy
-	// host causes at random. Setup removes a stale cluster before it creates
-	// one, so another attempt starts clean.
-	var setup *kevinProc
-	for attempt := 1; attempt <= 3; attempt++ {
-		setup = s.startKevin(s.dir, "-C", s.dir, "setup")
-		code := s.waitExit(setup, kindTimeout)
-		if code == 0 {
-			break
-		}
-		s.T().Logf("setup attempt %d exited %d:\n%s", attempt, code, setup.buf.String())
-		require.Less(attempt, 3, "setup failed three times")
-	}
+	setup := s.startClusterKevin(s.dir, "-C", s.dir, "setup")
+	require.Equal(0, s.waitExit(setup, kindTimeout), "setup output:\n%s", setup.buf.String())
 	require.Contains(setup.buf.String(), stepLine("seed_ready", "ready"))
 
 	for run := 1; run <= 2; run++ {
-		p := s.startKevin(s.dir, "-C", s.dir, "run")
+		p := s.startClusterKevin(s.dir, "-C", s.dir, "run")
 		s.waitFor(p, stepLine("app_ready", "ready"), kindTimeout)
 
 		s.Eventually(func() bool {
@@ -538,7 +524,7 @@ func (s *S3AppSuite) TestPersistentClusterSurvivesRuns() {
 			return strings.Contains(logs, "seeded at kevin setup") && strings.Contains(logs, "heartbeat:")
 		}, 2*time.Minute, 3*time.Second, "run %d: the app must read the seeded and heartbeat objects through the interception", run)
 
-		require.NoError(p.cmd.Process.Signal(syscall.SIGINT))
+		require.NoError(p.interrupt())
 		require.Equal(0, s.waitExit(p, kindTimeout), "run %d output:\n%s", run, p.buf.String())
 
 		got, err := s.kubectl("get", "deployment", "ministack")

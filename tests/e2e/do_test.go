@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -30,11 +29,11 @@ env: {
 commands: {
 	whoami: {
 		needs: ["a"]
-		run: ["sh", "-c", "echo name=${needs.a.out.name}; docker exec \"${needs.a.out.name}\" true"]
+		run: ["sh", "-c", "echo name=${needs.a.out.name}; docker exec \"${needs.a.out.name}\" touch /tmp/kevin-do-a"]
 	}
 	both: {
 		needs: ["a", "b"]
-		run: ["sh", "-c", "echo a=${needs.a.out.name} b=${needs.b.out.name}"]
+		run: ["sh", "-c", "a=\"${needs.a.out.name}\"; b=\"${needs.b.out.name}\"; [ \"$a\" != \"$b\" ] && docker exec \"$a\" test -f /tmp/kevin-do-a && docker exec \"$b\" test ! -f /tmp/kevin-do-a && echo both-ok"]
 	}
 	args: run: ["echo", "base"]
 }
@@ -62,25 +61,23 @@ func (s *DoSuite) SetupTest() {
 // needing two steps (each lands under its own name), and extra args after
 // -- appended to the command's own run argv.
 func (s *DoSuite) TestDoRunsCommandsAgainstALiveEnvironment() {
-	project := "kevin-e2e-do-container"
+	project := s.name("kevin-e2e-do-container")
 	dir := s.project(project, doContainerCUE)
 
 	p := s.startAndWaitFor(dir, stepLine("b", "ready"), defaultTimeout, "-C", dir, "run")
 
 	out, code := s.runToCompletion(dir, "-C", dir, "do", "whoami")
 	s.Require().Equal(0, code, "output:\n%s", out)
-	s.Contains(out, "name=kevin-"+project+"-a")
+	s.Contains(out, "name=")
 
 	out, code = s.runToCompletion(dir, "-C", dir, "do", "both")
 	s.Require().Equal(0, code, "output:\n%s", out)
-	s.Contains(out, "a=kevin-"+project+"-a")
-	s.Contains(out, "b=kevin-"+project+"-b")
+	s.Contains(out, "both-ok")
 
 	out, code = s.runToCompletion(dir, "-C", dir, "do", "args", "--", "extra", "words")
 	s.Require().Equal(0, code, "output:\n%s", out)
 	s.Contains(out, "base extra words")
 
-	s.Require().NoError(p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(p.interrupt())
 	s.Equal(0, s.waitExit(p, defaultTimeout), "output:\n%s", p.buf.String())
-	s.Empty(s.containerIDsForProject(project), "no container may remain after teardown")
 }

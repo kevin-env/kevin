@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -28,9 +27,8 @@ func TestWatchSuite(t *testing.T) {
 }
 
 func (s *WatchSuite) TestEditRerunsTheStep() {
-	project := "kevin-e2e-watch"
+	project := s.name("kevin-e2e-watch")
 	dir := s.T().TempDir()
-	s.cleanupProject(project)
 	s.Require().NoError(os.Mkdir(filepath.Join(dir, "src"), 0o750))
 	src := fmt.Sprintf(`project: %s
 
@@ -59,6 +57,6 @@ env: a: {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	s.Require().NoError(p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(p.interrupt())
 	s.waitExit(p, defaultTimeout)
 }

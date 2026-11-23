@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -58,12 +57,12 @@ func (s *MinikubeSuite) SetupSuite() {
 		}
 	}
 
-	s.project = "kevin-e2e-minikube"
+	s.project = s.name("kevin-e2e-minikube")
 	s.dir = s.T().TempDir()
 	s.writeCUE(s.dir, proxyBlock(s.T())+fmt.Sprintf(minikubeCUE, s.project))
-	s.cleanupProject(s.project)
+	s.cleanupCluster("minikube", s.project+"-cluster", s.dir)
 
-	s.p = s.startKevin(s.dir, "-C", s.dir, "run")
+	s.p = s.startClusterKevin(s.dir, "-C", s.dir, "run")
 	s.waitFor(s.p, stepLine("cluster", "ready"), minikubeTimeout)
 }
 
@@ -71,7 +70,7 @@ func (s *MinikubeSuite) TearDownSuite() {
 	if s.p == nil {
 		return
 	}
-	s.Require().NoError(s.p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(s.p.interrupt())
 	s.Equal(0, s.waitExit(s.p, minikubeTimeout), "output:\n%s", s.p.buf.String())
 }
 

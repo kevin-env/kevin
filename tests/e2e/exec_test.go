@@ -30,9 +30,8 @@ func TestExecSuite(t *testing.T) {
 // reaches a dependent through ${needs.<step>.out.stdout}, and that its
 // down.command runs once teardown starts.
 func (s *ExecSuite) TestExecChainsStdoutAndRunsDownOnTeardown() {
-	project := "kevin-e2e-exec"
+	project := s.name("kevin-e2e-exec")
 	dir := s.T().TempDir()
-	s.cleanupProject(project)
 	src := fmt.Sprintf(`project: %s
 
 env: {
@@ -66,9 +65,8 @@ env: {
 // TestExecWithoutDownRunsNothingAtTeardown proves a step with no down block
 // runs no command when the environment is torn down.
 func (s *ExecSuite) TestExecWithoutDownRunsNothingAtTeardown() {
-	project := "kevin-e2e-exec-nodown"
+	project := s.name("kevin-e2e-exec-nodown")
 	dir := s.T().TempDir()
-	s.cleanupProject(project)
 	runs := filepath.Join(dir, "runs")
 	src := fmt.Sprintf(`project: %s
 
@@ -90,9 +88,8 @@ env: a: {
 // TestExecSplicesTheProxyAddress proves ${project.http_proxy_addr} is the
 // address kevin prints for its own proxy.
 func (s *ExecSuite) TestExecSplicesTheProxyAddress() {
-	project := "kevin-e2e-exec-proxyaddr"
+	project := s.name("kevin-e2e-exec-proxyaddr")
 	dir := s.T().TempDir()
-	s.cleanupProject(project)
 	src := fmt.Sprintf(`project: %s
 
 env: a: {

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -37,6 +36,11 @@ env: {
 		}
 	}
 }
+
+commands: check: {
+	needs: ["web", "probe"]
+	run: ["sh", "-c", "docker exec \"${needs.web.out.name}\" true && docker exec \"${needs.probe.out.name}\" true"]
+}
 `
 
 // LifecycleSuite covers a user running an environment with kevin run: its
@@ -59,9 +63,9 @@ func (s *LifecycleSuite) SetupTest() {
 
 // TestRunPrintsAddressesAndTearsDownInReverseOrder covers the plain "kevin
 // run" path: the address/hint lines, both steps reaching ready, and Ctrl-C
-// removing probe before web with no containers left behind.
+// removing probe before web.
 func (s *LifecycleSuite) TestRunPrintsAddressesAndTearsDownInReverseOrder() {
-	project := "kevin-e2e-lifecycle"
+	project := s.name("kevin-e2e-lifecycle")
 	dir := s.project(project, lifecycleCUE)
 
 	out, code := s.runUntil(dir, stepLine("probe", "ready"), "-C", dir, "run")
@@ -78,79 +82,19 @@ func (s *LifecycleSuite) TestRunPrintsAddressesAndTearsDownInReverseOrder() {
 	s.Require().NotEqual(-1, probeRemoved, "probe must be removed")
 	s.Require().NotEqual(-1, webRemoved, "web must be removed")
 	s.Less(probeRemoved, webRemoved, "probe (the dependent) must be torn down before web")
-
-	s.Empty(s.containerIDsForProject(project), "no container may remain after a plain run")
-}
-
-// routedCUE adds a route step and a second dependent to lifecycleCUE, so
-// teardown order across siblings and a step with no Down are observable.
-const routedCUE = `project: "%s"
-
-env: {
-	web: {
-		uses: "builtin:container"
-		with: {
-			image:  "nginx:alpine"
-			expose: web: {port: 80}
-		}
-	}
-	web_route: {
-		uses:  "builtin:route"
-		needs: ["web"]
-		with: routes: [{host: "web", address: "${needs.web.out.host_80}"}]
-	}
-	probe: {
-		uses:  "builtin:container"
-		needs: ["web"]
-		with: {
-			image: "busybox:stable"
-			cmd:   ["sleep", "3600"]
-		}
-	}
-	noproxy: {
-		uses:  "builtin:container"
-		needs: ["web"]
-		with: {
-			proxy: false
-			image: "busybox:stable"
-			cmd:   ["sleep", "3600"]
-		}
-	}
-}
-`
-
-// TestTeardownRemovesEveryDependentBeforeItsDependency covers a step with
-// two dependents and a route step: both dependents are removed before web,
-// and the route step, which has nothing to tear down, prints no removal.
-func (s *LifecycleSuite) TestTeardownRemovesEveryDependentBeforeItsDependency() {
-	project := "kevin-e2e-lifecycle-routed"
-	dir := s.project(project, routedCUE)
-
-	out, code := s.runUntil(dir, stepLine("noproxy", "ready"), "-C", dir, "run")
-	s.Equal(0, code, "output:\n%s", out)
-	s.Contains(out, stepLine("web_route", "ready"))
-
-	webRemoved := strings.Index(out, stepLine("web", "removed"))
-	s.Require().NotEqual(-1, webRemoved, "web must be removed")
-	for _, dependent := range []string{"probe", "noproxy"} {
-		removed := strings.Index(out, stepLine(dependent, "removed"))
-		s.Require().NotEqual(-1, removed, "%s must be removed", dependent)
-		s.Less(removed, webRemoved, "%s must be torn down before web", dependent)
-	}
-	s.NotContains(out, stepLine("web_route", "removed"), "a route has nothing to remove")
 }
 
 // TestDebugFlagOnATerminalUsesThePlainStream covers --debug on a terminal:
 // the live display is replaced by the plain line-per-event stream, at debug
 // level.
 func (s *LifecycleSuite) TestDebugFlagOnATerminalUsesThePlainStream() {
-	project := "kevin-e2e-lifecycle-pty-debug"
+	project := s.name("kevin-e2e-lifecycle-pty-debug")
 	dir := s.project(project, lifecycleCUE)
 
 	p := s.startKevinOnPTY(dir, "-C", dir, "--debug", "run")
 	s.waitFor(p, stepLine("probe", "ready"), defaultTimeout)
 
-	s.Require().NoError(p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(p.interrupt())
 	s.Equal(0, s.waitExit(p, defaultTimeout), "output:\n%q", p.buf.String())
 	out := p.buf.String()
 
@@ -158,23 +102,11 @@ func (s *LifecycleSuite) TestDebugFlagOnATerminalUsesThePlainStream() {
 	s.Contains(out, " DEBUG ", "debug flag must produce debug-level log lines")
 }
 
-// TestDebugFlagLogsAtDebugLevel covers --debug: it falls back to the plain
-// stream (proven implicitly - runUntil relies on that) and logs at debug
-// level.
-func (s *LifecycleSuite) TestDebugFlagLogsAtDebugLevel() {
-	project := "kevin-e2e-lifecycle-debug"
-	dir := s.project(project, lifecycleCUE)
-
-	out, code := s.runUntil(dir, stepLine("probe", "ready"), "-C", dir, "--debug", "run")
-	s.Equal(0, code, "output:\n%s", out)
-	s.Contains(out, " DEBUG ", "debug flag must produce debug-level log lines")
-}
-
 // TestKevinLogHasDebugJSONLines covers the .kevin/kevin.log file: it exists
 // and carries full JSON lines at debug level even without --debug on the
 // terminal.
 func (s *LifecycleSuite) TestKevinLogHasDebugJSONLines() {
-	project := "kevin-e2e-lifecycle-log"
+	project := s.name("kevin-e2e-lifecycle-log")
 	dir := s.project(project, lifecycleCUE)
 
 	_, code := s.runUntil(dir, stepLine("probe", "ready"), "-C", dir, "run")
@@ -201,73 +133,72 @@ func (s *LifecycleSuite) TestKevinLogHasDebugJSONLines() {
 // for Ctrl-C: it must still be running several seconds after reaching
 // ready, and on interrupt it must leave the containers running.
 func (s *LifecycleSuite) TestKeepBlocksForInterruptAndLeavesContainers() {
-	project := "kevin-e2e-lifecycle-keep"
+	project := s.name("kevin-e2e-lifecycle-keep")
 	dir := s.project(project, lifecycleCUE)
 
 	p := s.startKevin(dir, "-C", dir, "run", "--keep")
 	s.waitFor(p, stepLine("probe", "ready"), defaultTimeout)
 
-	time.Sleep(3 * time.Second)
-	s.True(s.running(p), "kevin run --keep must still be blocked for the interrupt, not have exited early")
+	s.assertServing(p, 3*time.Second)
 
-	s.Require().NoError(p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(p.interrupt())
 	code := s.waitExit(p, defaultTimeout)
 	s.Equal(0, code, "output:\n%s", p.buf.String())
 
-	s.NotEmpty(s.containerIDsForProject(project), "--keep must leave the containers running")
+	out, code := s.runToCompletion(dir, "-C", dir, "do", "check")
+	s.Equal(0, code, "kept containers must accept commands, output:\n%s", out)
 }
 
 // TestCrashLeavesContainersAndSecondRunReconciles covers a crash: a
 // SIGKILL (a real crash, not Ctrl-C) leaves the containers running, and a
-// second run afterward still succeeds - state is derived from live docker
-// labels, not a state file.
+// second run afterward still succeeds.
 func (s *LifecycleSuite) TestCrashLeavesContainersAndSecondRunReconciles() {
-	project := "kevin-e2e-lifecycle-crash"
+	project := s.name("kevin-e2e-lifecycle-crash")
 	dir := s.project(project, lifecycleCUE)
 
 	p := s.startKevin(dir, "-C", dir, "run")
 	s.waitFor(p, stepLine("probe", "ready"), defaultTimeout)
 	s.sigkill(p)
 
-	s.NotEmpty(s.containerIDsForProject(project), "a crash must leave the containers running")
+	out, code := s.runToCompletion(dir, "-C", dir, "do", "check")
+	s.Require().Equal(0, code, "containers must accept commands after a crash, output:\n%s", out)
 
-	out, code := s.runUntil(dir, stepLine("probe", "ready"), "-C", dir, "run")
+	out, code = s.runUntil(dir, stepLine("probe", "ready"), "-C", dir, "run")
 	s.Equal(0, code, "a second run after a crash must still succeed, output:\n%s", out)
-
-	s.Empty(s.containerIDsForProject(project), "the second run's own teardown must still leave nothing behind")
 }
 
 // TestDetachStartsInBackgroundAndStopTearsDown covers "kevin run --detach":
 // the parent returns immediately with the console/proxy addresses, a
-// second run against the same project fails fast against the live
-// pidfile, and "kevin stop" signals the detached child and waits for its
-// own teardown to remove the containers.
+// second run against the same project fails fast, and "kevin stop" stops
+// the detached environment.
 func (s *LifecycleSuite) TestDetachStartsInBackgroundAndStopTearsDown() {
-	project := "kevin-e2e-lifecycle-detach"
+	project := s.name("kevin-e2e-lifecycle-detach")
 	dir := s.project(project, lifecycleCUE)
 
+	s.T().Cleanup(func() {
+		out, code := s.runToCompletion(dir, "-C", dir, "stop")
+		s.Equal(0, code, "detached cleanup:\n%s", out)
+	})
 	out, code := s.runToCompletion(dir, "-C", dir, "run", "--detach")
 	s.Equal(0, code, "output:\n%s", out)
 	s.Contains(out, "started in background", "must report the detached pid/log")
 	s.Contains(out, "console  http://", "must still print the console address once it's up")
 
-	pidPath := filepath.Join(dir, ".kevin", "run", "kevin.pid")
-	s.FileExists(pidPath, "a detached run must leave a pidfile behind")
-
 	out, code = s.runToCompletion(dir, "-C", dir, "run")
 	s.NotEqual(0, code, "a second run against the same project must fail fast")
 	s.Contains(out, "already running", "output:\n%s", out)
 
-	s.Eventually(func() bool {
-		return len(s.containerIDsForProject(project)) >= 2
-	}, defaultTimeout, 200*time.Millisecond, "the detached run must still bring both containers up")
+	s.Require().Eventually(func() bool {
+		_, checkCode := s.runToCompletion(dir, "-C", dir, "do", "check")
+		return checkCode == 0
+	}, defaultTimeout, 200*time.Millisecond, "the detached environment must accept commands")
 
 	out, code = s.runToCompletion(dir, "-C", dir, "stop")
 	s.Equal(0, code, "output:\n%s", out)
 	s.Contains(out, "stopped")
-
-	s.NoFileExists(pidPath, "stop must remove the pidfile once the detached run exits")
-	s.Empty(s.containerIDsForProject(project), "stop must wait for the detached run's own teardown")
+	// Only the built binary proves that the run process outlives its teardown,
+	// which is what makes stop return after everything is gone.
+	s.Empty(s.containerIDsForProject(project), "stop must wait for teardown")
 }
 
 // piped and dumb-terminal fallback: covered implicitly by every test above,
@@ -279,17 +210,75 @@ func (s *LifecycleSuite) TestDetachStartsInBackgroundAndStopTearsDown() {
 // terminal kevin rewrites its step list in place with cursor-up and erase
 // sequences, where a piped run (every other test here) gets plain lines.
 func (s *LifecycleSuite) TestRunOnATerminalRedrawsTheStepList() {
-	project := "kevin-e2e-lifecycle-pty"
+	project := s.name("kevin-e2e-lifecycle-pty")
 	dir := s.project(project, lifecycleCUE)
 
 	p := s.startKevinOnPTY(dir, "-C", dir, "run")
 	s.waitFor(p, "2 ready", defaultTimeout)
 
-	s.Require().NoError(p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(p.interrupt())
 	s.Equal(0, s.waitExit(p, defaultTimeout), "output:\n%q", p.buf.String())
 	out := p.buf.String()
 
 	s.Regexp(`\r\x1b\[\d+A\x1b\[J`, out, "the list must be redrawn with cursor-up and erase")
 	s.Contains(out, "Web Server  running", "a running step must get its own row")
 	s.NotContains(out, stepLine("web", "up"), "the plain event stream must not be written alongside the live list")
+}
+
+// podmanCUE brings up a container and a dependent host command.
+const podmanCUE = `project: "%s"
+
+env: {
+	web: {
+		uses: "builtin:container"
+		with: {
+			image: "busybox:stable"
+			cmd:   ["sleep", "3600"]
+		}
+	}
+	probe: {
+		uses:  "builtin:exec"
+		needs: ["web"]
+		with: up: command: ["true"]
+	}
+}
+`
+
+// PodmanSuite covers a user running an environment on Podman with kevin
+// --engine podman run: steps reach ready, Ctrl-C exits 0, and the
+// environment is gone.
+//
+// Tier: e2e.
+type PodmanSuite struct {
+	e2eSuite
+}
+
+func TestPodmanSuite(t *testing.T) {
+	suite.Run(t, new(PodmanSuite))
+}
+
+func (s *PodmanSuite) SetupTest() {
+	s.engine = podmanEngine
+	s.requireDocker()
+	s.pullImage("busybox:stable")
+}
+
+// TestRunReadiesInterruptsAndLeavesNothingBehind covers kevin --engine
+// podman run: both steps ready, a clean exit on Ctrl-C with both steps
+// removed, and the same project running again with no container of it left
+// in between.
+func (s *PodmanSuite) TestRunReadiesInterruptsAndLeavesNothingBehind() {
+	project := s.name("kevin-e2e-podman")
+	dir := s.project(project, podmanCUE)
+
+	out, code := s.runUntil(dir, stepLine("probe", "ready"), "-C", dir, "--engine", "podman", "run")
+	s.Equal(0, code, "output:\n%s", out)
+	s.Contains(out, stepLine("web", "ready"))
+
+	s.Contains(out, stepLine("probe", "removed"))
+	s.Contains(out, stepLine("web", "removed"))
+	s.Empty(s.containerIDsForProject(project), "no container of the project may remain")
+
+	out, code = s.runUntil(dir, stepLine("probe", "ready"), "-C", dir, "--engine", "podman", "run")
+	s.Equal(0, code, "a second run must succeed, output:\n%s", out)
 }

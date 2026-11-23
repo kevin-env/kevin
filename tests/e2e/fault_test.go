@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -65,10 +64,9 @@ env: {
 }
 `
 
-// FaultSuite covers builtin:fault end to end against a real docker
-// container and a real relay - the one path a unit test can't reach,
-// since internal/relay.Relay's fields are unexported outside its own
-// package, and internal/engine's own tests have no way to fake it.
+// FaultSuite covers a user cutting a container's traffic with a
+// builtin:fault step: the backend is reachable before the fault, blocked
+// while it is applied, and teardown still exits cleanly.
 //
 // Tier: e2e.
 type FaultSuite struct {
@@ -86,13 +84,13 @@ func TestFaultSuite(t *testing.T) {
 func (s *FaultSuite) TestFaultBlocksTrafficThenClearsOnTeardown() {
 	s.requireDocker()
 
-	project := "kevin-e2e-fault"
+	project := s.name("kevin-e2e-fault")
 	dir := s.project(project, faultCUE)
 
 	p := s.startKevin(dir, "-C", dir, "run")
 	s.waitFor(p, stepLine("check", "ready"), defaultTimeout)
 
-	s.Require().NoError(p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(p.interrupt())
 	code := s.waitExit(p, defaultTimeout)
 	s.Equal(0, code, "output:\n%s", p.buf.String())
 

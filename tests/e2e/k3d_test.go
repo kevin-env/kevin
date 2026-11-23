@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -60,12 +59,12 @@ func (s *K3dSuite) SetupSuite() {
 		}
 	}
 
-	s.project = "kevin-e2e-k3d"
+	s.project = s.name("kevin-e2e-k3d")
 	s.dir = s.T().TempDir()
 	s.writeCUE(s.dir, proxyBlock(s.T())+fmt.Sprintf(k3dCUE, s.project))
-	s.cleanupProject(s.project)
+	s.cleanupCluster("k3d", s.project+"-cluster", s.dir)
 
-	s.p = s.startKevin(s.dir, "-C", s.dir, "run")
+	s.p = s.startClusterKevin(s.dir, "-C", s.dir, "run")
 	s.waitFor(s.p, stepLine("cluster", "ready"), k3dTimeout)
 }
 
@@ -73,7 +72,7 @@ func (s *K3dSuite) TearDownSuite() {
 	if s.p == nil {
 		return
 	}
-	s.Require().NoError(s.p.cmd.Process.Signal(syscall.SIGINT))
+	s.Require().NoError(s.p.interrupt())
 	s.Equal(0, s.waitExit(s.p, k3dTimeout), "output:\n%s", s.p.buf.String())
 }
 

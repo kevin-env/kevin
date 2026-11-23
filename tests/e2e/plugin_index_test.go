@@ -18,11 +18,13 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// PluginIndexSuite covers docs/site/content/docs/guides/plugin-discovery.md:
-// kevin plugin index add/list/remove/update/show, kevin plugin search, and
-// kevin plugin index install, against a real local git fixture repo. The
-// federated version_source + sigstore case needs cosign and an interactive
-// OIDC login, so it is checked by hand; this suite covers minisign only.
+// PluginIndexSuite covers a user finding and installing plugins through a
+// plugin index, as docs/site/content/docs/guides/third-party-plugins.md
+// describes: kevin plugin index add/list/remove/update/show, kevin plugin
+// search, and kevin plugin index install, against a real local git fixture
+// repo. The federated version_source + sigstore case needs cosign and an
+// interactive OIDC login, so it is checked by hand; this suite covers
+// minisign only.
 //
 // Tier: e2e.
 type PluginIndexSuite struct {
@@ -177,7 +179,7 @@ func (s *PluginIndexSuite) TestInstallTrustsSignerAndWritesSnippet() {
 		"plugins/signed/versions/1.0.0.yaml": "version: 1.0.0\nsource:\n  oci: ghcr.io/example/signed:v1.0.0\n  signing:\n    scheme: minisign\n",
 	})
 
-	project := "kevin-e2e-plugin-index-install"
+	project := s.name("kevin-e2e-plugin-index-install")
 	projectDir := s.project(project, "project: \"%s\"\n")
 
 	out, code := s.runToCompletionWithEnv(projectDir, env, "plugin", "index", "add", url, "--as", "e2e-repo")
