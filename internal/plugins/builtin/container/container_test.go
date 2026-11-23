@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"cuelang.org/go/cue"
@@ -509,44 +510,48 @@ func TestUpWithFakeEngine(t *testing.T) {
 	})
 
 	t.Run("gives up once the start_timeout deadline passes", func(t *testing.T) {
-		useFakeRuntime(t, fakeRuntime{
-			run: func(context.Context, container.RunSpec) (string, error) { return "abc123", nil },
-			inspect: func(context.Context, string) (container.Container, error) {
-				// Never running, never exited: the container is stuck starting up.
-				return container.Container{}, nil
-			},
-		})
+		synctest.Test(t, func(t *testing.T) {
+			useFakeRuntime(t, fakeRuntime{
+				run: func(context.Context, container.RunSpec) (string, error) { return "abc123", nil },
+				inspect: func(context.Context, string) (container.Container, error) {
+					// Never running, never exited: the container is stuck starting up.
+					return container.Container{}, nil
+				},
+			})
 
-		start := time.Now()
-		_, err := typed(Container{}).Up(t.Context(), &plugin.UpRequest{
-			Step:   "stuck",
-			Config: withDefaults(t, `{"image":"nginx","start_timeout":"20ms"}`),
-		}, &noopEmitter{})
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.Less(t, time.Since(start), 2*time.Second, "Up must give up at the deadline, not hang")
+			start := time.Now()
+			_, err := typed(Container{}).Up(t.Context(), &plugin.UpRequest{
+				Step:   "stuck",
+				Config: withDefaults(t, `{"image":"nginx","start_timeout":"20ms"}`),
+			}, &noopEmitter{})
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Less(t, time.Since(start), 2*time.Second, "Up must give up at the deadline, not hang")
+		})
 	})
 
 	t.Run("a slow image pull does not count against the start_timeout", func(t *testing.T) {
-		useFakeRuntime(t, fakeRuntime{
-			run: func(context.Context, container.RunSpec) (string, error) {
-				// Run pulls the image first, and the pull takes longer than start_timeout.
-				time.Sleep(100 * time.Millisecond)
-				return "abc123", nil
-			},
-			inspect: func(ctx context.Context, _ string) (container.Container, error) {
-				// Like the real engine, fail when the deadline has passed.
-				if err := ctx.Err(); err != nil {
-					return container.Container{}, err
-				}
-				return container.Container{Running: true}, nil
-			},
-		})
+		synctest.Test(t, func(t *testing.T) {
+			useFakeRuntime(t, fakeRuntime{
+				run: func(context.Context, container.RunSpec) (string, error) {
+					// Run pulls the image first, and the pull takes longer than start_timeout.
+					time.Sleep(100 * time.Millisecond)
+					return "abc123", nil
+				},
+				inspect: func(ctx context.Context, _ string) (container.Container, error) {
+					// Like the real engine, fail when the deadline has passed.
+					if err := ctx.Err(); err != nil {
+						return container.Container{}, err
+					}
+					return container.Container{Running: true}, nil
+				},
+			})
 
-		_, err := typed(Container{}).Up(t.Context(), &plugin.UpRequest{
-			Step:   "slowpull",
-			Config: withDefaults(t, `{"image":"nginx","start_timeout":"20ms"}`),
-		}, &noopEmitter{})
-		require.NoError(t, err)
+			_, err := typed(Container{}).Up(t.Context(), &plugin.UpRequest{
+				Step:   "slowpull",
+				Config: withDefaults(t, `{"image":"nginx","start_timeout":"20ms"}`),
+			}, &noopEmitter{})
+			require.NoError(t, err)
+		})
 	})
 
 	t.Run("passes user, workdir, and limits to the engine", func(t *testing.T) {

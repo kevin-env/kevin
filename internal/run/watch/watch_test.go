@@ -1,22 +1,21 @@
-package watch_test
+package watch
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/kevin-env/kevin/internal/run/watch"
 )
 
 const debounce = 50 * time.Millisecond
 
-func newWatcher(t *testing.T, dir string, steps map[string][]string) *watch.Watcher {
+func newWatcher(t *testing.T, dir string, steps map[string][]string) *Watcher {
 	t.Helper()
-	w, err := watch.New(dir, steps, debounce)
+	w, err := New(dir, steps, debounce)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	return w
@@ -27,18 +26,19 @@ func writeFile(t *testing.T, path, content string) {
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 }
 
-func expectEvent(t *testing.T, w *watch.Watcher) watch.Event {
+func expectEvent(t *testing.T, w *Watcher) Event {
 	t.Helper()
 	select {
 	case ev := <-w.Events():
 		return ev
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "no event")
-		return watch.Event{}
+		return Event{}
 	}
 }
 
-func expectQuiet(t *testing.T, w *watch.Watcher) {
+// Real fsnotify callers need a bounded quiet window for kernel event delivery.
+func expectQuiet(t *testing.T, w *Watcher) {
 	t.Helper()
 	select {
 	case ev := <-w.Events():
@@ -61,14 +61,21 @@ func TestWatcher(t *testing.T) {
 	})
 
 	t.Run("a burst triggers once", func(t *testing.T) {
-		dir := t.TempDir()
-		w := newWatcher(t, dir, map[string][]string{"api": {"."}})
-
-		for i := range 10 {
-			writeFile(t, filepath.Join(dir, "a.txt"), string(rune('a'+i)))
-		}
-		expectEvent(t, w)
-		expectQuiet(t, w)
+		synctest.Test(t, func(t *testing.T) {
+			w := &Watcher{
+				debounce: debounce,
+				events:   make(chan Event),
+				done:     make(chan struct{}),
+				pending:  make(map[string]*pendingEvent),
+			}
+			// Kernel delivery cannot guarantee that a burst stays within the debounce window.
+			for range 10 {
+				w.schedule("api", "a.txt")
+				time.Sleep(debounce / 2)
+			}
+			assert.Equal(t, Event{Step: "api", Path: "a.txt"}, expectEvent(t, w))
+			expectQuiet(t, w)
+		})
 	})
 
 	t.Run("ignored paths never trigger", func(t *testing.T) {
@@ -123,17 +130,25 @@ func TestWatcher(t *testing.T) {
 
 	t.Run("close with an event pending is safe", func(t *testing.T) {
 		dir := t.TempDir()
-		w, err := watch.New(dir, map[string][]string{"a": {"."}}, debounce)
+		w, err := New(dir, map[string][]string{"a": {"."}}, debounce)
 		require.NoError(t, err)
 
-		writeFile(t, filepath.Join(dir, "a.txt"), "x")
-		time.Sleep(debounce / 2)
-		require.NoError(t, w.Close())
-		time.Sleep(2 * debounce)
+		t.Cleanup(func() { _ = w.Close() })
+		synctest.Test(t, func(t *testing.T) {
+			// Schedule directly so Close sees a pending timer, regardless of fsnotify delivery.
+			w.schedule("a", "a.txt")
+			require.NoError(t, w.Close())
+			time.Sleep(2 * debounce)
+			select {
+			case ev := <-w.Events():
+				assert.Failf(t, "event after Close", "%+v", ev)
+			default:
+			}
+		})
 	})
 
 	t.Run("a missing path fails", func(t *testing.T) {
-		_, err := watch.New(t.TempDir(), map[string][]string{"api": {"nope"}}, debounce)
+		_, err := New(t.TempDir(), map[string][]string{"api": {"nope"}}, debounce)
 		require.Error(t, err)
 	})
 }

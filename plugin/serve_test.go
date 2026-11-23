@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -822,20 +823,22 @@ type stepWithToolProvider struct {
 
 func TestExitWhenOrphaned(t *testing.T) {
 	t.Run("exits when the parent differs", func(t *testing.T) {
-		done := make(chan struct{})
-		go exitWhenOrphaned(os.Getppid()+1, time.Millisecond, func() { close(done) })
-
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("exit was not called")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			done := make(chan struct{})
+			go exitWhenOrphaned(os.Getppid()+1, time.Millisecond, func() { close(done) })
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "exit was not called")
+			}
+		})
 	})
 
 	t.Run("keeps running while the parent is unchanged", func(t *testing.T) {
 		var called atomic.Bool
 		go exitWhenOrphaned(os.Getppid(), time.Millisecond, func() { called.Store(true) })
 
+		// The unchanged-parent loop has no stop hook, so it cannot finish in a synctest bubble.
 		time.Sleep(50 * time.Millisecond)
 		assert.False(t, called.Load())
 	})

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -104,78 +104,97 @@ func TestWalk(t *testing.T) {
 	})
 
 	t.Run("runs independent steps in parallel", func(t *testing.T) {
-		g := New(map[string][]string{"a": nil, "b": nil, "c": nil})
+		synctest.Test(t, func(t *testing.T) {
+			g := New(map[string][]string{"a": nil, "b": nil, "c": nil})
 
-		var inFlight, peak atomic.Int32
-		_, err := Walk(t.Context(), g, func(context.Context, string, map[string]Outputs) (Outputs, error) {
-			n := inFlight.Add(1)
-			for {
-				old := peak.Load()
-				if n <= old || peak.CompareAndSwap(old, n) {
-					break
+			release := make(chan struct{})
+			var inFlight, peak atomic.Int32
+			go func() {
+				synctest.Wait()
+				assert.Equal(t, int32(3), inFlight.Load(), "steps must hold their slots until released")
+				close(release)
+			}()
+			_, err := Walk(t.Context(), g, func(context.Context, string, map[string]Outputs) (Outputs, error) {
+				n := inFlight.Add(1)
+				for {
+					old := peak.Load()
+					if n <= old || peak.CompareAndSwap(old, n) {
+						break
+					}
 				}
-			}
-			time.Sleep(20 * time.Millisecond)
-			inFlight.Add(-1)
-			return nil, nil //nolint:nilnil // a nil Outputs is a valid empty result, not the caller ever mistaking it for "not found"
-		}, 0)
-		require.NoError(t, err)
-		assert.Equal(t, int32(3), peak.Load(), "independent steps must overlap")
+				<-release
+				inFlight.Add(-1)
+				return nil, nil //nolint:nilnil // a nil Outputs is a valid empty result, not the caller ever mistaking it for "not found"
+			}, 0)
+			require.NoError(t, err)
+			assert.Equal(t, int32(3), peak.Load(), "independent steps must overlap")
+		})
 	})
 
 	t.Run("maxParallel caps how many steps run at once", func(t *testing.T) {
-		g := New(map[string][]string{"a": nil, "b": nil, "c": nil, "d": nil})
+		synctest.Test(t, func(t *testing.T) {
+			g := New(map[string][]string{"a": nil, "b": nil, "c": nil, "d": nil})
 
-		var inFlight, peak atomic.Int32
-		_, err := Walk(t.Context(), g, func(context.Context, string, map[string]Outputs) (Outputs, error) {
-			n := inFlight.Add(1)
-			for {
-				old := peak.Load()
-				if n <= old || peak.CompareAndSwap(old, n) {
-					break
+			release := make(chan struct{})
+			var inFlight, peak atomic.Int32
+			go func() {
+				synctest.Wait()
+				assert.Equal(t, int32(2), inFlight.Load(), "steps must hold their slots until released")
+				close(release)
+			}()
+			_, err := Walk(t.Context(), g, func(context.Context, string, map[string]Outputs) (Outputs, error) {
+				n := inFlight.Add(1)
+				for {
+					old := peak.Load()
+					if n <= old || peak.CompareAndSwap(old, n) {
+						break
+					}
 				}
-			}
-			time.Sleep(20 * time.Millisecond)
-			inFlight.Add(-1)
-			return nil, nil //nolint:nilnil // a nil Outputs is a valid empty result, not the caller ever mistaking it for "not found"
-		}, 2)
-		require.NoError(t, err)
-		assert.Equal(t, int32(2), peak.Load(), "maxParallel must cap concurrent steps")
+				<-release
+				inFlight.Add(-1)
+				return nil, nil //nolint:nilnil // a nil Outputs is a valid empty result, not the caller ever mistaking it for "not found"
+			}, 2)
+			require.NoError(t, err)
+			assert.Equal(t, int32(2), peak.Load(), "maxParallel must cap concurrent steps")
+		})
 	})
 
 	t.Run("a step queued for a full slot stops when the context is canceled", func(t *testing.T) {
-		g := New(map[string][]string{"a": nil, "b": nil, "c": nil})
+		synctest.Test(t, func(t *testing.T) {
+			g := New(map[string][]string{"a": nil, "b": nil, "c": nil})
 
-		ctx, cancel := context.WithCancel(t.Context())
-		started := make(chan string, 1)
-		release := make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			started := make(chan string, 1)
+			release := make(chan struct{})
 
-		type walkResult struct {
-			results map[string]Outputs
-			err     error
-		}
-		done := make(chan walkResult, 1)
-		go func() {
-			results, err := Walk(ctx, g, func(_ context.Context, name string, _ map[string]Outputs) (Outputs, error) {
-				select {
-				case started <- name:
-				default:
-				}
-				<-release
-				return Outputs{"v": name}, nil
-			}, 1)
-			done <- walkResult{results, err}
-		}()
+			type walkResult struct {
+				results map[string]Outputs
+				err     error
+			}
+			done := make(chan walkResult, 1)
+			go func() {
+				results, err := Walk(ctx, g, func(_ context.Context, name string, _ map[string]Outputs) (Outputs, error) {
+					select {
+					case started <- name:
+					default:
+					}
+					<-release
+					return Outputs{"v": name}, nil
+				}, 1)
+				done <- walkResult{results, err}
+			}()
 
-		ranFirst := <-started
-		cancel()
-		time.Sleep(20 * time.Millisecond) // give the two queued steps time to observe cancellation before the slot frees
-		close(release)
+			synctest.Wait()
+			ranFirst := <-started
+			cancel()
+			synctest.Wait()
+			close(release)
 
-		r := <-done
-		require.NoError(t, r.err, "a step canceled while queued for a slot must not report an error")
-		assert.Len(t, r.results, 1, "the two steps still queued for the slot must be canceled, not run")
-		assert.Contains(t, r.results, ranFirst, "the step that already held the slot must still complete")
+			r := <-done
+			require.NoError(t, r.err, "a step canceled while queued for a slot must not report an error")
+			assert.Len(t, r.results, 1, "the two steps still queued for the slot must be canceled, not run")
+			assert.Contains(t, r.results, ranFirst, "the step that already held the slot must still complete")
+		})
 	})
 
 	t.Run("a failure skips dependents and reports the root cause", func(t *testing.T) {
@@ -291,29 +310,37 @@ func TestWalkFrom(t *testing.T) {
 	})
 
 	t.Run("maxParallel caps concurrent steps like Walk", func(t *testing.T) {
-		g := New(map[string][]string{"a": nil, "b": nil, "c": nil, "d": nil})
+		synctest.Test(t, func(t *testing.T) {
+			g := New(map[string][]string{"a": nil, "b": nil, "c": nil, "d": nil})
 
-		var inFlight, peak atomic.Int32
-		results, err := WalkFrom(t.Context(), g,
-			map[string]bool{"a": true, "b": true, "c": true, "d": true},
-			nil,
-			func(context.Context, string, map[string]Outputs) (Outputs, error) {
-				n := inFlight.Add(1)
-				for {
-					old := peak.Load()
-					if n <= old || peak.CompareAndSwap(old, n) {
-						break
+			release := make(chan struct{})
+			var inFlight, peak atomic.Int32
+			go func() {
+				synctest.Wait()
+				assert.Equal(t, int32(2), inFlight.Load(), "steps must hold their slots until released")
+				close(release)
+			}()
+			results, err := WalkFrom(t.Context(), g,
+				map[string]bool{"a": true, "b": true, "c": true, "d": true},
+				nil,
+				func(context.Context, string, map[string]Outputs) (Outputs, error) {
+					n := inFlight.Add(1)
+					for {
+						old := peak.Load()
+						if n <= old || peak.CompareAndSwap(old, n) {
+							break
+						}
 					}
-				}
-				time.Sleep(20 * time.Millisecond)
-				inFlight.Add(-1)
-				return nil, nil //nolint:nilnil // a nil Outputs is a valid empty result, not the caller ever mistaking it for "not found"
-			},
-			2,
-		)
-		require.NoError(t, err)
-		assert.Len(t, results, 4)
-		assert.Equal(t, int32(2), peak.Load(), "maxParallel must cap concurrent steps in WalkFrom too")
+					<-release
+					inFlight.Add(-1)
+					return nil, nil //nolint:nilnil // a nil Outputs is a valid empty result, not the caller ever mistaking it for "not found"
+				},
+				2,
+			)
+			require.NoError(t, err)
+			assert.Len(t, results, 4)
+			assert.Equal(t, int32(2), peak.Load(), "maxParallel must cap concurrent steps in WalkFrom too")
+		})
 	})
 
 	t.Run("skips a step with no prior output and not in run", func(t *testing.T) {
