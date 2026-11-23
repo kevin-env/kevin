@@ -709,16 +709,16 @@ func (_m *mockminikubeCLI) EXPECT() *mockminikubeCLI_Expecter {
 }
 
 // Delete provides a mock function for the type mockminikubeCLI
-func (_mock *mockminikubeCLI) Delete(ctx context.Context, name string, home string, stderr io.Writer) error {
-	ret := _mock.Called(ctx, name, home, stderr)
+func (_mock *mockminikubeCLI) Delete(ctx context.Context, name string, home string, rootless bool, stderr io.Writer) error {
+	ret := _mock.Called(ctx, name, home, rootless, stderr)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Delete")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, io.Writer) error); ok {
-		r0 = returnFunc(ctx, name, home, stderr)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, bool, io.Writer) error); ok {
+		r0 = returnFunc(ctx, name, home, rootless, stderr)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -734,12 +734,13 @@ type mockminikubeCLI_Delete_Call struct {
 //   - ctx context.Context
 //   - name string
 //   - home string
+//   - rootless bool
 //   - stderr io.Writer
-func (_e *mockminikubeCLI_Expecter) Delete(ctx any, name any, home any, stderr any) *mockminikubeCLI_Delete_Call {
-	return &mockminikubeCLI_Delete_Call{Call: _e.mock.On("Delete", ctx, name, home, stderr)}
+func (_e *mockminikubeCLI_Expecter) Delete(ctx any, name any, home any, rootless any, stderr any) *mockminikubeCLI_Delete_Call {
+	return &mockminikubeCLI_Delete_Call{Call: _e.mock.On("Delete", ctx, name, home, rootless, stderr)}
 }
 
-func (_c *mockminikubeCLI_Delete_Call) Run(run func(ctx context.Context, name string, home string, stderr io.Writer)) *mockminikubeCLI_Delete_Call {
+func (_c *mockminikubeCLI_Delete_Call) Run(run func(ctx context.Context, name string, home string, rootless bool, stderr io.Writer)) *mockminikubeCLI_Delete_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -753,15 +754,20 @@ func (_c *mockminikubeCLI_Delete_Call) Run(run func(ctx context.Context, name st
 		if args[2] != nil {
 			arg2 = args[2].(string)
 		}
-		var arg3 io.Writer
+		var arg3 bool
 		if args[3] != nil {
-			arg3 = args[3].(io.Writer)
+			arg3 = args[3].(bool)
+		}
+		var arg4 io.Writer
+		if args[4] != nil {
+			arg4 = args[4].(io.Writer)
 		}
 		run(
 			arg0,
 			arg1,
 			arg2,
 			arg3,
+			arg4,
 		)
 	})
 	return _c
@@ -772,22 +778,22 @@ func (_c *mockminikubeCLI_Delete_Call) Return(err error) *mockminikubeCLI_Delete
 	return _c
 }
 
-func (_c *mockminikubeCLI_Delete_Call) RunAndReturn(run func(ctx context.Context, name string, home string, stderr io.Writer) error) *mockminikubeCLI_Delete_Call {
+func (_c *mockminikubeCLI_Delete_Call) RunAndReturn(run func(ctx context.Context, name string, home string, rootless bool, stderr io.Writer) error) *mockminikubeCLI_Delete_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // ImageLoad provides a mock function for the type mockminikubeCLI
-func (_mock *mockminikubeCLI) ImageLoad(ctx context.Context, name string, home string, path string, stderr io.Writer) error {
-	ret := _mock.Called(ctx, name, home, path, stderr)
+func (_mock *mockminikubeCLI) ImageLoad(ctx context.Context, name string, home string, path string, rootless bool, stderr io.Writer) error {
+	ret := _mock.Called(ctx, name, home, path, rootless, stderr)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ImageLoad")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, string, io.Writer) error); ok {
-		r0 = returnFunc(ctx, name, home, path, stderr)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, string, bool, io.Writer) error); ok {
+		r0 = returnFunc(ctx, name, home, path, rootless, stderr)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -804,12 +810,13 @@ type mockminikubeCLI_ImageLoad_Call struct {
 //   - name string
 //   - home string
 //   - path string
+//   - rootless bool
 //   - stderr io.Writer
-func (_e *mockminikubeCLI_Expecter) ImageLoad(ctx any, name any, home any, path any, stderr any) *mockminikubeCLI_ImageLoad_Call {
-	return &mockminikubeCLI_ImageLoad_Call{Call: _e.mock.On("ImageLoad", ctx, name, home, path, stderr)}
+func (_e *mockminikubeCLI_Expecter) ImageLoad(ctx any, name any, home any, path any, rootless any, stderr any) *mockminikubeCLI_ImageLoad_Call {
+	return &mockminikubeCLI_ImageLoad_Call{Call: _e.mock.On("ImageLoad", ctx, name, home, path, rootless, stderr)}
 }
 
-func (_c *mockminikubeCLI_ImageLoad_Call) Run(run func(ctx context.Context, name string, home string, path string, stderr io.Writer)) *mockminikubeCLI_ImageLoad_Call {
+func (_c *mockminikubeCLI_ImageLoad_Call) Run(run func(ctx context.Context, name string, home string, path string, rootless bool, stderr io.Writer)) *mockminikubeCLI_ImageLoad_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -827,9 +834,13 @@ func (_c *mockminikubeCLI_ImageLoad_Call) Run(run func(ctx context.Context, name
 		if args[3] != nil {
 			arg3 = args[3].(string)
 		}
-		var arg4 io.Writer
+		var arg4 bool
 		if args[4] != nil {
-			arg4 = args[4].(io.Writer)
+			arg4 = args[4].(bool)
+		}
+		var arg5 io.Writer
+		if args[5] != nil {
+			arg5 = args[5].(io.Writer)
 		}
 		run(
 			arg0,
@@ -837,6 +848,7 @@ func (_c *mockminikubeCLI_ImageLoad_Call) Run(run func(ctx context.Context, name
 			arg2,
 			arg3,
 			arg4,
+			arg5,
 		)
 	})
 	return _c
@@ -847,7 +859,7 @@ func (_c *mockminikubeCLI_ImageLoad_Call) Return(err error) *mockminikubeCLI_Ima
 	return _c
 }
 
-func (_c *mockminikubeCLI_ImageLoad_Call) RunAndReturn(run func(ctx context.Context, name string, home string, path string, stderr io.Writer) error) *mockminikubeCLI_ImageLoad_Call {
+func (_c *mockminikubeCLI_ImageLoad_Call) RunAndReturn(run func(ctx context.Context, name string, home string, path string, rootless bool, stderr io.Writer) error) *mockminikubeCLI_ImageLoad_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -415,6 +415,17 @@ func TestK3dDriverDelete(t *testing.T) {
 		assert.Equal(t, "kevin-k3d-demo", network)
 	})
 
+	t.Run("a network still in use is an error", func(t *testing.T) {
+		rt := fakeRuntime{networkRemove: func(context.Context, string) error { return container.ErrNetworkInUse }}
+		cli := newMockk3dCLI(t)
+		cli.EXPECT().Delete(mock.Anything, "demo", mock.Anything, mock.Anything).Return(nil)
+		d := &k3dDriver{name: "demo", rt: rt, cli: cli}
+
+		err := d.Delete(t.Context(), &capture{})
+		require.ErrorIs(t, err, container.ErrNetworkInUse)
+		assert.Contains(t, err.Error(), "demo")
+	})
+
 	t.Run("without a runtime it leaves the network", func(t *testing.T) {
 		cli := newMockk3dCLI(t)
 		cli.EXPECT().Delete(mock.Anything, "demo", mock.Anything, mock.Anything).Return(nil)

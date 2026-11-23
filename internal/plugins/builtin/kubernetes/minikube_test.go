@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -253,10 +255,65 @@ func (e *engineRuntime) Output(_ context.Context, _ io.Reader, args ...string) (
 	return "", e.err
 }
 
+// goneNodes hides the nodes that a delete removed from a runtime's listing,
+// until a start brings them back. It is safe for the concurrent use of the
+// seeding goroutine.
+type goneNodes struct {
+	mu   sync.Mutex
+	gone map[string]bool
+}
+
+func (g *goneNodes) delete(name string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.gone == nil {
+		g.gone = map[string]bool{}
+	}
+	g.gone[name] = true
+}
+
+func (g *goneNodes) restore() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	clear(g.gone)
+}
+
+// list wraps a listByLabel so that it leaves out the deleted nodes.
+func (g *goneNodes) list(listed func(context.Context, string, string) ([]string, error)) func(context.Context, string, string) ([]string, error) {
+	if listed == nil {
+		return nil
+	}
+	return func(ctx context.Context, key, value string) ([]string, error) {
+		names, err := listed(ctx, key, value)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return g.gone[name] }), err
+	}
+}
+
+// stubbedMinikube returns a driver whose minikube commands are stubbed. The
+// runtime's node listing follows them: a delete removes the node it names,
+// and a start restores every node, as the real commands do.
 func stubbedMinikube(t *testing.T, rt driverRuntime, start func() error) (*minikubeDriver, *[]string) {
 	t.Helper()
 	root := t.TempDir()
 	var calls []string
+	var nodes goneNodes
+	switch typed := rt.(type) {
+	case fakeRuntime:
+		typed.listByLabel = nodes.list(typed.listByLabel)
+		rt = typed
+	case rootlessRuntime:
+		typed.listByLabel = nodes.list(typed.listByLabel)
+		rt = typed
+	case *engineRuntime:
+		typed.listByLabel = nodes.list(typed.listByLabel)
+	case *addressingRuntime:
+		typed.listByLabel = nodes.list(typed.listByLabel)
+	case nil:
+	default:
+		t.Fatalf("stubbedMinikube cannot track the nodes of a %T: add it to the switch", rt)
+	}
 	cli := newMockminikubeCLI(t)
 	d := &minikubeDriver{
 		name:       "demo",
@@ -266,14 +323,16 @@ func stubbedMinikube(t *testing.T, rt driverRuntime, start func() error) (*minik
 		cli:        cli,
 		cacheDir:   func() (string, error) { return filepath.Join(root, "cache"), nil },
 	}
-	cli.EXPECT().Delete(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
-		RunAndReturn(func(_ context.Context, name, home string, _ io.Writer) error {
+	cli.EXPECT().Delete(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, name, home string, _ bool, _ io.Writer) error {
 			assert.Equal(t, d.home(), home)
+			nodes.delete(name)
 			calls = append(calls, "delete "+name)
 			return nil
 		}).Maybe()
 	cli.EXPECT().Start(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ context.Context, spec minikubecmd.StartSpec, _, _ io.Writer) error {
+			nodes.restore()
 			if start != nil {
 				return start()
 			}
@@ -298,7 +357,7 @@ func TestMinikubeDriverCreate(t *testing.T) {
 		nodes, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"demo", "demo-m02"}, nodes)
-		assert.Equal(t, []string{"delete demo", "delete demo", "delete demo-m02", "start"}, *calls,
+		assert.Equal(t, []string{"delete demo", "delete demo-m02", "start"}, *calls,
 			"the fake runtime reports the nodes before and after the start")
 	})
 
@@ -450,6 +509,24 @@ func TestMinikubeDriverCreate(t *testing.T) {
 		assert.Equal(t, []string{"delete demo"}, *calls)
 	})
 
+	t.Run("a stale node that survives its delete stops the create", func(t *testing.T) {
+		d, calls := stubbedMinikube(t, nil, nil)
+		d.rt = fakeRuntime{listByLabel: func(context.Context, string, string) ([]string, error) { return []string{"demo"}, nil }}
+
+		_, err := d.Create(t.Context(), createSpec{}, &capture{})
+		require.ErrorIs(t, err, ErrNodesRemain)
+		assert.NotContains(t, *calls, "start")
+	})
+
+	t.Run("a stale network that stays in use stops the create", func(t *testing.T) {
+		rt := fakeRuntime{networkRemove: func(context.Context, string) error { return container.ErrNetworkInUse }}
+		d, calls := stubbedMinikube(t, rt, nil)
+
+		_, err := d.Create(t.Context(), createSpec{}, &capture{})
+		require.ErrorIs(t, err, container.ErrNetworkInUse)
+		assert.NotContains(t, *calls, "start")
+	})
+
 	t.Run("a cluster with no nodes is an error", func(t *testing.T) {
 		d, _ := stubbedMinikube(t, fakeRuntime{}, nil)
 
@@ -484,6 +561,68 @@ func TestMinikubeDriverDelete(t *testing.T) {
 		assert.FileExists(t, filepath.Join(cache, "kept"), "the shared cache is left alone")
 	})
 
+	t.Run("nodes that survive the delete are an error that names them", func(t *testing.T) {
+		rt := fakeRuntime{listByLabel: func(context.Context, string, string) ([]string, error) {
+			return []string{"demo", "demo-m02"}, nil
+		}}
+		d, _ := stubbedMinikube(t, nil, nil)
+		d.rt = rt
+
+		err := d.Delete(t.Context(), &capture{})
+		require.ErrorIs(t, err, ErrNodesRemain)
+		assert.Contains(t, err.Error(), "demo, demo-m02")
+	})
+
+	t.Run("an engine that cannot say whether it is rootless stops the delete", func(t *testing.T) {
+		d, calls := stubbedMinikube(t, rootlessRuntime{err: errors.New("info failed")}, nil)
+		d.env.Engine = plugin.EnginePodman
+
+		require.Error(t, d.Delete(t.Context(), &capture{}))
+		assert.Empty(t, *calls, "minikube is not run against a guessed mode")
+	})
+
+	t.Run("a network still in use is an error", func(t *testing.T) {
+		rt := fakeRuntime{networkRemove: func(context.Context, string) error { return container.ErrNetworkInUse }}
+		d, _ := stubbedMinikube(t, rt, nil)
+
+		err := d.Delete(t.Context(), &capture{})
+		require.ErrorIs(t, err, container.ErrNetworkInUse)
+		assert.DirExists(t, filepath.Dir(d.home()), "the state stays while the network does")
+	})
+
+	t.Run("a rootless podman engine reaches every delete", func(t *testing.T) {
+		var workerGone bool
+		rt := rootlessRuntime{rootless: true, fakeRuntime: fakeRuntime{
+			listByLabel: func(context.Context, string, string) ([]string, error) {
+				if workerGone {
+					return nil, nil
+				}
+				return []string{"demo-m02"}, nil
+			},
+		}}
+		d, _ := stubbedMinikube(t, rt, nil)
+		d.env.Engine = plugin.EnginePodman
+		cli := newMockminikubeCLI(t)
+		cli.EXPECT().Delete(mock.Anything, "demo", mock.Anything, true, mock.Anything).Return(nil)
+		cli.EXPECT().Delete(mock.Anything, "demo-m02", mock.Anything, true, mock.Anything).
+			RunAndReturn(func(context.Context, string, string, bool, io.Writer) error {
+				workerGone = true
+				return nil
+			})
+		d.cli = cli
+
+		require.NoError(t, d.Delete(t.Context(), &capture{}))
+	})
+
+	t.Run("a rootless docker engine is not rootless for minikube", func(t *testing.T) {
+		d, _ := stubbedMinikube(t, rootlessRuntime{rootless: true}, nil)
+		cli := newMockminikubeCLI(t)
+		cli.EXPECT().Delete(mock.Anything, "demo", mock.Anything, false, mock.Anything).Return(nil)
+		d.cli = cli
+
+		require.NoError(t, d.Delete(t.Context(), &capture{}))
+	})
+
 	t.Run("without a runtime it leaves the network", func(t *testing.T) {
 		d, calls := stubbedMinikube(t, nil, nil)
 
@@ -493,7 +632,7 @@ func TestMinikubeDriverDelete(t *testing.T) {
 
 	t.Run("a failing delete is an error", func(t *testing.T) {
 		cli := newMockminikubeCLI(t)
-		cli.EXPECT().Delete(mock.Anything, "demo", mock.Anything, mock.Anything).Return(errors.New("delete failed"))
+		cli.EXPECT().Delete(mock.Anything, "demo", mock.Anything, mock.Anything, mock.Anything).Return(errors.New("delete failed"))
 		d, _ := stubbedMinikube(t, nil, nil)
 		d.cli = cli
 
@@ -577,15 +716,26 @@ func TestMinikubeDriverLabelNodes(t *testing.T) {
 func TestMinikubeDriverLoadImage(t *testing.T) {
 	t.Run("loads the archive into the cluster", func(t *testing.T) {
 		cli := newMockminikubeCLI(t)
-		cli.EXPECT().ImageLoad(mock.Anything, "demo", "/ws/minikube/demo/.minikube", "/tmp/relay.tar", mock.Anything).Return(nil)
+		cli.EXPECT().ImageLoad(mock.Anything, "demo", "/ws/minikube/demo/.minikube", "/tmp/relay.tar", false, mock.Anything).Return(nil)
 		d := &minikubeDriver{name: "demo", env: plugin.Env{Workspace: "/ws"}, cli: cli}
+
+		require.NoError(t, d.LoadImage(t.Context(), "/tmp/relay.tar", &capture{}))
+	})
+
+	t.Run("a rootless podman engine reaches the load", func(t *testing.T) {
+		cli := newMockminikubeCLI(t)
+		cli.EXPECT().ImageLoad(mock.Anything, "demo", mock.Anything, "/tmp/relay.tar", true, mock.Anything).Return(nil)
+		d := &minikubeDriver{
+			name: "demo", env: plugin.Env{Workspace: "/ws", Engine: plugin.EnginePodman},
+			rt: rootlessRuntime{rootless: true}, cli: cli,
+		}
 
 		require.NoError(t, d.LoadImage(t.Context(), "/tmp/relay.tar", &capture{}))
 	})
 
 	t.Run("a failing load is an error", func(t *testing.T) {
 		cli := newMockminikubeCLI(t)
-		cli.EXPECT().ImageLoad(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("load failed"))
+		cli.EXPECT().ImageLoad(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("load failed"))
 		d := &minikubeDriver{name: "demo", cli: cli}
 
 		require.Error(t, d.LoadImage(t.Context(), "/tmp/relay.tar", &capture{}))

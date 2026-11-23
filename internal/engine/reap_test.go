@@ -37,6 +37,7 @@ type reapRuntime struct {
 	failOn     string
 	removed    []string
 	networkRem bool
+	networkErr error
 }
 
 func (f *reapRuntime) ListByLabel(_ context.Context, label, _ string) ([]string, error) {
@@ -56,7 +57,7 @@ func (f *reapRuntime) Remove(_ context.Context, name string) error {
 
 func (f *reapRuntime) NetworkRemove(context.Context, string) error {
 	f.networkRem = true
-	return nil
+	return f.networkErr
 }
 
 // TestReapContinuesPastRemoveError proves that one orphan failing to remove
@@ -70,4 +71,23 @@ func TestReapContinuesPastRemoveError(t *testing.T) {
 	require.ErrorIs(t, err, assert.AnError)
 	assert.Equal(t, []string{"a", "b", "c"}, rt.removed)
 	assert.True(t, rt.networkRem, "the network is still removed after an orphan fails")
+}
+
+// TestReapToleratesANetworkInUse proves that a network that still has an
+// attached container is not a reap failure.
+func TestReapToleratesANetworkInUse(t *testing.T) {
+	rt := &reapRuntime{networkErr: container.ErrNetworkInUse}
+	r := &run{cfg: &config.Config{Project: "reap-in-use"}, runtime: rt, scope: config.ScopeEnv, events: io.Discard}
+
+	require.NoError(t, r.reap(t.Context()))
+	assert.True(t, rt.networkRem)
+}
+
+// TestReapReportsANetworkFailure proves that any other network removal error
+// is reported.
+func TestReapReportsANetworkFailure(t *testing.T) {
+	rt := &reapRuntime{networkErr: assert.AnError}
+	r := &run{cfg: &config.Config{Project: "reap-net-fail"}, runtime: rt, scope: config.ScopeEnv, events: io.Discard}
+
+	require.ErrorIs(t, r.reap(t.Context()), assert.AnError)
 }

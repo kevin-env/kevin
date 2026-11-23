@@ -157,7 +157,7 @@ func (s *MinikubeSuite) cleanup(t *testing.T) {
 		}, &capture{})
 		assert.NoError(t, downErr, "Down must remove the cluster without error")
 		if downErr != nil {
-			_ = minikubecmd.New(command.Default).Delete(ctx, s.clusterName, filepath.Join(t.TempDir(), ".minikube"), os.Stderr)
+			_ = minikubecmd.New(command.Default).Delete(ctx, s.clusterName, filepath.Join(t.TempDir(), ".minikube"), false, os.Stderr)
 		}
 		drv, err := newMinikubeDriver(config{}, plugin.Env{}, s.clusterName, s.kubeconfig, dockerClient)
 		if assert.NoError(t, err) {
@@ -611,6 +611,76 @@ func TestMinikubeRetainKeepsAFailedCluster(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMinikubeDownAfterFailedStartOnPodman proves that Down removes every node,
+// volume and network of a cluster whose start failed under podman. The test
+// cancels the start once the control plane container exists, which does not
+// depend on how fast the host is.
+func TestMinikubeDownAfterFailedStartOnPodman(t *testing.T) {
+	requireMinikube(t)
+	client := podman.Client{}
+	if err := client.Available(t.Context()); err != nil {
+		t.Skip("podman is unavailable:", err)
+	}
+
+	env := plugin.Env{Project: integrationProject("minikube-podman-failed"), Workspace: t.TempDir(), Engine: plugin.EnginePodman}
+	with := withDefaults(t, `{"driver":"minikube","workers":{"worker":{}},"coredns":false,"trust_ca":false}`)
+	name := env.Project + "-" + minikubeStepName
+	owned := []string{name, name + "-m02"}
+
+	// Remove what a failing Down leaves, so that the test does not leak it.
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+		for _, node := range owned {
+			assert.NoError(t, client.Remove(ctx, node))
+			removePodmanVolume(t, node)
+		}
+		assert.NoError(t, client.NetworkRemove(ctx, name))
+	})
+
+	drv, err := newMinikubeDriver(config{}, plugin.Env{Engine: plugin.EnginePodman}, name, "", client)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if nodes, listErr := drv.Nodes(ctx); listErr == nil && slices.Contains(nodes, name) {
+				cancel()
+				return
+			}
+			time.Sleep(time.Second)
+		}
+	}()
+
+	_, err = typed(Step{}).Up(ctx, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{})
+	require.Error(t, err, "a start cancelled once the control plane exists must fail")
+
+	require.NoError(t, typed(Step{}).Down(context.WithoutCancel(t.Context()),
+		&plugin.DownRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{}))
+
+	for _, node := range owned {
+		_, inspectErr := client.Inspect(t.Context(), node)
+		require.ErrorIs(t, inspectErr, container.ErrNotFound, "Down must remove node %s", node)
+		assert.False(t, podmanHas(t, "volume", node), "Down must remove volume %s", node)
+	}
+	assert.False(t, podmanHas(t, "network", name), "Down must remove the network %s", name)
+}
+
+// podmanHas reports whether podman holds the named volume or network.
+func podmanHas(t *testing.T, kind, name string) bool {
+	t.Helper()
+	err := exec.CommandContext(context.WithoutCancel(t.Context()), "podman", kind, "exists", name).Run()
+	if err == nil {
+		return true
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false
+	}
+	require.NoError(t, err, "check %s %s", kind, name)
+	return false
 }
 
 // TestMinikubeConcurrentClusters proves that two clusters starting at once

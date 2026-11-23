@@ -175,7 +175,8 @@ func (s *RuntimeSuite) TestNetworkGateway() {
 	require.ErrorIs(t, err, container.ErrNotFound)
 }
 
-// TestNetworkRemove checks active endpoint tolerance and idempotent removal.
+// TestNetworkRemove checks that a network with an attached container is kept
+// and reported as in use, and that removal is idempotent.
 func (s *RuntimeSuite) TestNetworkRemove() {
 	t := s.T()
 	network := s.name + "-in-use"
@@ -185,7 +186,7 @@ func (s *RuntimeSuite) TestNetworkRemove() {
 		assert.NoError(t, s.Runtime.NetworkDisconnect(context.WithoutCancel(t.Context()), network, s.name))
 	})
 	require.NoError(t, s.Runtime.NetworkConnectAt(t.Context(), network, s.name, mustAddress(t, s.Runtime, network)))
-	require.NoError(t, s.Runtime.NetworkRemove(t.Context(), network))
+	require.ErrorIs(t, s.Runtime.NetworkRemove(t.Context(), network), container.ErrNetworkInUse)
 	_, err := s.Runtime.NetworkGateway(t.Context(), network)
 	require.NoError(t, err, "active endpoints must keep the network")
 	require.NoError(t, s.Runtime.NetworkDisconnect(t.Context(), network, s.name))

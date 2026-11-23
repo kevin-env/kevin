@@ -50,7 +50,12 @@ func (r *run) reap(ctx context.Context) error {
 	}
 
 	if len(otherLive) == 0 {
-		errs = append(errs, r.runtime.NetworkRemove(ctx, networkName(r.cfg.Project)))
+		// A container that carries no label of this project, or one of its
+		// own other scope, may still be attached. The next run removes the
+		// network once it is empty.
+		if netErr := r.runtime.NetworkRemove(ctx, networkName(r.cfg.Project)); !errors.Is(netErr, container.ErrNetworkInUse) {
+			errs = append(errs, netErr)
+		}
 	}
 	return errors.Join(errs...)
 }

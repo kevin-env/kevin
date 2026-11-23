@@ -123,7 +123,8 @@ func networkCreateArgs(d Dialect, name string, opts container.NetworkOptions) []
 }
 
 // NetworkRemove implements [container.Runtime] for the engine. A network that still
-// carries a live container is left in place rather than treated as an error.
+// carries a live container is left in place, and the error wraps
+// [container.ErrNetworkInUse].
 func (c Client[F]) NetworkRemove(ctx context.Context, name string) error {
 	if _, err := c.Output(ctx, nil, "network", "rm", name); err != nil {
 		// the engine's error text for a missing network, or one still in use, is
@@ -133,7 +134,7 @@ func (c Client[F]) NetworkRemove(ctx context.Context, name string) error {
 			return nil
 		}
 		if inUse, inUseErr := c.networkInUse(ctx, name); inUseErr == nil && inUse {
-			return nil
+			return fmt.Errorf("%s: remove network %q: %w", c.dialect().Binary, name, container.ErrNetworkInUse)
 		}
 		return fmt.Errorf("%s: remove network %q: %w", c.dialect().Binary, name, err)
 	}

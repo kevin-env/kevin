@@ -355,7 +355,7 @@ func TestNetworkRemove(t *testing.T) {
 		inspectErr error
 		wantErr    error
 	}{
-		{name: "retains an attached network", count: "2\n"},
+		{name: "reports an attached network as in use", count: "2\n", wantErr: container.ErrNetworkInUse},
 		{name: "reports removal failure for an empty network", count: "0\n", wantErr: removeErr},
 		{name: "reports removal failure when inspection fails", inspectErr: container.ErrUnavailable, wantErr: removeErr},
 		{name: "reports removal failure when the count is invalid", count: "invalid", wantErr: removeErr},

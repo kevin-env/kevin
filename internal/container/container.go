@@ -233,7 +233,8 @@ type Networks interface {
 	NetworkCreate(ctx context.Context, name string, opts NetworkOptions) error
 
 	// NetworkRemove removes a project's network. A network that is absent
-	// is not an error.
+	// is not an error. A network that still has an attached container stays
+	// in place, and NetworkRemove returns ErrNetworkInUse.
 	NetworkRemove(ctx context.Context, name string) error
 
 	// NetworkConnect joins an existing container, such as a kind node, to

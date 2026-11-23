@@ -13,6 +13,10 @@ const (
 	// daemon does not answer.
 	ErrUnavailable = Error("container: the engine command or the daemon is unavailable")
 
+	// ErrNetworkInUse reports that a network was not removed because a
+	// container is still attached to it.
+	ErrNetworkInUse = Error("container: the network still has an attached container")
+
 	// ErrNoGateway reports that a network carries no IPv4 gateway address.
 	ErrNoGateway = Error("container: the network reports no ipv4 gateway")
 

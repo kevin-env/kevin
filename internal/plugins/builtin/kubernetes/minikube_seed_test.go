@@ -139,6 +139,9 @@ func TestMinikubeDriverSeedsContainerdProxyThroughTheRelay(t *testing.T) {
 			rt.mu.Lock()
 			connectedAtStart = append([]string(nil), rt.connected...)
 			rt.mu.Unlock()
+			// The stub brings the nodes back as the start begins, after the
+			// first pass of the seeding. Let one more pass see them.
+			time.Sleep(seedPollInterval)
 			synctest.Wait()
 			rt.mu.Lock()
 			seeded := len(rt.drops["demo"]) > 0 && len(rt.drops["demo-m02"]) > 0

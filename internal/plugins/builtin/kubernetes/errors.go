@@ -73,6 +73,10 @@ const ErrNotTCPAddr = Error("kubernetes: the listener has no TCP address")
 // network after it was connected.
 const ErrNetworkMismatch = Error("kubernetes: the node is not on the project network")
 
+// ErrNodesRemain reports that a delete exited successfully but left node
+// containers in place.
+const ErrNodesRemain = Error("kubernetes: the delete left nodes in place")
+
 // ErrNoRuntime reports that a driver call needs the container runtime, but
 // the caller built the driver without one.
 const ErrNoRuntime = Error("no container runtime")

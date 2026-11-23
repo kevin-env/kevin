@@ -34,8 +34,8 @@ const minikubeKubectlScript = `unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy
 // calls.
 type minikubeCLI interface {
 	Start(ctx context.Context, spec minikubecmd.StartSpec, stdout, stderr io.Writer) error
-	Delete(ctx context.Context, name, home string, stderr io.Writer) error
-	ImageLoad(ctx context.Context, name, home, path string, stderr io.Writer) error
+	Delete(ctx context.Context, name, home string, rootless bool, stderr io.Writer) error
+	ImageLoad(ctx context.Context, name, home, path string, rootless bool, stderr io.Writer) error
 }
 
 // minikubeDriver creates the cluster with the minikube command. minikube
@@ -102,6 +102,15 @@ func (d *minikubeDriver) network() string {
 		return d.name
 	}
 	return "kevin-minikube-" + d.name
+}
+
+// rootless reports whether minikube must run against a rootless Podman. The
+// docker driver has no rootless mode in minikube.
+func (d *minikubeDriver) rootless(ctx context.Context) (bool, error) {
+	if d.env.Engine != plugin.EnginePodman || d.rt == nil {
+		return false, nil
+	}
+	return rootlessEngine(ctx, d.rt)
 }
 
 // workers lists the worker names in node creation order.
@@ -406,35 +415,57 @@ func (d *minikubeDriver) Delete(ctx context.Context, out plugin.Emitter) error {
 	if err := d.ensureHome(); err != nil {
 		return fmt.Errorf("kubernetes: minikube: prepare the state of %q: %w", d.name, err)
 	}
+	rootless, err := d.rootless(ctx)
+	if err != nil {
+		return err
+	}
 	stderr := plugin.NewLineWriter(out, "stderr")
-	if err := d.cli.Delete(ctx, d.name, d.home(), stderr); err != nil {
+	if err = d.cli.Delete(ctx, d.name, d.home(), rootless, stderr); err != nil {
 		return fmt.Errorf("kubernetes: minikube: delete the cluster %q: %w", d.name, err)
 	}
 
 	if d.rt != nil {
-		// Without the profile state, minikube deletes only the container of the
-		// name it is given, so each remaining node needs a delete of its own.
-		leftover, err := d.Nodes(ctx)
-		if err != nil {
+		if err = d.removeLeftovers(ctx, rootless, stderr); err != nil {
 			return err
-		}
-		for _, node := range leftover {
-			if err = d.cli.Delete(ctx, node, d.home(), stderr); err != nil {
-				return fmt.Errorf("kubernetes: minikube: delete the node %q: %w", node, err)
-			}
-		}
-		// The relay may sit on the network, which would keep it in place.
-		if err = d.disconnectRelay(ctx); err != nil {
-			return err
-		}
-		// minikube leaves behind a network that it created itself.
-		if err = d.rt.NetworkRemove(ctx, d.network()); err != nil {
-			return fmt.Errorf("kubernetes: minikube: remove the network of %q: %w", d.name, err)
 		}
 	}
 
 	if err := os.RemoveAll(filepath.Dir(d.home())); err != nil {
 		return fmt.Errorf("kubernetes: minikube: remove the state of %q: %w", d.name, err)
+	}
+	return nil
+}
+
+// removeLeftovers removes what minikube delete leaves of the cluster: the
+// workers, then the network. It returns an error that names a node or the
+// network that stays.
+func (d *minikubeDriver) removeLeftovers(ctx context.Context, rootless bool, stderr io.Writer) error {
+	// Without the profile state, minikube deletes only the container of the
+	// name it is given, so each remaining node needs a delete of its own.
+	leftover, err := d.Nodes(ctx)
+	if err != nil {
+		return err
+	}
+	for _, node := range leftover {
+		if err = d.cli.Delete(ctx, node, d.home(), rootless, stderr); err != nil {
+			return fmt.Errorf("kubernetes: minikube: delete the node %q: %w", node, err)
+		}
+	}
+	// minikube delete can exit 0 and leave a node in place, so look.
+	remaining, err := d.Nodes(ctx)
+	if err != nil {
+		return err
+	}
+	if len(remaining) > 0 {
+		return fmt.Errorf("kubernetes: minikube: delete the cluster %q: %w: %s", d.name, ErrNodesRemain, strings.Join(remaining, ", "))
+	}
+	// The relay may sit on the network, which would keep it in place.
+	if err = d.disconnectRelay(ctx); err != nil {
+		return err
+	}
+	// minikube leaves behind a network that it created itself.
+	if err = d.rt.NetworkRemove(ctx, d.network()); err != nil {
+		return fmt.Errorf("kubernetes: minikube: remove the network of %q: %w", d.name, err)
 	}
 	return nil
 }
@@ -472,7 +503,11 @@ func minikubeKubectlArgs(args []string) []string {
 
 // LoadImage loads the image archive at path into the nodes.
 func (d *minikubeDriver) LoadImage(ctx context.Context, path string, out plugin.Emitter) error {
-	if err := d.cli.ImageLoad(ctx, d.name, d.home(), path, plugin.NewLineWriter(out, "stderr")); err != nil {
+	rootless, err := d.rootless(ctx)
+	if err != nil {
+		return err
+	}
+	if err = d.cli.ImageLoad(ctx, d.name, d.home(), path, rootless, plugin.NewLineWriter(out, "stderr")); err != nil {
 		return fmt.Errorf("kubernetes: minikube: load the image archive: %w", err)
 	}
 	return nil

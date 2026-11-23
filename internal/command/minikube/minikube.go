@@ -136,9 +136,11 @@ func StartArgs(spec StartSpec) []string {
 }
 
 // Delete runs minikube delete against profile name, streaming its output to
-// stderr as it runs. A profile that does not exist is not an error.
-func (c *Client) Delete(ctx context.Context, name, home string, stderr io.Writer) error {
-	if err := c.runStreamed(ctx, io.Discard, stderr, Env(home, "", false), "delete", "-p", name); err != nil {
+// stderr as it runs. A profile that does not exist is not an error. rootless
+// must match the engine: against a rootless engine, minikube without it looks
+// for the nodes through sudo, finds none, and leaves them in place.
+func (c *Client) Delete(ctx context.Context, name, home string, rootless bool, stderr io.Writer) error {
+	if err := c.runStreamed(ctx, io.Discard, stderr, Env(home, "", rootless), "delete", "-p", name); err != nil {
 		return fmt.Errorf("minikube: delete: %w", err)
 	}
 	return nil
@@ -146,8 +148,8 @@ func (c *Client) Delete(ctx context.Context, name, home string, stderr io.Writer
 
 // ImageLoad runs minikube image load, loading the tar file at path into
 // every node of profile name.
-func (c *Client) ImageLoad(ctx context.Context, name, home, path string, stderr io.Writer) error {
-	if err := c.runStreamed(ctx, io.Discard, stderr, Env(home, "", false), "image", "load", path, "-p", name); err != nil {
+func (c *Client) ImageLoad(ctx context.Context, name, home, path string, rootless bool, stderr io.Writer) error {
+	if err := c.runStreamed(ctx, io.Discard, stderr, Env(home, "", rootless), "image", "load", path, "-p", name); err != nil {
 		return fmt.Errorf("minikube: image load: %w", err)
 	}
 	return nil

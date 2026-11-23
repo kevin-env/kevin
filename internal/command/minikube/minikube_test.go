@@ -163,25 +163,40 @@ func TestClient(t *testing.T) {
 		c := run(t, nil, func(cmd *exec.Cmd) {
 			assert.Equal(t, []string{"minikube", "delete", "-p", "demo"}, cmd.Args)
 		})
-		require.NoError(t, c.Delete(t.Context(), "demo", "/home", io.Discard))
+		require.NoError(t, c.Delete(t.Context(), "demo", "/home", false, io.Discard))
+	})
+
+	t.Run("Delete and ImageLoad carry rootless to minikube", func(t *testing.T) {
+		c := run(t, nil, func(cmd *exec.Cmd) {
+			assert.Contains(t, cmd.Env, "MINIKUBE_ROOTLESS=true")
+		})
+		require.NoError(t, c.Delete(t.Context(), "demo", "/home", true, io.Discard))
+		require.NoError(t, c.ImageLoad(t.Context(), "demo", "/home", "/img.tar", true, io.Discard))
+	})
+
+	t.Run("a rootful Delete leaves MINIKUBE_ROOTLESS unset", func(t *testing.T) {
+		c := run(t, nil, func(cmd *exec.Cmd) {
+			assert.NotContains(t, cmd.Env, "MINIKUBE_ROOTLESS=true")
+		})
+		require.NoError(t, c.Delete(t.Context(), "demo", "/home", false, io.Discard))
 	})
 
 	t.Run("ImageLoad names the archive and profile", func(t *testing.T) {
 		c := run(t, nil, func(cmd *exec.Cmd) {
 			assert.Equal(t, []string{"minikube", "image", "load", "/img.tar", "-p", "demo"}, cmd.Args)
 		})
-		require.NoError(t, c.ImageLoad(t.Context(), "demo", "/home", "/img.tar", io.Discard))
+		require.NoError(t, c.ImageLoad(t.Context(), "demo", "/home", "/img.tar", false, io.Discard))
 	})
 
 	t.Run("ImageLoad wraps a failure", func(t *testing.T) {
 		c := run(t, errors.New("exit status 1"), nil)
-		err := c.ImageLoad(t.Context(), "demo", "/home", "/img.tar", io.Discard)
+		err := c.ImageLoad(t.Context(), "demo", "/home", "/img.tar", false, io.Discard)
 		require.ErrorContains(t, err, "minikube: image load")
 	})
 
 	t.Run("a missing binary reads as not installed", func(t *testing.T) {
 		c := run(t, exec.ErrNotFound, nil)
-		err := c.Delete(t.Context(), "demo", "/home", io.Discard)
+		err := c.Delete(t.Context(), "demo", "/home", false, io.Discard)
 		require.ErrorIs(t, err, exec.ErrNotFound)
 		assert.Contains(t, uerr.Display(err), "minikube isn't installed")
 	})

@@ -1,0 +1,3 @@
+kind: Fixed
+body: With rootless Podman, deleting a minikube cluster, or loading an image into one, removes its nodes. Before, the command skipped the rootless Podman containers, so a failed start left a node, its volume and its network behind and kevin reported success.
+time: 2026-11-23T12:00:00.000000-08:00
