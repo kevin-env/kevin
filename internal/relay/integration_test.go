@@ -6,6 +6,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/kevin-env/kevin/internal/container"
@@ -13,10 +15,6 @@ import (
 	"github.com/kevin-env/kevin/internal/relay/relaytest"
 	"github.com/kevin-env/kevin/plugin"
 )
-
-// relayProject names every docker resource that this suite creates. The name
-// stays unique across the integration suites so two suites never collide.
-const relayProject = "kevin-it-relay"
 
 // relayDomain is the environment domain that the relay answers for.
 const relayDomain = "kevin.home"
@@ -27,6 +25,7 @@ const relayDomain = "kevin.home"
 type RelaySuite struct {
 	suite.Suite
 
+	project string
 	network string
 	relay   *relay.Relay
 }
@@ -44,13 +43,21 @@ func (s *RelaySuite) SetupSuite() {
 	}
 	relaytest.UseDevImage(t, plugin.EngineDocker)
 
-	s.network = "kevin-" + relayProject
+	s.project = "relay-it-" + uuid.NewString()[:8]
+	s.network = "kevin-" + s.project
+	t.Cleanup(func() {
+		if s.relay != nil {
+			assert.NoError(t, s.relay.Close())
+		}
+		assert.NoError(t, dockerClient.Remove(context.WithoutCancel(t.Context()), s.containerName()))
+		assert.NoError(t, dockerClient.NetworkRemove(context.WithoutCancel(t.Context()), s.network))
+	})
 	s.Require().NoError(dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: relayProject},
+		Labels: map[string]string{container.LabelProject: s.project},
 	}))
 
 	r, err := relay.Start(t.Context(), dockerClient, relay.Options{
-		Project:   relayProject,
+		Project:   s.project,
 		Network:   s.network,
 		Domain:    relayDomain,
 		ProxyAddr: "127.0.0.1:18080",
@@ -61,16 +68,8 @@ func (s *RelaySuite) SetupSuite() {
 	s.relay = r
 }
 
-// TearDownSuite removes the relay and the network, even when a test failed.
-func (s *RelaySuite) TearDownSuite() {
-	if s.relay != nil {
-		s.Require().NoError(s.relay.Close())
-	}
-	s.Require().NoError(dockerClient.NetworkRemove(context.WithoutCancel(context.Background()), s.network))
-}
-
 func (s *RelaySuite) containerName() string {
-	return "kevin-" + relayProject + "-relay"
+	return "kevin-" + s.project + "-relay"
 }
 
 // TestAddrIsRoutableOnTheNetwork proves that Addr reports the address that
@@ -105,7 +104,8 @@ func (s *RelaySuite) TestRelayAnswersDNSForANameUnderTheDomain() {
 	t := s.T()
 	ctx := t.Context()
 
-	name := relayProject + "-nslookup"
+	name := s.project + "-nslookup"
+	t.Cleanup(func() { assert.NoError(t, dockerClient.Remove(context.WithoutCancel(t.Context()), name)) })
 	_, err := dockerClient.Run(ctx, container.RunSpec{
 		Image:   "busybox:stable",
 		Name:    name,
@@ -114,7 +114,6 @@ func (s *RelaySuite) TestRelayAnswersDNSForANameUnderTheDomain() {
 		Cmd:     []string{"sleep", "300"},
 	})
 	s.Require().NoError(err)
-	t.Cleanup(func() { _ = dockerClient.Remove(context.WithoutCancel(context.Background()), name) })
 
 	out, err := dockerClient.Exec(ctx, name, "nslookup", "app."+relayDomain)
 	s.Require().NoError(err)

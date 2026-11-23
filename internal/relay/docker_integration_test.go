@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 
 	"github.com/kevin-env/kevin/internal/container"
 	"github.com/kevin-env/kevin/internal/container/docker"
@@ -32,50 +34,66 @@ func requireDocker(t *testing.T) {
 // "forward --domain ... --proxy ..." as its command, and a plain image has
 // no entrypoint to receive them: the container tries to exec "forward" as a
 // program and fails before it ever starts.
-func fixtureImage(t *testing.T) string {
+func fixtureImage(t *testing.T, tag string) string {
 	t.Helper()
 
 	dir := t.TempDir()
 	dockerfile := "FROM busybox:stable\nENTRYPOINT [\"sh\", \"-c\", \"sleep 300\"]\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(dockerfile), 0o600))
 
-	const tag = "kevin-relay-test-fixture:latest"
+	t.Cleanup(func() {
+		out, err := exec.CommandContext(context.WithoutCancel(t.Context()), "docker", "image", "rm", tag).CombinedOutput()
+		assert.NoError(t, err, "%s", out)
+	})
 	cmd := exec.CommandContext(t.Context(), "docker", "build", "-t", tag, dir)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 	return tag
 }
 
-func TestStartAndClose(t *testing.T) {
+// DockerSuite checks relay lifecycle against a shared fixture image and network.
+//
+// Tier: integration.
+type DockerSuite struct {
+	suite.Suite
+
+	image, network, project string
+}
+
+func TestDockerSuite(t *testing.T) { suite.Run(t, new(DockerSuite)) }
+
+func (s *DockerSuite) SetupSuite() {
+	t := s.T()
 	requireDocker(t)
-	image := fixtureImage(t)
+	s.project = "relay-it-" + uuid.NewString()[:8]
+	s.network = "kevin-" + s.project
+	s.image = fixtureImage(t, s.project+":fixture")
+	t.Cleanup(func() { assert.NoError(t, dockerClient.NetworkRemove(context.WithoutCancel(t.Context()), s.network)) })
+	require.NoError(t, dockerClient.NetworkCreate(t.Context(), s.network, container.NetworkOptions{Labels: map[string]string{container.LabelProject: s.project}}))
+}
 
-	network := "kevin-relay-test"
-	require.NoError(t, dockerClient.NetworkCreate(t.Context(), network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: "relay-test"},
-	}))
+func (s *DockerSuite) fixture() relay.Options {
+	t := s.T()
+	project := s.project + "-" + uuid.NewString()[:8]
 	t.Cleanup(func() {
-		_ = dockerClient.NetworkRemove(context.WithoutCancel(t.Context()), network)
+		assert.NoError(t, dockerClient.Remove(context.WithoutCancel(t.Context()), "kevin-"+project+"-relay"))
 	})
+	return relay.Options{Project: project, Network: s.network, Domain: "kevin.home", ProxyAddr: "127.0.0.1:18080", Image: s.image, Authority: newTestAuthority(t)}
+}
 
-	name := "kevin-relay-test-relay"
-	t.Cleanup(func() { _ = dockerClient.Remove(context.WithoutCancel(t.Context()), name) })
+func (s *DockerSuite) TestStartAndClose() {
+	t := s.T()
+	opts := s.fixture()
+	name := "kevin-" + opts.Project + "-relay"
 
-	r, err := relay.Start(t.Context(), dockerClient, relay.Options{
-		Project:   "relay-test",
-		Network:   network,
-		Domain:    "kevin.home",
-		ProxyAddr: "127.0.0.1:18080",
-		Image:     image,
-		Authority: newTestAuthority(t),
-	})
+	r, err := relay.Start(t.Context(), dockerClient, opts)
 	require.NoError(t, err)
 
 	info, err := dockerClient.Inspect(t.Context(), name)
 	require.NoError(t, err)
 	assert.Equal(t, name, info.Name, "the relay container must carry the project prefix and the relay suffix")
 	assert.True(t, info.Running, "the relay container must be running")
-	assert.Equal(t, "relay-test", info.Labels[container.LabelProject], "the relay container must carry the project label")
+	assert.Equal(t, opts.Project, info.Labels[container.LabelProject], "the relay container must carry the project label")
 
 	labels, err := dockerClient.ListByLabel(t.Context(), container.LabelRole, relay.Role)
 	require.NoError(t, err)
@@ -101,29 +119,10 @@ func TestStartAndClose(t *testing.T) {
 	require.NoError(t, r.Close())
 }
 
-func TestStartReusesRunningContainer(t *testing.T) {
-	requireDocker(t)
-	image := fixtureImage(t)
-
-	network := "kevin-relay-reuse-test"
-	require.NoError(t, dockerClient.NetworkCreate(t.Context(), network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: "relay-reuse-test"},
-	}))
-	t.Cleanup(func() {
-		_ = dockerClient.NetworkRemove(context.WithoutCancel(t.Context()), network)
-	})
-
-	name := "kevin-relay-reuse-test-relay"
-	t.Cleanup(func() { _ = dockerClient.Remove(context.WithoutCancel(t.Context()), name) })
-
-	opts := relay.Options{
-		Project:   "relay-reuse-test",
-		Network:   network,
-		Domain:    "kevin.home",
-		ProxyAddr: "127.0.0.1:18080",
-		Image:     image,
-		Authority: newTestAuthority(t),
-	}
+func (s *DockerSuite) TestStartReusesRunningContainer() {
+	t := s.T()
+	opts := s.fixture()
+	name := "kevin-" + opts.Project + "-relay"
 
 	first, err := relay.Start(t.Context(), dockerClient, opts)
 	require.NoError(t, err)
@@ -143,42 +142,18 @@ func TestStartReusesRunningContainer(t *testing.T) {
 
 // TestStartReplacesADriftedContainer proves that Start does not reuse a
 // running relay whose recorded Domain no longer matches.
-func TestStartReplacesADriftedContainer(t *testing.T) {
-	requireDocker(t)
-	image := fixtureImage(t)
+func (s *DockerSuite) TestStartReplacesADriftedContainer() {
+	t := s.T()
+	opts := s.fixture()
+	name := "kevin-" + opts.Project + "-relay"
 
-	network := "kevin-relay-drift-test"
-	require.NoError(t, dockerClient.NetworkCreate(t.Context(), network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: "relay-drift-test"},
-	}))
-	t.Cleanup(func() {
-		_ = dockerClient.NetworkRemove(context.WithoutCancel(t.Context()), network)
-	})
-
-	name := "kevin-relay-drift-test-relay"
-	t.Cleanup(func() { _ = dockerClient.Remove(context.WithoutCancel(t.Context()), name) })
-
-	authority := newTestAuthority(t)
-	_, err := relay.Start(t.Context(), dockerClient, relay.Options{
-		Project:   "relay-drift-test",
-		Network:   network,
-		Domain:    "kevin.home",
-		ProxyAddr: "127.0.0.1:18080",
-		Image:     image,
-		Authority: authority,
-	})
+	_, err := relay.Start(t.Context(), dockerClient, opts)
 	require.NoError(t, err)
 	firstID, err := dockerClient.Inspect(t.Context(), name)
 	require.NoError(t, err)
 
-	second, err := relay.Start(t.Context(), dockerClient, relay.Options{
-		Project:   "relay-drift-test",
-		Network:   network,
-		Domain:    "kevin.other",
-		ProxyAddr: "127.0.0.1:18080",
-		Image:     image,
-		Authority: authority,
-	})
+	opts.Domain = "kevin.other"
+	second, err := relay.Start(t.Context(), dockerClient, opts)
 	require.NoError(t, err)
 
 	secondID, err := dockerClient.Inspect(t.Context(), name)
@@ -188,36 +163,18 @@ func TestStartReplacesADriftedContainer(t *testing.T) {
 	require.NoError(t, second.Close())
 }
 
-func TestLookup(t *testing.T) {
-	requireDocker(t)
-	image := fixtureImage(t)
+func (s *DockerSuite) TestLookup() {
+	t := s.T()
+	opts := s.fixture()
 
-	network := "kevin-relay-lookup-test"
-	require.NoError(t, dockerClient.NetworkCreate(t.Context(), network, container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: "relay-lookup-test"},
-	}))
-	t.Cleanup(func() {
-		_ = dockerClient.NetworkRemove(context.WithoutCancel(t.Context()), network)
-	})
-
-	name := "kevin-relay-lookup-test-relay"
-	t.Cleanup(func() { _ = dockerClient.Remove(context.WithoutCancel(t.Context()), name) })
-
-	absent, err := relay.Lookup(t.Context(), dockerClient, "relay-lookup-test", network)
+	absent, err := relay.Lookup(t.Context(), dockerClient, opts.Project, opts.Network)
 	require.NoError(t, err)
 	assert.Nil(t, absent, "Lookup must report nil, nil when no relay is running")
 
-	started, err := relay.Start(t.Context(), dockerClient, relay.Options{
-		Project:   "relay-lookup-test",
-		Network:   network,
-		Domain:    "kevin.home",
-		ProxyAddr: "127.0.0.1:18080",
-		Image:     image,
-		Authority: newTestAuthority(t),
-	})
+	started, err := relay.Start(t.Context(), dockerClient, opts)
 	require.NoError(t, err)
 
-	found, err := relay.Lookup(t.Context(), dockerClient, "relay-lookup-test", network)
+	found, err := relay.Lookup(t.Context(), dockerClient, opts.Project, opts.Network)
 	require.NoError(t, err)
 	require.NotNil(t, found)
 	assert.Equal(t, started.Addr(), found.Addr())
@@ -225,7 +182,7 @@ func TestLookup(t *testing.T) {
 	assert.Equal(t, started.SOCKS5UDPAddrs(), found.SOCKS5UDPAddrs())
 
 	require.NoError(t, found.Close())
-	afterClose, err := relay.Lookup(t.Context(), dockerClient, "relay-lookup-test", network)
+	afterClose, err := relay.Lookup(t.Context(), dockerClient, opts.Project, opts.Network)
 	require.NoError(t, err)
 	assert.Nil(t, afterClose, "Lookup must report nil, nil once the container is removed")
 }
