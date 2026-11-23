@@ -1,18 +1,28 @@
 package cmd_test
 
 import (
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
+	"cuelabs.dev/go/oci/ociregistry/ocimem"
+	"cuelabs.dev/go/oci/ociregistry/ociserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kevin-env/kevin/internal/cmd"
 	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/container/engines"
+	"github.com/kevin-env/kevin/internal/plugins/pkg"
+	"github.com/kevin-env/kevin/internal/run/runstate"
+	"github.com/kevin-env/kevin/internal/statedir"
 )
 
 // listenBlockDefault is a "proxy: {...}, console: {...}" CUE snippet
@@ -212,6 +222,18 @@ func TestRun(t *testing.T) {
 		assert.FileExists(t, outPath)
 	})
 
+	t.Run("plugin pack reports an entrypoint that the directory does not contain", func(t *testing.T) {
+		err := cmd.Run(t.Context(), []string{
+			"plugin", "pack", t.TempDir(),
+			"-o", filepath.Join(t.TempDir(), "acme.tar.gz"),
+			"--name", "acme", "--version", "1.0.0", "--entrypoint", "acme",
+		})
+
+		require.ErrorIs(t, err, pkg.ErrEntrypointMissing)
+		var cmdErr *cmd.CommandError
+		assert.NotErrorAs(t, err, &cmdErr, "a missing entrypoint is a command failure, not a usage error")
+	})
+
 	t.Run("plugin pack requires --output", func(t *testing.T) {
 		err := cmd.Run(t.Context(), []string{"plugin", "pack", t.TempDir()})
 		require.Error(t, err)
@@ -352,6 +374,44 @@ func TestDoctorCommand(t *testing.T) {
 		require.ErrorAs(t, err, &cmdErr, "must be a usage error")
 	})
 
+	t.Run("reports an unknown engine", func(t *testing.T) {
+		var runErr error
+		out := captureStdout(t, func() {
+			runErr = cmd.Run(t.Context(), []string{"--engine", "bogus", "-C", t.TempDir(), "doctor"})
+		})
+
+		require.Error(t, runErr)
+		assert.Contains(t, out, "engine: fail (")
+	})
+
+	t.Run("reports an engine that is not installed", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		var runErr error
+		out := captureStdout(t, func() {
+			runErr = cmd.Run(t.Context(), []string{"--engine", "docker", "-C", t.TempDir(), "doctor"})
+		})
+
+		require.Error(t, runErr)
+		assert.Contains(t, out, "docker: fail (")
+	})
+
+	t.Run("reports a variable that does not fit its type", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(dir+"/kevin.cue", []byte(listenBlockDefault+
+			`project: "x"
+variables: n: {type: int, default: 1}
+`), 0o600))
+
+		var runErr error
+		out := captureStdout(t, func() {
+			runErr = cmd.Run(t.Context(), []string{"--engine", "docker", "-C", dir, "--var", "n=abc", "doctor"})
+		})
+
+		require.ErrorContains(t, runErr, "one or more checks failed")
+		assert.Contains(t, out, "config: fail (")
+		assert.Contains(t, out, "variables.n", "the report must name the variable")
+	})
+
 	t.Run("fails when a check fails", func(t *testing.T) {
 		var lc net.ListenConfig
 		ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -437,6 +497,99 @@ func TestStatusCommand(t *testing.T) {
 	})
 }
 
+// pushRegistry starts an in-process registry that the push command trusts,
+// and returns its host.
+func pushRegistry(t *testing.T) string {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	srv := httptest.NewTLSServer(ociserver.New(ocimem.New(), nil))
+	t.Cleanup(srv.Close)
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	require.NoError(t, os.WriteFile(caPath, caPEM, 0o600))
+	t.Setenv("KEVIN_PLUGIN_CA_FILE", caPath)
+	return strings.TrimPrefix(srv.URL, "https://")
+}
+
+func TestPluginPush(t *testing.T) {
+	digestLine := regexp.MustCompile(`(?m)^\S+/acme/plugin:v1@sha256:[0-9a-f]{64}$`)
+
+	t.Run("prints the digest and how to sign a package that has no signature", func(t *testing.T) {
+		ref := pushRegistry(t) + "/acme/plugin:v1"
+		tarPath := filepath.Join(t.TempDir(), "pkg.tar")
+		require.NoError(t, os.WriteFile(tarPath, []byte("package bytes"), 0o600))
+
+		var runErr error
+		out := captureStdout(t, func() {
+			runErr = cmd.Run(t.Context(), []string{"plugin", "push", tarPath, ref})
+		})
+
+		require.NoError(t, runErr)
+		assert.Regexp(t, digestLine, out)
+		assert.Contains(t, out, "no signature found for "+tarPath)
+		assert.Contains(t, out, "minisign -Sm "+tarPath)
+	})
+
+	t.Run("prints the digest of each signature that sits beside the package", func(t *testing.T) {
+		ref := pushRegistry(t) + "/acme/plugin:v1"
+		tarPath := filepath.Join(t.TempDir(), "pkg.tar")
+		require.NoError(t, os.WriteFile(tarPath, []byte("package bytes"), 0o600))
+		require.NoError(t, os.WriteFile(tarPath+".minisig", []byte("minisign signature"), 0o600))
+
+		var runErr error
+		out := captureStdout(t, func() {
+			runErr = cmd.Run(t.Context(), []string{"plugin", "push", tarPath, ref})
+		})
+
+		require.NoError(t, runErr)
+		assert.Regexp(t, digestLine, out)
+		assert.Regexp(t, `(?m)^\S+@sha256:[0-9a-f]{64} \(signature\)$`, out)
+		assert.NotContains(t, out, "no signature found")
+	})
+}
+
+func TestRunCommand(t *testing.T) {
+	t.Run("rejects an unknown engine", func(t *testing.T) {
+		err := cmd.Run(t.Context(), []string{"--engine", "bogus", "-C", t.TempDir(), "run"})
+
+		require.ErrorIs(t, err, engines.ErrUnsupported)
+	})
+
+	t.Run("refuses to start a second run of the same project", func(t *testing.T) {
+		dir := t.TempDir()
+		state := runstate.At(statedir.For(dir, "").Workspace())
+		require.NoError(t, state.WritePID(os.Getpid()))
+
+		err := cmd.Run(t.Context(), []string{"--engine", "docker", "-C", dir, "run"})
+
+		require.ErrorIs(t, err, runstate.ErrAlreadyRunning)
+	})
+}
+
+func TestSetupCommand(t *testing.T) {
+	t.Run("rejects an unknown engine", func(t *testing.T) {
+		err := cmd.Run(t.Context(), []string{"--engine", "bogus", "-C", t.TempDir(), "setup"})
+
+		require.ErrorIs(t, err, engines.ErrUnsupported)
+	})
+}
+
+func TestRerunCommand(t *testing.T) {
+	t.Run("reports that nothing is running, end to end", func(t *testing.T) {
+		err := cmd.Run(t.Context(), []string{"-C", t.TempDir(), "rerun", "web"})
+
+		require.ErrorIs(t, err, runstate.ErrNotRunning)
+	})
+
+	t.Run("rejects a missing step name", func(t *testing.T) {
+		err := cmd.Run(t.Context(), []string{"-C", t.TempDir(), "rerun"})
+
+		var cmdErr *cmd.CommandError
+		require.ErrorAs(t, err, &cmdErr, "must be a usage error")
+	})
+}
+
 func TestLogsCommand(t *testing.T) {
 	t.Run("reports a project that never ran", func(t *testing.T) {
 		err := cmd.Run(t.Context(), []string{"-C", t.TempDir(), "logs"})
@@ -451,6 +604,17 @@ func TestDoCommand(t *testing.T) {
 
 		var cmdErr *cmd.CommandError
 		require.ErrorAs(t, err, &cmdErr, "must be a usage error")
+	})
+
+	t.Run("rejects a second name and a misplaced separator", func(t *testing.T) {
+		for args, want := range map[string]string{
+			"a b":      "exactly one command name, got [a b]",
+			"a b -- c": "exactly one command name before --, got [a b]",
+		} {
+			err := cmd.Run(t.Context(), append([]string{"do"}, strings.Fields(args)...))
+
+			require.ErrorContains(t, err, want, "args: %s", args)
+		}
 	})
 
 	t.Run("reports an unknown command and lists the available ones", func(t *testing.T) {

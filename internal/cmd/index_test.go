@@ -75,6 +75,38 @@ func fixtureIndexRepo(t *testing.T) string {
 	return dir
 }
 
+// fixtureRepoWith commits files, keyed by their path in the repo, to a fresh
+// git repo and returns its path.
+func fixtureRepoWith(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for path, content := range files {
+		full := filepath.Join(dir, path)
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-q", "-m", "fixture"}} {
+		c := exec.CommandContext(t.Context(), "git", args...)
+		c.Dir = dir
+		c.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := c.CombinedOutput()
+		require.NoErrorf(t, err, "git %v: %s", args, out)
+	}
+	return dir
+}
+
+// corruptSource writes a source file that cannot be decoded into the user's
+// index store.
+func corruptSource(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(index.RootDir(), "sources")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{not json"), 0o600))
+}
+
 func TestPluginIndex(t *testing.T) {
 	t.Run("add/list/remove round-trips a source", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
@@ -327,5 +359,83 @@ func TestPluginSearch(t *testing.T) {
 			require.NoError(t, cmd.Run(t.Context(), []string{"plugin", "search", "nope"}))
 		})
 		assert.Empty(t, out)
+	})
+}
+
+// addSource adds the index source at url under alias, without its output.
+func addSource(t *testing.T, url, alias string) {
+	t.Helper()
+	captureStdout(t, func() {
+		require.NoError(t, cmd.Run(t.Context(), []string{"plugin", "index", "add", url, "--as", alias}))
+	})
+}
+
+func TestPluginIndexOutput(t *testing.T) {
+	t.Run("update succeeds when every source is healthy", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		addSource(t, fixtureIndexRepo(t), "good")
+
+		var err error
+		out := captureStdout(t, func() {
+			err = cmd.Run(t.Context(), []string{"plugin", "index", "update"})
+		})
+
+		require.NoError(t, err)
+		assert.Contains(t, out, "ok\tgood")
+	})
+
+	t.Run("show prints the homepage and maintainer a plugin declares", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		url := fixtureRepoWith(t, map[string]string{
+			"kevin-index.yaml":                 "layout: 1\n",
+			"plugins/full/plugin.yaml":         "name: full\nsummary: has every field\nhomepage: https://example.com/full\nmaintainer: dev@example.com\n",
+			"plugins/full/versions/1.0.0.yaml": "version: 1.0.0\nsource:\n  oci: ghcr.io/example/full:v1.0.0\n",
+		})
+		addSource(t, url, "demo-repo")
+
+		var err error
+		out := captureStdout(t, func() {
+			err = cmd.Run(t.Context(), []string{"plugin", "index", "show", "full"})
+		})
+
+		require.NoError(t, err)
+		assert.Contains(t, out, "homepage\thttps://example.com/full\n")
+		assert.Contains(t, out, "maintainer\tdev@example.com\n")
+	})
+
+	t.Run("a plugin with no versions shows its metadata and cannot be installed", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		url := fixtureRepoWith(t, map[string]string{
+			"kevin-index.yaml":         "layout: 1\n",
+			"plugins/bare/plugin.yaml": "name: bare\nsummary: nothing released yet\n",
+		})
+		addSource(t, url, "demo-repo")
+
+		var err error
+		out := captureStdout(t, func() {
+			err = cmd.Run(t.Context(), []string{"plugin", "index", "show", "bare"})
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, "name\tbare\n")
+		assert.NotContains(t, out, "version\t")
+
+		err = cmd.Run(t.Context(), []string{"plugin", "index", "install", "bare", "-C", writeProject(t)})
+		require.ErrorIs(t, err, index.ErrVersionNotFound)
+	})
+
+	t.Run("a source that cannot be read fails every command that reads the catalog", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		corruptSource(t)
+
+		for _, args := range [][]string{
+			{"plugin", "index", "list"},
+			{"plugin", "index", "show", "demo"},
+			{"plugin", "index", "install", "demo"},
+			{"plugin", "search"},
+		} {
+			err := cmd.Run(t.Context(), args)
+
+			require.ErrorContains(t, err, "decode", "args: %v", args)
+		}
 	})
 }

@@ -53,4 +53,20 @@ func TestPrintStatus(t *testing.T) {
 		assert.Contains(t, out, "failed")
 		assert.Contains(t, out, "connect: refused")
 	})
+
+	t.Run("a live run whose console cannot be reached fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.NotFoundHandler())
+		addr := strings.TrimPrefix(srv.URL, "http://")
+		srv.Close()
+
+		state := runstate.At(t.TempDir())
+		require.NoError(t, state.WritePID(os.Getpid()))
+		require.NoError(t, state.WriteAddrs(runstate.Addrs{ConsoleAddr: addr}))
+
+		var buf bytes.Buffer
+		err := printStatus(t.Context(), &buf, state)
+
+		require.ErrorContains(t, err, "cmd: status")
+		assert.Empty(t, buf.String(), "no table may print when the console did not answer")
+	})
 }

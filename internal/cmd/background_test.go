@@ -52,6 +52,31 @@ func TestWaitForAddrs(t *testing.T) {
 		assert.Contains(t, err.Error(), "some.log")
 	})
 
+	t.Run("errors if the process exits cleanly before writing addresses", func(t *testing.T) {
+		proc := command.NewProcess(1, func() error { return nil })
+
+		err := waitForAddrs(t.Context(), runstate.At(t.TempDir()), proc, "some.log", 5*time.Second, time.Millisecond)
+
+		require.ErrorContains(t, err, "exited before starting up")
+		assert.ErrorContains(t, err, "some.log")
+	})
+
+	t.Run("stops waiting when the caller's context ends", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- waitForAddrs(ctx, runstate.At(t.TempDir()), runningProcess(t), "some.log", time.Minute, time.Millisecond)
+		}()
+
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "waitForAddrs kept polling after its context ended")
+		}
+	})
+
 	t.Run("times out without error while the process is still starting", func(t *testing.T) {
 		err := waitForAddrs(t.Context(), runstate.At(t.TempDir()), runningProcess(t), "some.log", 20*time.Millisecond, 5*time.Millisecond)
 		require.NoError(t, err, "a slow start is not a failure - the process is still running")
@@ -79,6 +104,14 @@ func TestBackgroundArgsArgv(t *testing.T) {
 				"run", "-C", "/proj", "--engine", "podman",
 				"-e", "staging", "-t", "a=1", "-t", "b",
 				"--debug", "--keep", "--open",
+			},
+		},
+		{
+			name: "variables",
+			args: backgroundArgs{dir: "/proj", engine: "docker", varFile: "/proj/vars.cue", vars: []string{"a=1", "b=2"}},
+			want: []string{
+				"run", "-C", "/proj", "--engine", "docker",
+				"--var-file", "/proj/vars.cue", "--var", "a=1", "--var", "b=2",
 			},
 		},
 	}
@@ -131,6 +164,24 @@ func TestRunInBackground(t *testing.T) {
 			})
 
 		require.NoError(t, runInBackground(ctx, starter, state, args))
+	})
+
+	t.Run("fails when the state directory cannot be created", func(t *testing.T) {
+		blocker := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+
+		err := runInBackground(t.Context(), commandtest.NewMockStarter(t), runstate.At(filepath.Join(blocker, "state")), args)
+
+		require.ErrorContains(t, err, "create state dir")
+	})
+
+	t.Run("fails when the log file cannot be opened", func(t *testing.T) {
+		state := runstate.At(t.TempDir())
+		require.NoError(t, os.MkdirAll(filepath.Join(state.Dir(), logFileName), 0o750))
+
+		err := runInBackground(t.Context(), commandtest.NewMockStarter(t), state, args)
+
+		require.ErrorContains(t, err, "open log")
 	})
 
 	t.Run("wraps a failure to start", func(t *testing.T) {
