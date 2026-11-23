@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -191,10 +193,37 @@ type dnsServer struct {
 	tcp *dns.Server
 }
 
+// dnsBindAttempts is how many times bindDNSServer tries an ephemeral port
+// before it gives up.
+const dnsBindAttempts = 10
+
 // bindDNSServer binds addr for UDP and for TCP, both served by handler. It
 // resolves an ephemeral port such as ":0" before run starts, so a caller
 // reads the bound address back with addr.
 func bindDNSServer(ctx context.Context, addr string, handler dns.Handler) (*dnsServer, error) {
+	return bindEphemeral(addr, func() (*dnsServer, error) { return bindDNSPair(ctx, addr, handler) })
+}
+
+// bindEphemeral calls bind, and calls it again when addr names an ephemeral
+// port and the port it got is taken. The UDP and the TCP port spaces are
+// separate, so the port that the system picks for UDP can already be in use
+// for TCP. A fixed port that is taken is an error that no retry fixes.
+func bindEphemeral(addr string, bind func() (*dnsServer, error)) (*dnsServer, error) {
+	_, port, err := net.SplitHostPort(addr)
+	attempts := 1
+	if err == nil && port == "0" {
+		attempts = dnsBindAttempts
+	}
+	for attempt := 1; ; attempt++ {
+		srv, err := bind()
+		if err == nil || attempt >= attempts || !errors.Is(err, syscall.EADDRINUSE) {
+			return srv, err
+		}
+	}
+}
+
+// bindDNSPair binds addr for UDP, then the same port for TCP.
+func bindDNSPair(ctx context.Context, addr string, handler dns.Handler) (*dnsServer, error) {
 	var lc net.ListenConfig
 	pc, err := lc.ListenPacket(ctx, "udp", addr)
 	if err != nil {

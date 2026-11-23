@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -236,6 +238,57 @@ func TestDNSServerRun(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			require.FailNow(t, "run kept serving after its context ended")
 		}
+	})
+}
+
+func TestBindEphemeral(t *testing.T) {
+	inUse := fmt.Errorf("relay: listen dns tcp: %w", syscall.EADDRINUSE)
+	// bindAfter returns a bind function that fails with err n times, then succeeds.
+	bindAfter := func(calls *int, n int, err error) func() (*dnsServer, error) {
+		return func() (*dnsServer, error) {
+			*calls++
+			if *calls <= n {
+				return nil, err
+			}
+			return &dnsServer{}, nil
+		}
+	}
+
+	t.Run("binds a fresh port when the ephemeral one is taken", func(t *testing.T) {
+		var calls int
+
+		srv, err := bindEphemeral("127.0.0.1:0", bindAfter(&calls, 3, inUse))
+
+		require.NoError(t, err)
+		assert.NotNil(t, srv)
+		assert.Equal(t, 4, calls)
+	})
+
+	t.Run("gives up after the attempt limit", func(t *testing.T) {
+		var calls int
+
+		_, err := bindEphemeral(":0", bindAfter(&calls, dnsBindAttempts+5, inUse))
+
+		require.ErrorIs(t, err, syscall.EADDRINUSE)
+		assert.Equal(t, dnsBindAttempts, calls)
+	})
+
+	t.Run("reports a taken fixed port at once", func(t *testing.T) {
+		var calls int
+
+		_, err := bindEphemeral("127.0.0.1:5353", bindAfter(&calls, 3, inUse))
+
+		require.ErrorIs(t, err, syscall.EADDRINUSE)
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("does not retry an error that a new port cannot fix", func(t *testing.T) {
+		var calls int
+
+		_, err := bindEphemeral("127.0.0.1:0", bindAfter(&calls, 3, syscall.EACCES))
+
+		require.ErrorIs(t, err, syscall.EACCES)
+		assert.Equal(t, 1, calls)
 	})
 }
 
