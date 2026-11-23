@@ -125,6 +125,90 @@ func stubExecutablePath(t *testing.T, path string, err error) {
 	executablePath = func() (string, error) { return path, err }
 }
 
+func TestFetch(t *testing.T) {
+	tests := []struct {
+		name    string
+		src     string
+		envName string
+		want    []string
+		wantErr error
+		extract bool
+	}{
+		{name: "missing environment", wantErr: config.ErrNotFound},
+		{name: "invalid environment", src: `project: 42`, wantErr: config.ErrInvalid},
+		{name: "reserved provider", src: `plugins: docker: cmd: "unused"`, wantErr: config.ErrReservedNamespace},
+		{name: "bad step reference", src: `env: a: uses: "Not Valid"`, wantErr: config.ErrBadStepRef},
+		{name: "builtin only", src: `env: a: uses: "builtin:exec"`, want: []string{}},
+		{
+			name: "distinct sorted providers across scopes and groups",
+			src: `plugins: {
+				zebra: cmd: "not-an-executable"
+				acme: cmd: "not-an-executable"
+				unused: file: "missing.tar"
+			}
+			setup: a: uses: "zebra:one"
+			env: {
+				a: uses: "zebra:two"
+				g: steps: member: uses: "acme:one"
+				b: uses: "builtin:exec"
+			}`,
+			want: []string{"acme", "zebra"},
+		},
+		{
+			name: "extracts a file package",
+			src: `plugins: acme: file: "pkg.tar"
+			setup: a: uses: "acme:one"`,
+			want: []string{"acme"}, extract: true,
+		},
+		{
+			name: "returns resolved providers before a later failure",
+			src: `plugins: {
+				acme: cmd: "not-an-executable"
+				zebra: file: "missing.tar"
+			}
+			env: {a: uses: "acme:one", z: uses: "zebra:one"}`,
+			want: []string{"acme"}, wantErr: os.ErrNotExist,
+		},
+		{
+			name: "selects a named environment",
+			src: `plugins: acme: cmd: "not-an-executable"
+			env: a: uses: "acme:one"`,
+			envName: "staging", want: []string{"acme"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.src != "" {
+				name := "kevin.cue"
+				if tt.envName != "" {
+					name = tt.envName + ".kevin.cue"
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "kevin.cue"), []byte(`project: 42`), 0o600))
+				}
+				src := "project: \"demo\"\nproxy: {listen: \"127.0.0.1:18080\", gateway_port: 18081, egress: deny: true}\nconsole: listen: \"127.0.0.1:18082\"\n" + tt.src
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+			}
+			if tt.extract {
+				writePackage(t, dir, nil)
+			}
+
+			got, err := Fetch(t.Context(), Options{Dir: dir, Name: tt.envName})
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.want, got)
+			if tt.extract {
+				entrypoint := filepath.Join(dir, statedir.WorkspaceDir, pluginPkgDir, "acme", "acme-plugin")
+				data, err := os.ReadFile(entrypoint)
+				require.NoError(t, err)
+				assert.Equal(t, "#!/bin/sh\n", string(data))
+			}
+		})
+	}
+}
+
 func TestResolveSpec(t *testing.T) {
 	tests := []struct {
 		name            string

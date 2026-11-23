@@ -119,7 +119,7 @@ func TestVerifyVersionFile(t *testing.T) {
 		path := filepath.Join(dir, "1.0.0.yaml")
 		require.NoError(t, os.WriteFile(path, []byte("version: 1.0.0\n"), 0o600))
 		require.NoError(t, os.WriteFile(path+".sigstore.json", []byte("{}"), 0o600))
-		signers := []Signer{{Scheme: config.SigningSchemeSigstore, Identity: "ci@example.com", Issuer: "https://issuer.example"}}
+		defaultSigners := []Signer{{Scheme: config.SigningSchemeSigstore, Identity: "ci@example.com", Issuer: "https://issuer.example"}}
 
 		t.Run("accepts a signature the runner accepts", func(t *testing.T) {
 			runner := commandtest.NewMockRunner(t)
@@ -130,14 +130,65 @@ func TestVerifyVersionFile(t *testing.T) {
 					return nil
 				})
 
+			require.NoError(t, verifyVersionFile(t.Context(), path, defaultSigners, runner))
+		})
+
+		t.Run("skips other schemes and tries the next sigstore signer after failure", func(t *testing.T) {
+			signers := []Signer{
+				{Scheme: config.SigningSchemeMinisign},
+				{Scheme: config.SigningSchemeSigstore, Identity: "first@example.com", Issuer: "https://first.example"},
+				{Scheme: config.SigningSchemeMinisign},
+				{Scheme: config.SigningSchemeSigstore, Identity: "second@example.com", Issuer: "https://second.example"},
+			}
+			runner := commandtest.NewMockRunner(t)
+			attempt := 0
+			runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+				func(_ context.Context, cmd *exec.Cmd) error {
+					attempt++
+					identity, issuer := "first@example.com", "https://first.example"
+					if attempt == 2 {
+						identity, issuer = "second@example.com", "https://second.example"
+					}
+					assert.Equal(t, []string{"cosign", "verify-blob", "--bundle", path + ".sigstore.json", "--certificate-identity", identity, "--certificate-oidc-issuer", issuer, path}, cmd.Args)
+					if attempt == 1 {
+						return assert.AnError
+					}
+					return nil
+				}).Twice()
+
 			require.NoError(t, verifyVersionFile(t.Context(), path, signers, runner))
+		})
+
+		t.Run("stops after the first successful sigstore signer", func(t *testing.T) {
+			signers := []Signer{
+				{Scheme: config.SigningSchemeSigstore, Identity: "first@example.com", Issuer: "https://first.example"},
+				{Scheme: config.SigningSchemeSigstore, Identity: "second@example.com", Issuer: "https://second.example"},
+			}
+			runner := commandtest.NewMockRunner(t)
+			runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+				func(_ context.Context, cmd *exec.Cmd) error {
+					assert.Contains(t, cmd.Args, "first@example.com")
+					return nil
+				}).Once()
+
+			require.NoError(t, verifyVersionFile(t.Context(), path, signers, runner))
+		})
+
+		t.Run("rejects a bundle with no sigstore signer", func(t *testing.T) {
+			runner := commandtest.NewMockRunner(t)
+			signers := []Signer{{Scheme: config.SigningSchemeMinisign}}
+
+			err := verifyVersionFile(t.Context(), path, signers, runner)
+
+			require.ErrorIs(t, err, ErrVersionSignatureInvalid)
+			require.ErrorIs(t, err, ErrVersionSignatureMissing)
 		})
 
 		t.Run("a signature the runner rejects is ErrVersionSignatureInvalid", func(t *testing.T) {
 			runner := commandtest.NewMockRunner(t)
 			runner.EXPECT().Run(mock.Anything, mock.Anything).Return(assert.AnError)
 
-			err := verifyVersionFile(t.Context(), path, signers, runner)
+			err := verifyVersionFile(t.Context(), path, defaultSigners, runner)
 
 			require.ErrorIs(t, err, ErrVersionSignatureInvalid)
 		})
@@ -146,7 +197,7 @@ func TestVerifyVersionFile(t *testing.T) {
 			runner := commandtest.NewMockRunner(t)
 			runner.EXPECT().Run(mock.Anything, mock.Anything).Return(exec.ErrNotFound)
 
-			err := verifyVersionFile(t.Context(), path, signers, runner)
+			err := verifyVersionFile(t.Context(), path, defaultSigners, runner)
 
 			require.ErrorIs(t, err, ErrVersionSignatureInvalid)
 			require.ErrorIs(t, err, cosign.ErrCosignNotFound)

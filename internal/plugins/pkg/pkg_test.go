@@ -19,10 +19,12 @@ import (
 
 // tarEntry is one file or directory to write into a test fixture archive.
 type tarEntry struct {
-	name string
-	dir  bool
-	mode int64
-	data []byte
+	name     string
+	dir      bool
+	mode     int64
+	data     []byte
+	typeflag byte
+	linkname string
 }
 
 // writeTar builds a fixture archive at path from entries, gzip-compressed
@@ -41,15 +43,18 @@ func writeTar(t *testing.T, path string, gz bool, entries []tarEntry) {
 
 	tw := tar.NewWriter(w)
 	for _, e := range entries {
-		hdr := &tar.Header{Name: e.name, Mode: e.mode}
-		if e.dir {
+		hdr := &tar.Header{Name: e.name, Mode: e.mode, Linkname: e.linkname}
+		switch {
+		case e.dir:
 			hdr.Typeflag = tar.TypeDir
-		} else {
+		case e.typeflag != 0:
+			hdr.Typeflag = e.typeflag
+		default:
 			hdr.Typeflag = tar.TypeReg
 			hdr.Size = int64(len(e.data))
 		}
 		require.NoError(t, tw.WriteHeader(hdr))
-		if !e.dir {
+		if hdr.Typeflag == tar.TypeReg {
 			_, err := tw.Write(e.data)
 			require.NoError(t, err)
 		}
@@ -115,6 +120,13 @@ func sha256Of(t *testing.T, path string) string {
 }
 
 func TestExtract(t *testing.T) {
+	testExtractManifest(t)
+	testExtractArchive(t)
+	testExtractCache(t)
+}
+
+func testExtractManifest(t *testing.T) {
+	t.Helper()
 	t.Run("decodes a valid tar.gz package", func(t *testing.T) {
 		dir := t.TempDir()
 		pkgPath := validPackage(t, dir, true)
@@ -221,7 +233,10 @@ func TestExtract(t *testing.T) {
 		})
 		assert.ErrorIs(t, err, pkg.ErrEntrypointMissing)
 	})
+}
 
+func testExtractArchive(t *testing.T) {
+	t.Helper()
 	t.Run("rejects a corrupt archive", func(t *testing.T) {
 		tests := []struct {
 			name string
@@ -250,6 +265,55 @@ func TestExtract(t *testing.T) {
 		assert.ErrorIs(t, err, pkg.ErrUnsafePath)
 	})
 
+	t.Run("skips links that could write outside destDir", func(t *testing.T) {
+		for _, tt := range []struct {
+			name     string
+			typeflag byte
+		}{
+			{name: "symlink", typeflag: tar.TypeSymlink},
+			{name: "hardlink", typeflag: tar.TypeLink},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				dir := t.TempDir()
+				destDir := filepath.Join(dir, "dest")
+				outside := filepath.Join(dir, "outside")
+				require.NoError(t, os.Mkdir(outside, 0o700))
+				sentinel := filepath.Join(outside, "file")
+				require.NoError(t, os.WriteFile(sentinel, []byte("untouched"), 0o600))
+
+				linkName, target, fileName := "link", outside, "link/file"
+				if tt.typeflag == tar.TypeLink {
+					linkName, target, fileName = "link", sentinel, "link"
+				}
+				pkgPath := filepath.Join(dir, "pkg.tar")
+				writeTar(t, pkgPath, false, []tarEntry{
+					manifestEntry(t, nil),
+					{name: "bin/acme", data: []byte("entrypoint"), mode: 0o755},
+					{name: "skipped-link", typeflag: tt.typeflag, linkname: target, mode: 0o644},
+					{name: linkName, typeflag: tt.typeflag, linkname: target, mode: 0o644},
+					{name: fileName, data: []byte("inside"), mode: 0o644},
+				})
+
+				_, err := pkg.Extract(pkgPath, destDir, "")
+				require.NoError(t, err)
+				_, err = os.Lstat(filepath.Join(destDir, "skipped-link"))
+				require.ErrorIs(t, err, os.ErrNotExist)
+				data, err := os.ReadFile(sentinel)
+				require.NoError(t, err)
+				assert.Equal(t, "untouched", string(data))
+				data, err = os.ReadFile(filepath.Join(destDir, fileName))
+				require.NoError(t, err)
+				assert.Equal(t, "inside", string(data))
+				info, err := os.Lstat(filepath.Join(destDir, linkName))
+				require.NoError(t, err)
+				assert.Zero(t, info.Mode()&os.ModeSymlink)
+			})
+		}
+	})
+}
+
+func testExtractCache(t *testing.T) {
+	t.Helper()
 	t.Run("verifies an expected checksum", func(t *testing.T) {
 		dir := t.TempDir()
 		pkgPath := validPackage(t, dir, true)

@@ -95,6 +95,24 @@ func TestInstall(t *testing.T) {
 		assert.Contains(t, string(data), "ghcr.io/example/uncovered:v1.0.0")
 	})
 
+	t.Run("a trust store error leaves the project unchanged", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		req := request(t, "signed", false)
+		project := filepath.Join(req.Dir, "kevin.cue")
+		before, err := os.ReadFile(project)
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(signing.IdentityDir()), 0o700))
+		require.NoError(t, os.WriteFile(signing.IdentityDir(), nil, 0o600))
+
+		result, err := index.Install(req)
+
+		require.ErrorContains(t, err, "signing: create")
+		assert.Empty(t, result.Trusted)
+		after, err := os.ReadFile(project)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+	})
+
 	t.Run("a second install reports what it trusted and ErrPluginAlreadyDeclared", func(t *testing.T) {
 		req := request(t, "signed", false)
 		_, err := index.Install(req)

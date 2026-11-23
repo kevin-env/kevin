@@ -2,11 +2,16 @@ package load
 
 import (
 	"context"
+	"encoding/pem"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"cuelabs.dev/go/oci/ociregistry/ocimem"
+	"cuelabs.dev/go/oci/ociregistry/ociserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -14,6 +19,7 @@ import (
 	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/plugins/signing"
 	"github.com/kevin-env/kevin/internal/plugins/source/cache"
+	"github.com/kevin-env/kevin/internal/plugins/source/ocisrc"
 )
 
 func TestSourceFor(t *testing.T) {
@@ -62,6 +68,51 @@ func TestFileSourceSignature(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "bundle", string(got))
 	})
+}
+
+func TestOCISourceSignature(t *testing.T) {
+	tests := []struct {
+		name   string
+		scheme config.SigningScheme
+		suffix string
+		data   string
+		other  config.SigningScheme
+	}{
+		{name: "minisign", scheme: config.SigningSchemeMinisign, suffix: ".minisig", data: "minisign signature", other: config.SigningSchemeSigstore},
+		{name: "sigstore", scheme: config.SigningSchemeSigstore, suffix: ".sigstore.json", data: `{"bundle":"sigstore"}`, other: config.SigningSchemeMinisign},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("DOCKER_CONFIG", t.TempDir())
+			srv := httptest.NewTLSServer(ociserver.New(ocimem.New(), nil))
+			t.Cleanup(srv.Close)
+			caPath := filepath.Join(t.TempDir(), "ca.pem")
+			caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+			require.NoError(t, os.WriteFile(caPath, caPEM, 0o600))
+			t.Setenv("KEVIN_PLUGIN_CA_FILE", caPath)
+
+			path := filepath.Join(t.TempDir(), "pkg.tar")
+			require.NoError(t, os.WriteFile(path, []byte("package bytes"), 0o600))
+			require.NoError(t, os.WriteFile(path+tt.suffix, []byte(tt.data), 0o600))
+			ref := strings.TrimPrefix(srv.URL, "https://") + "/acme/plugin:v1"
+			_, err := ocisrc.PushPackage(t.Context(), ref, path)
+			require.NoError(t, err)
+			src := ociSource{ref: ref}
+			entry, err := src.fetch(t.Context())
+			require.NoError(t, err)
+
+			got, err := src.signature(t.Context(), entry, tt.scheme)
+			require.NoError(t, err)
+			assert.Equal(t, tt.data, string(got))
+
+			_, err = src.signature(t.Context(), entry, tt.other)
+			require.ErrorIs(t, err, ocisrc.ErrMediaType)
+
+			_, err = src.signature(t.Context(), cache.Entry{Digest: "invalid"}, tt.scheme)
+			require.ErrorIs(t, err, ocisrc.ErrBadReference)
+		})
+	}
 }
 
 // fakeSource returns canned signature bytes.

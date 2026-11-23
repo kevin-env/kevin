@@ -189,21 +189,16 @@ func TestFetch(t *testing.T) {
 		layer := pushLayer(t, reg, []byte("cache me"))
 		pushManifest(t, reg, "v1", layer)
 
+		counted := &countingRegistry{Interface: reg}
 		ref := ociref.Reference{Repository: testRepo, Tag: "v1"}
-		firstEntry, err := fetch(t.Context(), reg, ref)
-		first := firstEntry.Path
+		firstEntry, err := fetch(t.Context(), counted, ref)
 		require.NoError(t, err)
+		require.Equal(t, 1, counted.blobGets)
 
-		// Blank out the manifest so a second real fetch attempt would fail -
-		// proves the second call never touches the registry again.
-		blank := ocimem.New()
-		_, err = fetch(t.Context(), blank, ref)
-		require.Error(t, err, "sanity check: an empty registry really can't resolve this ref")
-
-		againEntry, err := fetch(t.Context(), reg, ref)
-		again := againEntry.Path
+		againEntry, err := fetch(t.Context(), counted, ref)
 		require.NoError(t, err)
-		assert.Equal(t, first, again, "a cache hit must return the same cached path")
+		assert.Equal(t, firstEntry.Path, againEntry.Path)
+		assert.Equal(t, 1, counted.blobGets, "a cache hit must not download the blob again")
 	})
 
 	t.Run("rejects a blob that does not match its declared digest", func(t *testing.T) {
@@ -403,6 +398,17 @@ type tamperedBlobReader struct {
 }
 
 func (r tamperedBlobReader) Read(p []byte) (int, error) { return r.content.Read(p) }
+
+type countingRegistry struct {
+	ociregistry.Interface
+
+	blobGets int
+}
+
+func (r *countingRegistry) GetBlob(ctx context.Context, repo string, dig digest.Digest) (ociregistry.BlobReader, error) { //nolint:ireturn // implementing ociregistry.Interface's fixed method signature
+	r.blobGets++
+	return r.Interface.GetBlob(ctx, repo, dig)
+}
 
 // tamperedRegistry wraps a real registry but returns corrupted bytes from
 // GetBlob - everything else is unchanged.
