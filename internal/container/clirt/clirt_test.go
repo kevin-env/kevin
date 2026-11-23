@@ -310,6 +310,80 @@ func TestNetworkCreateArgs(t *testing.T) {
 	})
 }
 
+func TestNetworkInUse(t *testing.T) {
+	tests := []struct {
+		name    string
+		out     string
+		runErr  error
+		want    bool
+		wantErr string
+	}{
+		{name: "empty network", out: "0\n"},
+		{name: "attached container", out: "1\n", want: true},
+		{name: "multiple containers with whitespace", out: "  12\n\t", want: true},
+		{name: "invalid count", out: "unknown\n", wantErr: `docker: parse network "demo" container count`},
+		{name: "empty response", wantErr: `docker: parse network "demo" container count`},
+		{name: "inspect failure", runErr: container.ErrUnavailable, wantErr: `docker: inspect network "demo"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := commandtest.NewMockRunner(t)
+			runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+				reply(tt.out, "", tt.runErr, func(cmd *exec.Cmd) {
+					assert.Equal(t, []string{"docker", "network", "inspect", "demo", "--format", "{{len .Containers}}"}, cmd.Args)
+				})).Once()
+
+			got, err := (Client[testFlavor]{Runner: runner}).networkInUse(t.Context(), "demo")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				if tt.runErr != nil {
+					require.ErrorIs(t, err, tt.runErr)
+				}
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestNetworkRemove(t *testing.T) {
+	removeErr := errors.New("removal refused")
+	tests := []struct {
+		name       string
+		count      string
+		inspectErr error
+		wantErr    error
+	}{
+		{name: "retains an attached network", count: "2\n"},
+		{name: "reports removal failure for an empty network", count: "0\n", wantErr: removeErr},
+		{name: "reports removal failure when inspection fails", inspectErr: container.ErrUnavailable, wantErr: removeErr},
+		{name: "reports removal failure when the count is invalid", count: "invalid", wantErr: removeErr},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := commandtest.NewMockRunner(t)
+			rm := runner.EXPECT().Run(mock.Anything, mock.MatchedBy(func(cmd *exec.Cmd) bool {
+				return strings.Join(cmd.Args, " ") == "docker network rm demo"
+			})).Return(removeErr).Once()
+			ls := runner.EXPECT().Run(mock.Anything, mock.MatchedBy(func(cmd *exec.Cmd) bool {
+				return strings.Join(cmd.Args, " ") == "docker network ls --format {{.Name}} --filter name=^demo$"
+			})).RunAndReturn(reply("demo\n", "", nil, nil)).Once().NotBefore(rm)
+			runner.EXPECT().Run(mock.Anything, mock.MatchedBy(func(cmd *exec.Cmd) bool {
+				return strings.Join(cmd.Args, " ") == "docker network inspect demo --format {{len .Containers}}"
+			})).RunAndReturn(reply(tt.count, "", tt.inspectErr, nil)).Once().NotBefore(ls)
+
+			err := Client[testFlavor]{Runner: runner}.NetworkRemove(t.Context(), "demo")
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				assert.Contains(t, err.Error(), `docker: remove network "demo"`)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestBuildArgs(t *testing.T) {
 	t.Run("orders every flag before the context", func(t *testing.T) {
 		args := buildArgs(container.BuildSpec{
