@@ -1,12 +1,17 @@
 package runstate
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -222,4 +227,71 @@ func TestStop(t *testing.T) {
 		require.NoError(t, s.Stop(t.Context(), &buf))
 		assert.Equal(t, "stopped\n", buf.String())
 	})
+
+	t.Run("cancellation while waiting for a live process", func(t *testing.T) {
+		proc := exec.Command(os.Args[0], "-test.run=^TestStopHelper$") //nolint:noctx // killed and reaped in cleanup
+		proc.Env = append(os.Environ(), "KEVIN_STOP_HELPER=1")
+		stdout, err := proc.StdoutPipe()
+		require.NoError(t, err)
+		require.NoError(t, proc.Start())
+		t.Cleanup(func() {
+			_ = proc.Process.Kill()
+			_ = proc.Wait()
+		})
+
+		lines := make(chan string, 2)
+		go func() {
+			scanner := bufio.NewScanner(stdout)
+			for scanner.Scan() {
+				lines <- scanner.Text()
+			}
+			close(lines)
+		}()
+		waitLine := func(want string) {
+			t.Helper()
+			select {
+			case line := <-lines:
+				require.Equal(t, want, line)
+			case <-time.After(10 * time.Second):
+				t.Fatalf("timed out waiting for helper %q", want)
+			}
+		}
+		waitLine("ready")
+
+		s := newState(t)
+		require.NoError(t, s.WritePID(proc.Process.Pid))
+		want := Addrs{ConsoleAddr: "127.0.0.1:1"}
+		require.NoError(t, s.WriteAddrs(want))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var buf bytes.Buffer
+		done := make(chan error, 1)
+		go func() { done <- s.Stop(ctx, &buf) }()
+		waitLine("interrupted")
+		cancel()
+		select {
+		case stopErr := <-done:
+			require.ErrorIs(t, stopErr, context.Canceled)
+		case <-time.After(10 * time.Second):
+			t.Fatal("Stop did not return after cancellation")
+		}
+		assert.Empty(t, buf.String())
+		assert.True(t, s.Alive())
+		assert.Equal(t, proc.Process.Pid, s.PID())
+		got, err := s.ReadAddrs()
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+}
+
+func TestStopHelper(t *testing.T) {
+	if os.Getenv("KEVIN_STOP_HELPER") != "1" {
+		return
+	}
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	_, _ = fmt.Fprintln(os.Stdout, "ready")
+	<-interrupts
+	_, _ = fmt.Fprintln(os.Stdout, "interrupted")
+	select {}
 }
