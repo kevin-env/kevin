@@ -44,6 +44,7 @@ type minikubeCLI interface {
 	Start(ctx context.Context, spec minikubecmd.StartSpec, stdout, stderr io.Writer) error
 	Delete(ctx context.Context, name, home string, rootless bool, stderr io.Writer) error
 	ImageLoad(ctx context.Context, name, home, path string, rootless bool, stderr io.Writer) error
+	Download(ctx context.Context, spec minikubecmd.StartSpec, stdout, stderr io.Writer) error
 }
 
 // minikubeDriver creates the cluster with the minikube command. minikube
@@ -220,7 +221,11 @@ func (d *minikubeDriver) Fingerprint(spec createSpec) (string, error) {
 
 // ensureHome creates the MINIKUBE_HOME of the cluster with its cache linked
 // to the cache of the user's own minikube, which the clusters share.
-func (d *minikubeDriver) ensureHome() error {
+func (d *minikubeDriver) ensureHome() error { return d.ensureHomeAt(d.home()) }
+
+// ensureHomeAt creates the MINIKUBE_HOME at home, with its cache linked to the
+// shared cache.
+func (d *minikubeDriver) ensureHomeAt(home string) error {
 	cache, err := d.cacheDir()
 	if err != nil {
 		return err
@@ -228,10 +233,10 @@ func (d *minikubeDriver) ensureHome() error {
 	if err = os.MkdirAll(cache, 0o750); err != nil {
 		return fmt.Errorf("create the cache directory: %w", err)
 	}
-	if err = os.MkdirAll(d.home(), 0o750); err != nil {
-		return fmt.Errorf("create %s: %w", d.home(), err)
+	if err = os.MkdirAll(home, 0o750); err != nil {
+		return fmt.Errorf("create %s: %w", home, err)
 	}
-	link := filepath.Join(d.home(), "cache")
+	link := filepath.Join(home, "cache")
 	if _, err = os.Lstat(link); err == nil {
 		return nil
 	}
@@ -279,6 +284,10 @@ func (d *minikubeDriver) Create(ctx context.Context, spec createSpec, out plugin
 		return nil, fmt.Errorf("kubernetes: minikube: create %q: %w", d.name, ErrNoRuntime)
 	}
 
+	if err := d.download(ctx, spec, out); err != nil {
+		return nil, err
+	}
+
 	// minikube can fail the start by labelling a worker before it registers.
 	// It cannot add the nodes that the failed start did not reach, so the
 	// next attempt starts from nothing.
@@ -309,6 +318,68 @@ func (d *minikubeDriver) Create(ctx context.Context, spec createSpec, out plugin
 
 	out.Log("stdout", fmt.Sprintf("cluster %s is ready with %d node(s)", d.name, len(nodes)))
 	return nodes, nil
+}
+
+// downloadSuffix names the profile of the download.
+const downloadSuffix = "-download"
+
+// downloadHome is the MINIKUBE_HOME of the download. It sits beside the
+// directory of the clusters, not in it, since the name of a step can end in the
+// suffix of a profile.
+func (d *minikubeDriver) downloadHome() string {
+	return filepath.Join(d.env.Workspace, "minikube-download", d.name, ".minikube")
+}
+
+// download fetches on the host the files that the start needs, with the proxy
+// variables of the kevin process, while it holds the lock on the shared cache.
+// The start has no proxy, since minikube would push it into the nodes, so it
+// cannot fetch them. The download runs in a profile and a home of its own,
+// which share only the cache: a profile left by the download would make the
+// start one of an existing cluster, and minikube ignores the node count of
+// that. It runs before Create removes anything, so that a failure leaves a
+// stale cluster as it was.
+func (d *minikubeDriver) download(ctx context.Context, spec createSpec, out plugin.Emitter) error {
+	name := d.name + downloadSuffix
+	home := d.downloadHome()
+	// A download that was killed leaves its profile, which the next must not meet.
+	if err := os.RemoveAll(filepath.Dir(home)); err != nil {
+		return fmt.Errorf("kubernetes: minikube: remove the state of an earlier download of %q: %w", d.name, err)
+	}
+	if err := d.ensureHomeAt(home); err != nil {
+		return fmt.Errorf("kubernetes: minikube: prepare the download of %q: %w", d.name, err)
+	}
+
+	cache, err := d.cacheDir()
+	if err != nil {
+		return err
+	}
+	unlock, err := lockDownload(ctx, cache, func() {
+		out.Log("stdout", "waiting for another download into the minikube cache to finish")
+	})
+	if err != nil {
+		return fmt.Errorf("kubernetes: minikube: download the files for %q: %w", d.name, err)
+	}
+	defer unlock()
+
+	out.Log("stdout", "downloading the files that minikube needs on the host")
+	out.Progress("downloading for "+d.name, 0, 0)
+	downloadErr := d.cli.Download(ctx, minikubecmd.StartSpec{
+		Name:              name,
+		Driver:            d.engineDriver(),
+		KubernetesVersion: d.cfg.Minikube.KubernetesVersion,
+		BaseImage:         d.cfg.Minikube.BaseImage,
+		Home:              home,
+		Rootless:          spec.Rootless && d.env.Engine == plugin.EnginePodman,
+	}, plugin.NewLineWriter(out, "stdout"), plugin.NewLineWriter(out, "stderr"))
+	removeErr := os.RemoveAll(filepath.Dir(home))
+
+	if downloadErr != nil {
+		return fmt.Errorf("kubernetes: minikube: download the files for %q: %w", d.name, downloadErr)
+	}
+	if removeErr != nil {
+		return fmt.Errorf("kubernetes: minikube: remove the state of the download of %q: %w", d.name, removeErr)
+	}
+	return nil
 }
 
 // createNodes starts the cluster and points containerd in each node at the

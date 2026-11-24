@@ -77,6 +77,7 @@ func raceCluster(t *testing.T, races int) (*minikubeDriver, *[]string) {
 	var calls []string
 	var present bool
 	cli := newMockminikubeCLI(t)
+	cli.EXPECT().Download(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	cli.EXPECT().Delete(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ context.Context, name, _ string, _ bool, _ io.Writer) error {
 			calls = append(calls, "delete "+name)
@@ -183,6 +184,7 @@ func TestMinikubeDriverCreateNodeCount(t *testing.T) {
 func failingStart(t *testing.T, calls *[]string) *mockminikubeCLI {
 	t.Helper()
 	cli := newMockminikubeCLI(t)
+	cli.EXPECT().Download(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	cli.EXPECT().Delete(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ context.Context, name, _ string, _ bool, _ io.Writer) error {
 			*calls = append(*calls, "delete "+name)
@@ -202,6 +204,7 @@ func failingStart(t *testing.T, calls *[]string) *mockminikubeCLI {
 func cancellingRace(t *testing.T, calls *[]string, cancel context.CancelFunc) *mockminikubeCLI {
 	t.Helper()
 	cli := newMockminikubeCLI(t)
+	cli.EXPECT().Download(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	cli.EXPECT().Delete(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	cli.EXPECT().Start(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ context.Context, _ minikubecmd.StartSpec, _, stderr io.Writer) error {

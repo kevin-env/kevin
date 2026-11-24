@@ -145,6 +145,7 @@ For each `expose` entry:
 - The proxy allows the hosts in `egress` before the cluster starts. They cover the images that the nodes pull while the cluster starts, such as the k3s system image `rancher/mirrored-pause`.
 - The `minikube` driver runs on the `docker` and `podman` engines. Under `podman`, it needs a rootless Podman, and the start fails when the environment of kevin sets `CONTAINERS_CONF_OVERRIDE`.
 - The `minikube` driver publishes the API server on `127.0.0.1` only.
+- With the `minikube` driver, kevin downloads the Kubernetes files that minikube needs on the host, before it creates the cluster, using the proxy variables of the kevin process. `proxy.egress.deny` does not apply to the download. A start waits for another download into the same cache to finish.
 - With the `minikube` driver, the nodes reach the kevin proxy while the cluster starts. The cluster network needs an IPv4 subnet of `/28` or larger.
 - `mounts` applies to every node. With the `kind` driver, `kind.config` replaces the generated configuration, so `mounts` has no effect. The `minikube` driver accepts at most one `mounts` entry.
 - With the `k3d` driver, `trust_ca` mounts the kevin root certificate into each node at cluster creation. With the `minikube` driver, it installs the certificate in each node at cluster creation. The step replaces a cluster whose certificate no longer matches.

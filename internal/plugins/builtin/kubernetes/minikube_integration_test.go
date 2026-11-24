@@ -732,14 +732,57 @@ func podmanHas(t *testing.T, kind, name string) bool {
 	return false
 }
 
+// startProjectFixture creates the project network and the relay for project,
+// with a kevin proxy that signs for intermediate, and returns the environment
+// that a step of the project receives. It removes them when the test ends, after
+// any cluster that the test registered later.
+func startProjectFixture(t *testing.T, project string, intermediate *ca.CA) plugin.Env {
+	t.Helper()
+	network := "kevin-" + project
+	require.NoError(t, dockerClient.NetworkCreate(t.Context(), network, container.NetworkOptions{
+		Labels: map[string]string{container.LabelProject: project},
+	}))
+	t.Cleanup(func() { assert.NoError(t, dockerClient.NetworkRemove(context.WithoutCancel(t.Context()), network)) })
+
+	r, err := relay.Start(t.Context(), dockerClient, relay.Options{
+		Project:   project,
+		Network:   network,
+		Domain:    minikubeDomain,
+		ProxyAddr: startKevinProxy(t, intermediate),
+		Image:     relay.Ref(""),
+		Authority: intermediate,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, r.Close())
+		assert.NoError(t, dockerClient.Remove(context.WithoutCancel(t.Context()), "kevin-"+project+"-relay"))
+	})
+
+	return plugin.Env{
+		Project:   project,
+		Workspace: t.TempDir(),
+		Network:   network,
+		CAPath:    statedir.ForUser().RootCert(),
+		Domain:    minikubeDomain,
+		Relay:     r.Addr(),
+		ProxyEnv:  kevinProxyEnv(r.ProxyEndpoint(), network),
+	}
+}
+
 // TestMinikubeConcurrentClusters proves that two clusters starting at once
 // share the minikube cache without corrupting it: both come up, and both
 // answer. The Kubernetes version is one the cache may not hold yet, so the
-// starts compete to download it.
+// starts compete to download it. Each cluster has its own relay and kevin
+// proxy, which are the way out for the images that a node pulls.
+//
+// Tier: integration.
 func TestMinikubeConcurrentClusters(t *testing.T) {
-	t.Skip("skipped without direct internet access: minikube downloads Kubernetes v1.30.0 on the host, and kevin strips its proxy variables")
 	requireDocker(t)
 	requireMinikube(t)
+	relaytest.UseDevImage(t, plugin.EngineDocker)
+
+	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
+	t.Setenv(statedir.ProjectStateDirEnv, t.TempDir())
 
 	type cluster struct {
 		env  plugin.Env
@@ -750,10 +793,16 @@ func TestMinikubeConcurrentClusters(t *testing.T) {
 	}
 	clusters := make([]*cluster, 2)
 	for i := range clusters {
+		project := integrationProject(fmt.Sprintf("minikube-concurrent-%d", i))
+		m := ca.NewManager("cwd", "", project, ca.Options{})
+		_, err := m.LoadOrGenerateRoot()
+		require.NoError(t, err)
+		intermediate, err := m.LoadOrGenerateIntermediate()
+		require.NoError(t, err)
+
 		clusters[i] = &cluster{
-			env: plugin.Env{Project: integrationProject(fmt.Sprintf("minikube-concurrent-%d", i)), Workspace: t.TempDir()},
-			with: withDefaults(t, `{"driver":"minikube","coredns":false,"trust_ca":false,`+
-				`"minikube":{"kubernetes_version":"v1.30.0"}}`),
+			env:  startProjectFixture(t, project, intermediate),
+			with: withDefaults(t, `{"driver":"minikube","coredns":false,"minikube":{"kubernetes_version":"v1.30.0"}}`),
 		}
 		t.Cleanup(func() {
 			assert.NoError(t, typed(Step{}).Down(context.WithoutCancel(t.Context()),

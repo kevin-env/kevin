@@ -143,6 +143,40 @@ func StartArgs(spec StartSpec) []string {
 	return args
 }
 
+// DownloadArgs builds the minikube arguments that download the files that a
+// start of spec needs on the host, and start nothing. It names the runtime,
+// the version and the node image of the start, and nothing else.
+func DownloadArgs(spec StartSpec) []string {
+	args := []string{
+		"start", "-p", spec.Name,
+		"--driver=" + spec.Driver,
+		"--container-runtime=containerd",
+		"--download-only",
+		"--interactive=false",
+	}
+	if spec.KubernetesVersion != "" {
+		args = append(args, "--kubernetes-version", spec.KubernetesVersion)
+	}
+	if spec.BaseImage != "" {
+		args = append(args, "--base-image", spec.BaseImage)
+	}
+	return args
+}
+
+// Download fetches on the host the files that a start of spec needs, through
+// the proxy of the environment of the process, and creates no node. minikube
+// downloads them on the host, and a start has no proxy, since minikube would
+// push it into the nodes. The call leaves a profile behind that makes the
+// next start of the same name a start of an existing cluster, whose node count
+// minikube ignores, so spec must name a profile and a home of its own, which
+// share only the cache.
+func (c *Client) Download(ctx context.Context, spec StartSpec, stdout, stderr io.Writer) error {
+	if err := c.runStreamed(ctx, stdout, stderr, hostEnv(spec.Home, spec.Rootless), DownloadArgs(spec)...); err != nil {
+		return fmt.Errorf("minikube: download: %w", err)
+	}
+	return nil
+}
+
 // Delete runs minikube delete against profile name, streaming its output to
 // stderr as it runs. A profile that does not exist is not an error. rootless
 // must match the engine: against a rootless engine, minikube without it looks
@@ -222,13 +256,27 @@ func writeContainersConf(path string) error {
 // home and its credentials in kubeconfig. An empty kubeconfig leaves
 // KUBECONFIG as the process's own. A rootless engine adds MINIKUBE_ROOTLESS.
 func Env(home, kubeconfig string, rootless bool) []string {
+	return minikubeEnv(home, kubeconfig, rootless, false)
+}
+
+// hostEnv is [Env] for a call that keeps the proxy variables of the process,
+// because it makes requests of its own on the host and starts no node.
+func hostEnv(home string, rootless bool) []string {
+	// A kubeconfig of its own keeps the call from the file of the user.
+	return minikubeEnv(home, filepath.Join(home, "kubeconfig"), rootless, true)
+}
+
+// minikubeEnv builds [Env], and keeps the proxy variables when keepProxy is set.
+func minikubeEnv(home, kubeconfig string, rootless, keepProxy bool) []string {
 	drop := map[string]bool{
 		"MINIKUBE_HOME":                   true,
 		"MINIKUBE_IN_STYLE":               true,
 		"MINIKUBE_WANTUPDATENOTIFICATION": true,
 	}
-	for _, key := range proxyVariables {
-		drop[key] = true
+	if !keepProxy {
+		for _, key := range proxyVariables {
+			drop[key] = true
+		}
 	}
 	if kubeconfig != "" {
 		drop["KUBECONFIG"] = true

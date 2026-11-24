@@ -783,6 +783,75 @@ func (_c *mockminikubeCLI_Delete_Call) RunAndReturn(run func(ctx context.Context
 	return _c
 }
 
+// Download provides a mock function for the type mockminikubeCLI
+func (_mock *mockminikubeCLI) Download(ctx context.Context, spec minikube.StartSpec, stdout io.Writer, stderr io.Writer) error {
+	ret := _mock.Called(ctx, spec, stdout, stderr)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Download")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, minikube.StartSpec, io.Writer, io.Writer) error); ok {
+		r0 = returnFunc(ctx, spec, stdout, stderr)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// mockminikubeCLI_Download_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Download'
+type mockminikubeCLI_Download_Call struct {
+	*mock.Call
+}
+
+// Download is a helper method to define mock.On call
+//   - ctx context.Context
+//   - spec minikube.StartSpec
+//   - stdout io.Writer
+//   - stderr io.Writer
+func (_e *mockminikubeCLI_Expecter) Download(ctx any, spec any, stdout any, stderr any) *mockminikubeCLI_Download_Call {
+	return &mockminikubeCLI_Download_Call{Call: _e.mock.On("Download", ctx, spec, stdout, stderr)}
+}
+
+func (_c *mockminikubeCLI_Download_Call) Run(run func(ctx context.Context, spec minikube.StartSpec, stdout io.Writer, stderr io.Writer)) *mockminikubeCLI_Download_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 minikube.StartSpec
+		if args[1] != nil {
+			arg1 = args[1].(minikube.StartSpec)
+		}
+		var arg2 io.Writer
+		if args[2] != nil {
+			arg2 = args[2].(io.Writer)
+		}
+		var arg3 io.Writer
+		if args[3] != nil {
+			arg3 = args[3].(io.Writer)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *mockminikubeCLI_Download_Call) Return(err error) *mockminikubeCLI_Download_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *mockminikubeCLI_Download_Call) RunAndReturn(run func(ctx context.Context, spec minikube.StartSpec, stdout io.Writer, stderr io.Writer) error) *mockminikubeCLI_Download_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ImageLoad provides a mock function for the type mockminikubeCLI
 func (_mock *mockminikubeCLI) ImageLoad(ctx context.Context, name string, home string, path string, rootless bool, stderr io.Writer) error {
 	ret := _mock.Called(ctx, name, home, path, rootless, stderr)

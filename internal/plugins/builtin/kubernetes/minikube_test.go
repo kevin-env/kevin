@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -331,6 +332,11 @@ func stubbedMinikube(t *testing.T, rt driverRuntime, start func() error) (*minik
 			calls = append(calls, "delete "+name)
 			return nil
 		}).Maybe()
+	cli.EXPECT().Download(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, spec minikubecmd.StartSpec, _, _ io.Writer) error {
+			calls = append(calls, "download "+spec.Name)
+			return nil
+		}).Maybe()
 	cli.EXPECT().Start(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ context.Context, spec minikubecmd.StartSpec, _, _ io.Writer) error {
 			nodes.restore()
@@ -342,6 +348,143 @@ func stubbedMinikube(t *testing.T, rt driverRuntime, start func() error) (*minik
 			return nil
 		}).Maybe()
 	return d, &calls
+}
+
+// downloadSpy is a minikubeCLI whose Download runs download, and whose other
+// commands are those of the CLI it wraps.
+type downloadSpy struct {
+	minikubeCLI
+
+	download func(spec minikubecmd.StartSpec) error
+}
+
+func (s downloadSpy) Download(_ context.Context, spec minikubecmd.StartSpec, _, _ io.Writer) error {
+	return s.download(spec)
+}
+
+func TestMinikubeDriverCreateDownload(t *testing.T) {
+	nodesRuntime := func() fakeRuntime {
+		return fakeRuntime{
+			listByLabel: func(context.Context, string, string) ([]string, error) { return []string{"demo", "demo-m02"}, nil },
+		}
+	}
+
+	t.Run("the files come down first, by a profile and a home of their own", func(t *testing.T) {
+		d, _ := stubbedMinikube(t, nodesRuntime(), nil)
+		d.cfg.Minikube.KubernetesVersion = "v1.30.0"
+		d.cfg.Minikube.BaseImage = "example.test/kicbase:v1"
+		d.env.Engine = plugin.EnginePodman
+		cache, err := d.cacheDir()
+		require.NoError(t, err)
+		var seen minikubecmd.StartSpec
+		d.cli = downloadSpy{minikubeCLI: d.cli, download: func(spec minikubecmd.StartSpec) error {
+			seen = spec
+			target, linkErr := os.Readlink(filepath.Join(spec.Home, "cache"))
+			require.NoError(t, linkErr, "the cache is shared, and nothing else")
+			assert.Equal(t, cache, target)
+			return nil
+		}}
+
+		_, err = d.Create(t.Context(), createSpec{Rootless: true}, &capture{})
+		require.NoError(t, err)
+
+		assert.Equal(t, "demo-download", seen.Name, "a profile that the start never sees")
+		assert.NotEqual(t, d.home(), seen.Home)
+		assert.Equal(t, "podman", seen.Driver)
+		assert.Equal(t, "v1.30.0", seen.KubernetesVersion)
+		assert.Equal(t, "example.test/kicbase:v1", seen.BaseImage)
+		assert.True(t, seen.Rootless)
+		assert.NoDirExists(t, filepath.Dir(seen.Home), "the profile that the download left is removed")
+	})
+
+	t.Run("the download holds the lock on the shared cache, and lets go after", func(t *testing.T) {
+		d, _ := stubbedMinikube(t, nodesRuntime(), nil)
+		cache, err := d.cacheDir()
+		require.NoError(t, err)
+		d.cli = downloadSpy{minikubeCLI: d.cli, download: func(minikubecmd.StartSpec) error {
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+			_, lockErr := lockDownload(ctx, cache, func() {})
+			require.ErrorIs(t, lockErr, context.DeadlineExceeded, "a second download must wait while this one runs")
+			return nil
+		}}
+
+		_, err = d.Create(t.Context(), createSpec{}, &capture{})
+		require.NoError(t, err)
+
+		unlock, err := lockDownload(t.Context(), cache, func() { t.Error("the lock was not let go") })
+		require.NoError(t, err)
+		unlock()
+	})
+
+	t.Run("a failed download stops the create before it touches the old cluster", func(t *testing.T) {
+		d, calls := stubbedMinikube(t, nodesRuntime(), nil)
+		var home string
+		d.cli = downloadSpy{minikubeCLI: d.cli, download: func(spec minikubecmd.StartSpec) error {
+			home = spec.Home
+			return errors.New("exit status 80")
+		}}
+
+		_, err := d.Create(t.Context(), createSpec{}, &capture{})
+
+		require.ErrorContains(t, err, "download the files")
+		assert.Empty(t, *calls, "no delete and no start")
+		assert.NoDirExists(t, filepath.Dir(home), "a failed download leaves no profile behind")
+	})
+
+	t.Run("a cancelled download leaves no profile behind", func(t *testing.T) {
+		d, _ := stubbedMinikube(t, nodesRuntime(), nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var home string
+		d.cli = downloadSpy{minikubeCLI: d.cli, download: func(spec minikubecmd.StartSpec) error {
+			home = spec.Home
+			cancel()
+			return ctx.Err()
+		}}
+
+		_, err := d.Create(ctx, createSpec{}, &capture{})
+
+		require.ErrorIs(t, err, context.Canceled)
+		assert.NoDirExists(t, filepath.Dir(home))
+	})
+
+	t.Run("the profile of an earlier download that was killed is not met again", func(t *testing.T) {
+		d, _ := stubbedMinikube(t, nodesRuntime(), nil)
+		stale := filepath.Join(d.downloadHome(), "profiles", "demo-download")
+		require.NoError(t, os.MkdirAll(stale, 0o750))
+		d.cli = downloadSpy{minikubeCLI: d.cli, download: func(minikubecmd.StartSpec) error {
+			assert.NoDirExists(t, stale, "the download starts from a home with no profile")
+			return nil
+		}}
+
+		_, err := d.Create(t.Context(), createSpec{}, &capture{})
+		require.NoError(t, err)
+	})
+
+	t.Run("a step that is named like a download does not share the home of one", func(t *testing.T) {
+		d, _ := stubbedMinikube(t, nodesRuntime(), nil)
+		other := *d
+		other.name = d.name + downloadSuffix
+
+		assert.NotEqual(t, d.downloadHome(), other.home(), "the cluster of a step named demo-download has its own home")
+		assert.NotEqual(t, filepath.Dir(d.downloadHome()), filepath.Dir(other.home()))
+	})
+
+	t.Run("docker is never rootless for the download", func(t *testing.T) {
+		d, _ := stubbedMinikube(t, nodesRuntime(), nil)
+		var seen minikubecmd.StartSpec
+		d.cli = downloadSpy{minikubeCLI: d.cli, download: func(spec minikubecmd.StartSpec) error {
+			seen = spec
+			return nil
+		}}
+
+		_, err := d.Create(t.Context(), createSpec{Rootless: true}, &capture{})
+		require.NoError(t, err)
+
+		assert.Equal(t, "docker", seen.Driver)
+		assert.False(t, seen.Rootless, "docker has no rootless mode in minikube")
+	})
 }
 
 func TestMinikubeDriverCreate(t *testing.T) {
@@ -358,7 +501,7 @@ func TestMinikubeDriverCreate(t *testing.T) {
 		nodes, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"demo", "demo-m02"}, nodes)
-		assert.Equal(t, []string{"delete demo", "delete demo-m02", "start"}, *calls,
+		assert.Equal(t, []string{"download demo-download", "delete demo", "delete demo-m02", "start"}, *calls,
 			"the fake runtime reports the nodes before and after the start")
 	})
 
@@ -516,7 +659,7 @@ func TestMinikubeDriverCreate(t *testing.T) {
 
 		_, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.Error(t, err)
-		assert.Equal(t, []string{"delete demo", "delete demo"}, *calls)
+		assert.Equal(t, []string{"download demo-download", "delete demo", "delete demo"}, *calls)
 	})
 
 	t.Run("retain keeps the cluster after a failure", func(t *testing.T) {
@@ -525,7 +668,7 @@ func TestMinikubeDriverCreate(t *testing.T) {
 
 		_, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.Error(t, err)
-		assert.Equal(t, []string{"delete demo"}, *calls)
+		assert.Equal(t, []string{"download demo-download", "delete demo"}, *calls)
 	})
 
 	t.Run("a stale node that survives its delete stops the create", func(t *testing.T) {

@@ -128,6 +128,73 @@ func TestStartArgs(t *testing.T) {
 	})
 }
 
+func TestDownloadArgs(t *testing.T) {
+	t.Run("downloads for the runtime and version of the cluster, and starts nothing", func(t *testing.T) {
+		got := DownloadArgs(StartSpec{
+			Name: "demo-download", Driver: "docker", Nodes: 3, Wait: time.Minute, Network: "n", Memory: "2g", CPUs: 2,
+			KubernetesVersion: "v1.30.0", BaseImage: "gcr.io/k8s-minikube/kicbase:v0.0.47", Mount: "/a:/b",
+		})
+
+		assert.Equal(t, []string{
+			"start", "-p", "demo-download", "--driver=docker", "--container-runtime=containerd",
+			"--download-only", "--interactive=false",
+			"--kubernetes-version", "v1.30.0", "--base-image", "gcr.io/k8s-minikube/kicbase:v0.0.47",
+		}, got)
+	})
+
+	t.Run("a default version and image are left to minikube", func(t *testing.T) {
+		got := DownloadArgs(StartSpec{Name: "demo-download", Driver: "podman"})
+
+		assert.NotContains(t, got, "--kubernetes-version")
+		assert.NotContains(t, got, "--base-image")
+	})
+}
+
+func TestClientDownload(t *testing.T) {
+	run := func(t *testing.T, runErr error, check func(cmd *exec.Cmd)) *Client {
+		t.Helper()
+		runner := commandtest.NewMockRunner(t)
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, cmd *exec.Cmd) error {
+				check(cmd)
+				return runErr
+			})
+		return New(runner)
+	}
+
+	t.Run("keeps the proxy of the host, which the download needs", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://proxy.example:3128")
+		t.Setenv("no_proxy", "localhost")
+		c := run(t, nil, func(cmd *exec.Cmd) {
+			assert.Contains(t, cmd.Env, "HTTPS_PROXY=http://proxy.example:3128")
+			assert.Contains(t, cmd.Env, "no_proxy=localhost")
+			assert.Contains(t, cmd.Env, "MINIKUBE_HOME=/home")
+			assert.Contains(t, cmd.Env, "KUBECONFIG=/home/kubeconfig", "the kubeconfig of the user is out of reach")
+			assert.Equal(t, "--download-only", cmd.Args[len(cmd.Args)-2])
+		})
+
+		require.NoError(t, c.Download(t.Context(), StartSpec{Name: "demo-download", Home: "/home"}, io.Discard, io.Discard))
+	})
+
+	t.Run("a rootless engine is passed on, and nothing for podman to read", func(t *testing.T) {
+		c := run(t, nil, func(cmd *exec.Cmd) {
+			assert.Contains(t, cmd.Env, "MINIKUBE_ROOTLESS=true")
+			for _, entry := range cmd.Env {
+				assert.False(t, strings.HasPrefix(entry, "CONTAINERS_CONF_OVERRIDE="))
+			}
+		})
+
+		require.NoError(t, c.Download(t.Context(), StartSpec{Name: "demo-download", Home: "/home", Rootless: true}, io.Discard, io.Discard))
+	})
+
+	t.Run("wraps a failure", func(t *testing.T) {
+		c := run(t, errors.New("exit status 80"), func(*exec.Cmd) {})
+
+		err := c.Download(t.Context(), StartSpec{Name: "demo-download"}, io.Discard, io.Discard)
+		require.ErrorContains(t, err, "minikube: download")
+	})
+}
+
 func TestClient(t *testing.T) {
 	run := func(t *testing.T, runErr error, check func(cmd *exec.Cmd)) *Client {
 		t.Helper()
