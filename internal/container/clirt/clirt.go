@@ -38,6 +38,10 @@ type Dialect struct {
 	// the space-separated subnets of a network in CIDR form.
 	SubnetTemplate string
 
+	// RouteMetricOption is the name of the "network create --opt" key that
+	// sets the metric of the default route. Empty means the engine has none.
+	RouteMetricOption string
+
 	// DisableIPv6 passes --ipv6=false to "network create" when IPv6 is off,
 	// for a daemon that can default to dual-stack networks.
 	DisableIPv6 bool
@@ -86,6 +90,9 @@ func (c Client[F]) Available(ctx context.Context) error {
 
 // NetworkCreate implements [container.Runtime] for the engine.
 func (c Client[F]) NetworkCreate(ctx context.Context, name string, opts container.NetworkOptions) error {
+	if opts.RouteMetric != 0 && c.dialect().RouteMetricOption == "" {
+		return fmt.Errorf("%s: create network %q: %w", c.dialect().Binary, name, container.ErrNoRouteMetric)
+	}
 	if ok, err := c.networkExists(ctx, name); err != nil {
 		return err
 	} else if ok {
@@ -119,6 +126,9 @@ func networkCreateArgs(d Dialect, name string, opts container.NetworkOptions) []
 		args = append(args, "--ipv6=false")
 	}
 	args = append(args, labels...)
+	if opts.RouteMetric != 0 && d.RouteMetricOption != "" {
+		args = append(args, "--opt", d.RouteMetricOption+"="+strconv.Itoa(opts.RouteMetric))
+	}
 	return append(args, name)
 }
 

@@ -17,6 +17,10 @@ const (
 	// container is still attached to it.
 	ErrNetworkInUse = Error("container: the network still has an attached container")
 
+	// ErrNoRouteMetric reports that the engine cannot set the metric of the
+	// default route of a network.
+	ErrNoRouteMetric = Error("container: the engine cannot set a route metric")
+
 	// ErrNoGateway reports that a network carries no IPv4 gateway address.
 	ErrNoGateway = Error("container: the network reports no ipv4 gateway")
 

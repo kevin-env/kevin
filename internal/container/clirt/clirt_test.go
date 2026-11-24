@@ -310,6 +310,31 @@ func TestNetworkCreateArgs(t *testing.T) {
 	})
 }
 
+func TestNetworkCreateRouteMetric(t *testing.T) {
+	metricDialect := testDialect
+	metricDialect.RouteMetricOption = "metric"
+
+	t.Run("the engine option carries the metric", func(t *testing.T) {
+		got := networkCreateArgs(metricDialect, "demo", container.NetworkOptions{RouteMetric: 500})
+
+		assert.Equal(t, []string{"network", "create", "--ipv6=false", "--opt", "metric=500", "demo"}, got)
+	})
+
+	t.Run("a zero metric leaves the engine default", func(t *testing.T) {
+		got := networkCreateArgs(metricDialect, "demo", container.NetworkOptions{})
+
+		assert.NotContains(t, got, "--opt")
+	})
+
+	t.Run("an engine with no such option refuses the metric, whether or not the network exists", func(t *testing.T) {
+		runner := commandtest.NewMockRunner(t)
+
+		err := Client[testFlavor]{Runner: runner}.NetworkCreate(t.Context(), "demo", container.NetworkOptions{RouteMetric: 500})
+
+		require.ErrorIs(t, err, container.ErrNoRouteMetric)
+	})
+}
+
 func TestNetworkInUse(t *testing.T) {
 	tests := []struct {
 		name    string

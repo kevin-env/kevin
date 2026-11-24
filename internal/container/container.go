@@ -173,6 +173,13 @@ type NetworkOptions struct {
 
 	// IPv6 enables IPv6 addressing on the network, alongside IPv4.
 	IPv6 bool
+
+	// RouteMetric is the metric of the default route that the network gives a
+	// container. A container on several networks prefers the lowest, so a
+	// network with a higher metric never takes the default route from one it
+	// joined earlier. Zero leaves the engine default. An engine that cannot
+	// set it fails with [ErrNoRouteMetric].
+	RouteMetric int
 }
 
 // Gateway holds a network's gateway address in each address family it

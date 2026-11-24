@@ -18,14 +18,15 @@ type flavor struct{}
 // creates IPv4-only networks unless --ipv6 is passed.
 func (flavor) Dialect() clirt.Dialect {
 	return clirt.Dialect{
-		Binary:           "podman",
-		VersionTemplate:  "{{.Version.Version}}",
-		GatewayTemplate:  "{{range .Subnets}}{{.Gateway}} {{end}}",
-		SubnetTemplate:   "{{range .Subnets}}{{.Subnet}} {{end}}",
-		NotInstalledHint: "podman isn't installed, or isn't on PATH",
-		NotRunningHint:   "podman isn't running - start it (podman machine start on macOS), then retry",
-		PortInUse:        []string{"address already in use", "port is already allocated"},
-		ImageMissing:     []string{"manifest unknown", "unauthorized", "repository does not exist", "image not known"},
+		Binary:            "podman",
+		VersionTemplate:   "{{.Version.Version}}",
+		GatewayTemplate:   "{{range .Subnets}}{{.Gateway}} {{end}}",
+		SubnetTemplate:    "{{range .Subnets}}{{.Subnet}} {{end}}",
+		RouteMetricOption: "metric",
+		NotInstalledHint:  "podman isn't installed, or isn't on PATH",
+		NotRunningHint:    "podman isn't running - start it (podman machine start on macOS), then retry",
+		PortInUse:         []string{"address already in use", "port is already allocated"},
+		ImageMissing:      []string{"manifest unknown", "unauthorized", "repository does not exist", "image not known"},
 	}
 }
 
