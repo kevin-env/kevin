@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -92,7 +93,14 @@ type StartSpec struct {
 // Start runs minikube start against spec, streaming its output to stdout and
 // stderr as it runs.
 func (c *Client) Start(ctx context.Context, spec StartSpec, stdout, stderr io.Writer) error {
-	if err := c.runStreamed(ctx, stdout, stderr, Env(spec.Home, spec.Kubeconfig, spec.Rootless), StartArgs(spec)...); err != nil {
+	env := Env(spec.Home, spec.Kubeconfig, spec.Rootless)
+	if spec.Rootless {
+		var err error
+		if env, err = podmanNodeEnv(env, spec); err != nil {
+			return fmt.Errorf("minikube: start: %w", err)
+		}
+	}
+	if err := c.runStreamed(ctx, stdout, stderr, env, StartArgs(spec)...); err != nil {
 		return fmt.Errorf("minikube: start: %w", err)
 	}
 	return nil
@@ -161,6 +169,52 @@ func (c *Client) ImageLoad(ctx context.Context, name, home, path string, rootles
 var proxyVariables = []string{
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
 	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
+}
+
+// containersConfName is the Podman override file in the home of a rootless
+// start, and containersConf its content. A Podman service puts its own proxy
+// variables in every container it creates, which stripping the environment of
+// minikube cannot stop. The client of Podman reads this setting, and minikube
+// has no flag for it.
+const (
+	containersConfName = "containers.conf"
+	containersConf     = "[containers]\nhttp_proxy = false\n"
+)
+
+// podmanNodeEnv adds to env what a rootless start needs so that the node
+// containers come up right: the Podman override file, and a podman command
+// that gives every node its own MAC address, first in PATH. Only a start
+// creates containers, so no other call needs either. It fails with
+// [ErrContainersConfOverride] when the user's environment already sets an
+// override, since Podman reads a single override file.
+func podmanNodeEnv(env []string, spec StartSpec) ([]string, error) {
+	if os.Getenv("CONTAINERS_CONF_OVERRIDE") != "" {
+		return nil, uerr.Wrap(ErrContainersConfOverride, "unset CONTAINERS_CONF_OVERRIDE for this run")
+	}
+	if err := writeContainersConf(filepath.Join(spec.Home, containersConfName)); err != nil {
+		return nil, err
+	}
+	shim := filepath.Join(spec.Home, "bin")
+	if err := installPodmanShim(shim, nodeNames(spec.Name, spec.Nodes)); err != nil {
+		return nil, err
+	}
+	return prependPath(append(env, "CONTAINERS_CONF_OVERRIDE="+filepath.Join(spec.Home, containersConfName)), shim), nil
+}
+
+// writeContainersConf writes the override file at path. It leaves a file with
+// the content in place alone, so that a podman that reads it never sees it cut
+// short.
+func writeContainersConf(path string) error {
+	if have, err := os.ReadFile(path); err == nil && string(have) == containersConf { //nolint:gosec // the path is under the home that kevin owns
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(containersConf), 0o600); err != nil {
+		return fmt.Errorf("write the Podman override: %w", err)
+	}
+	return nil
 }
 
 // Env returns the environment of a minikube call: the process's own, without

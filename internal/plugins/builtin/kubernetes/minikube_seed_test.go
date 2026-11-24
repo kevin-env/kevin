@@ -243,7 +243,7 @@ func TestMinikubeDriverRefusesANetworkTooSmallForTheRelay(t *testing.T) {
 	require.ErrorIs(t, err, ErrRelaySubnet)
 }
 
-func TestMinikubeDriverLeavesThePodmanNetworkAlone(t *testing.T) {
+func TestMinikubeDriverSeedsThroughThePodmanNetwork(t *testing.T) {
 	rt := newAddressingRuntime()
 	d, _ := stubbedMinikube(t, rt, nil)
 	d.env.Engine = plugin.EnginePodman
@@ -252,10 +252,12 @@ func TestMinikubeDriverLeavesThePodmanNetworkAlone(t *testing.T) {
 
 	_, err := d.Create(t.Context(), createSpec{}, &capture{})
 	require.NoError(t, err)
-	require.NoError(t, d.Delete(t.Context(), &capture{}))
+	assert.Equal(t, []string{"kevin-proj-relay@demo=172.19.255.254"}, rt.connected,
+		"the relay joins the network that kevin made for podman")
 
-	assert.Empty(t, rt.connected, "podman makes its own network while it starts")
-	assert.Empty(t, rt.disconnected)
+	rt.disconnected = nil
+	require.NoError(t, d.Delete(t.Context(), &capture{}))
+	assert.Equal(t, []string{"kevin-proj-relay@demo"}, rt.disconnected)
 }
 
 func TestMinikubeDriverSeedsNothingWithoutAProxy(t *testing.T) {

@@ -379,14 +379,32 @@ func TestMinikubeDriverCreate(t *testing.T) {
 		assert.Equal(t, []string{"network kevin-minikube-demo", "start"}, order)
 	})
 
-	t.Run("podman creates no network", func(t *testing.T) {
+	t.Run("podman gets the network that it names after the profile, with a lower route priority", func(t *testing.T) {
+		var order []string
 		rt := nodesRuntime(nil)
-		rt.networkCreate = func(context.Context, string, container.NetworkOptions) error {
-			t.Error("podman names its own network")
+		rt.networkCreate = func(_ context.Context, name string, opts container.NetworkOptions) error {
+			order = append(order, "network "+name)
+			assert.Equal(t, container.NetworkOptions{
+				Labels:      map[string]string{container.LabelProject: "proj"},
+				RouteMetric: clusterRouteMetric,
+			}, opts, "a relay that joins keeps its default route on the project network")
+			return nil
+		}
+		d, _ := stubbedMinikube(t, rt, func() error { order = append(order, "start"); return nil })
+		d.env.Engine = plugin.EnginePodman
+
+		_, err := d.Create(t.Context(), createSpec{}, &capture{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"network demo", "start"}, order)
+	})
+
+	t.Run("docker leaves the route metric alone", func(t *testing.T) {
+		rt := nodesRuntime(nil)
+		rt.networkCreate = func(_ context.Context, _ string, opts container.NetworkOptions) error {
+			assert.Zero(t, opts.RouteMetric)
 			return nil
 		}
 		d, _ := stubbedMinikube(t, rt, nil)
-		d.env.Engine = plugin.EnginePodman
 
 		_, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.NoError(t, err)

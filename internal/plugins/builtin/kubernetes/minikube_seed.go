@@ -14,7 +14,6 @@ import (
 
 	"github.com/kevin-env/kevin/internal/container"
 	"github.com/kevin-env/kevin/internal/relay"
-	"github.com/kevin-env/kevin/plugin"
 )
 
 // seedPollInterval is how often the seeding of the containerd proxy looks for
@@ -30,8 +29,7 @@ const maxRelaySubnetBits = 28
 // named by that address. minikube gives the nodes the first addresses of the
 // subnet, so the last one never clashes with a node. It returns nil when
 // there is nothing to seed: the runtime cannot connect a container at an
-// address, the engine is Podman, or the project has no relay. Podman makes the
-// network of the cluster itself, while it starts.
+// address, or the project has no relay.
 //
 // A node reaches the proxy of kevin only through the relay, which is on the
 // project network. A node joins that network after the start, and joining it
@@ -39,7 +37,7 @@ const maxRelaySubnetBits = 28
 // the network of the cluster instead.
 func (d *minikubeDriver) proxyViaClusterNetwork(ctx context.Context, proxy map[string]string) (map[string]string, error) {
 	networks, ok := d.rt.(container.NetworkAddressing)
-	if !ok || d.env.Engine == plugin.EnginePodman {
+	if !ok {
 		return nil, nil //nolint:nilnil // no seeding is a valid result, and the caller tests len(seed)
 	}
 	name, found, err := d.findRelay(ctx)
@@ -98,7 +96,7 @@ func (d *minikubeDriver) findRelay(ctx context.Context) (string, bool, error) {
 // no relay.
 func (d *minikubeDriver) disconnectRelay(ctx context.Context) error {
 	networks, ok := d.rt.(container.NetworkAddressing)
-	if !ok || d.env.Engine == plugin.EnginePodman {
+	if !ok {
 		return nil
 	}
 	name, found, err := d.findRelay(ctx)

@@ -166,12 +166,115 @@ func TestClient(t *testing.T) {
 		require.NoError(t, c.Delete(t.Context(), "demo", "/home", false, io.Discard))
 	})
 
-	t.Run("Delete and ImageLoad carry rootless to minikube", func(t *testing.T) {
+	t.Run("Start, Delete and ImageLoad carry rootless to minikube", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("PATH", fakePodman(t))
 		c := run(t, nil, func(cmd *exec.Cmd) {
 			assert.Contains(t, cmd.Env, "MINIKUBE_ROOTLESS=true")
 		})
-		require.NoError(t, c.Delete(t.Context(), "demo", "/home", true, io.Discard))
-		require.NoError(t, c.ImageLoad(t.Context(), "demo", "/home", "/img.tar", true, io.Discard))
+		require.NoError(t, c.Start(t.Context(), StartSpec{Name: "demo", Home: home, Rootless: true}, io.Discard, io.Discard))
+		require.NoError(t, c.Delete(t.Context(), "demo", home, true, io.Discard))
+		require.NoError(t, c.ImageLoad(t.Context(), "demo", home, "/img.tar", true, io.Discard))
+	})
+
+	t.Run("a rootless Start puts the podman shim first in PATH, with an address for every node", func(t *testing.T) {
+		home := t.TempDir()
+		podmanDir := fakePodman(t)
+		t.Setenv("PATH", podmanDir+":/usr/bin:/bin")
+		c := run(t, nil, func(cmd *exec.Cmd) {
+			assert.Contains(t, cmd.Env, "PATH="+filepath.Join(home, "bin")+":"+podmanDir+":/usr/bin:/bin")
+		})
+
+		require.NoError(t, c.Start(t.Context(), StartSpec{Name: "demo", Nodes: 2, Home: home, Rootless: true}, io.Discard, io.Discard))
+
+		script, err := os.ReadFile(filepath.Join(home, "bin", "podman"))
+		require.NoError(t, err)
+		assert.Contains(t, string(script), nodeMAC("demo"))
+		assert.Contains(t, string(script), nodeMAC("demo-m02"))
+		assert.Contains(t, string(script), "'"+filepath.Join(podmanDir, "podman")+"'", "the shim runs the podman that PATH named")
+	})
+
+	t.Run("a Start without podman on PATH is an error", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		runner := commandtest.NewMockRunner(t)
+
+		err := New(runner).Start(t.Context(), StartSpec{Name: "demo", Nodes: 1, Home: t.TempDir(), Rootless: true}, io.Discard, io.Discard)
+		require.ErrorIs(t, err, exec.ErrNotFound)
+	})
+
+	t.Run("a rootful Start has no shim", func(t *testing.T) {
+		home := t.TempDir()
+		c := run(t, nil, func(cmd *exec.Cmd) {
+			for _, entry := range cmd.Env {
+				assert.NotContains(t, entry, filepath.Join(home, "bin"))
+			}
+		})
+
+		require.NoError(t, c.Start(t.Context(), StartSpec{Name: "demo", Nodes: 2, Home: home}, io.Discard, io.Discard))
+		assert.NoDirExists(t, filepath.Join(home, "bin"))
+	})
+
+	t.Run("a rootless Start turns off Podman's proxy injection for the nodes", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("PATH", fakePodman(t))
+		c := run(t, nil, func(cmd *exec.Cmd) {
+			assert.Contains(t, cmd.Env, "CONTAINERS_CONF_OVERRIDE="+filepath.Join(home, containersConfName))
+		})
+		require.NoError(t, c.Start(t.Context(), StartSpec{Name: "demo", Nodes: 1, Home: home, Rootless: true}, io.Discard, io.Discard))
+
+		conf, err := os.ReadFile(filepath.Join(home, containersConfName))
+		require.NoError(t, err)
+		assert.Equal(t, "[containers]\nhttp_proxy = false\n", string(conf))
+	})
+
+	t.Run("a Start that finds the override file in place leaves it alone", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("PATH", fakePodman(t))
+		c := run(t, nil, nil)
+		start := StartSpec{Name: "demo", Nodes: 1, Home: home, Rootless: true}
+		require.NoError(t, c.Start(t.Context(), start, io.Discard, io.Discard))
+		path := filepath.Join(home, containersConfName)
+		old := time.Now().Add(-time.Hour)
+		require.NoError(t, os.Chtimes(path, old, old))
+
+		require.NoError(t, c.Start(t.Context(), start, io.Discard, io.Discard))
+
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.WithinDuration(t, old, info.ModTime(), time.Second, "a podman that reads the file must never see it rewritten")
+	})
+
+	t.Run("a rootful Start neither sets nor writes the Podman override", func(t *testing.T) {
+		home := t.TempDir()
+		c := run(t, nil, func(cmd *exec.Cmd) {
+			for _, entry := range cmd.Env {
+				assert.False(t, strings.HasPrefix(entry, "CONTAINERS_CONF_OVERRIDE="))
+			}
+		})
+		require.NoError(t, c.Start(t.Context(), StartSpec{Name: "demo", Nodes: 1, Home: home}, io.Discard, io.Discard))
+		assert.NoFileExists(t, filepath.Join(home, containersConfName))
+	})
+
+	t.Run("a rootless Start fails when the user already sets an override", func(t *testing.T) {
+		t.Setenv("CONTAINERS_CONF_OVERRIDE", "/me/containers.conf")
+		t.Setenv("PATH", fakePodman(t))
+		c := New(commandtest.NewMockRunner(t))
+
+		err := c.Start(t.Context(), StartSpec{Name: "demo", Nodes: 1, Home: t.TempDir(), Rootless: true}, io.Discard, io.Discard)
+		require.ErrorIs(t, err, ErrContainersConfOverride)
+		assert.Contains(t, uerr.Display(err), "unset CONTAINERS_CONF_OVERRIDE")
+	})
+
+	t.Run("a rootless Delete and ImageLoad run with the override of the user", func(t *testing.T) {
+		t.Setenv("CONTAINERS_CONF_OVERRIDE", "/me/containers.conf")
+		home := t.TempDir()
+		c := run(t, nil, func(cmd *exec.Cmd) {
+			assert.Contains(t, cmd.Env, "CONTAINERS_CONF_OVERRIDE=/me/containers.conf")
+		})
+
+		require.NoError(t, c.Delete(t.Context(), "demo", home, true, io.Discard))
+		require.NoError(t, c.ImageLoad(t.Context(), "demo", home, "/img.tar", true, io.Discard))
+		assert.NoFileExists(t, filepath.Join(home, containersConfName))
 	})
 
 	t.Run("a rootful Delete leaves MINIKUBE_ROOTLESS unset", func(t *testing.T) {

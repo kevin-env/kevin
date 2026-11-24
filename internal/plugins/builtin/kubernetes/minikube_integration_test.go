@@ -399,10 +399,13 @@ func requireMinikube(t *testing.T) {
 // TestMinikubeOnPodman proves that the minikube driver runs a cluster on
 // podman under the podman engine: workers, labels, the kevin root certificate,
 // a read-only mount, an exposed address, and a kubeconfig that names the
-// published API port. It also proves that Down removes the nodes and the
-// network that minikube names after the cluster.
+// published API port. It proves that the nodes have their own MAC addresses,
+// keep them across a restart, carry no proxy that podman injected, and pull
+// through the relay. It also proves that Down removes the nodes and the
+// network that Create made for the cluster.
+//
+// Tier: integration.
 func TestMinikubeOnPodman(t *testing.T) {
-	t.Skip("skipped until the minikube and Podman fixes: see #17 and #18")
 	requireMinikube(t)
 	client := podman.Client{}
 	if err := client.Available(t.Context()); err != nil {
@@ -442,6 +445,7 @@ func TestMinikubeOnPodman(t *testing.T) {
 	env := plugin.Env{
 		Project: project, Workspace: t.TempDir(), Engine: plugin.EnginePodman, CAPath: statedir.ForUser().RootCert(),
 		Network: network, Domain: minikubeDomain, Relay: r.Addr(),
+		ProxyEnv: kevinProxyEnv(r.ProxyEndpoint(), network),
 	}
 	with := withDefaults(t, fmt.Sprintf(`{"driver":"minikube","workers":{"worker":{}},`+
 		`"expose":{"apiserver":{"address":"kubernetes.default.svc:443"}},`+
@@ -459,9 +463,7 @@ func TestMinikubeOnPodman(t *testing.T) {
 			assert.NoError(t, client.Remove(context.WithoutCancel(t.Context()), name))
 			removePodmanVolume(t, name)
 		}
-		// Podman names the network after the profile. It stays while a node
-		// is attached, so it can only go once the nodes are removed.
-		assert.NoError(t, client.NetworkRemove(context.WithoutCancel(t.Context()), env.Project+"-cluster"))
+		assert.False(t, podmanHas(t, "network", env.Project+"-cluster"), "Down must remove the network that Create made")
 	})
 
 	res, err := upLogged(t, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with})
@@ -481,6 +483,19 @@ func TestMinikubeOnPodman(t *testing.T) {
 		require.NoError(t, execErr, "node %s", node)
 		assert.Contains(t, normalizePEM(cert), normalizePEM(intermediate.RootPEM()), "node %s trusts the kevin root", node)
 
+		created, inspectErr := client.Output(t.Context(), nil, "inspect", node, "--format", "{{range .Config.Env}}{{println .}}{{end}}")
+		require.NoError(t, inspectErr, "node %s", node)
+		assert.NotContains(t, strings.ToLower(created), "proxy", "podman must not inject a proxy into node %s", node)
+
+		containerd, execErr := client.Exec(t.Context(), node, "systemctl", "show", "containerd", "--property=Environment")
+		require.NoError(t, execErr, "node %s", node)
+		assert.Contains(t, containerd, "HTTPS_PROXY=http://"+r.ProxyEndpoint(), "containerd on node %s pulls through the relay", node)
+		for _, host := range []string{"HTTPS_PROXY", "https_proxy"} {
+			if hostProxy := os.Getenv(host); hostProxy != "" {
+				assert.NotContains(t, containerd, hostProxy, "node %s must not reach the host proxy directly", node)
+			}
+		}
+
 		probe, execErr := client.Exec(t.Context(), node, "cat", minikubeMountPath+"/probe.txt")
 		require.NoError(t, execErr, "node %s", node)
 		assert.Equal(t, "from the host", strings.TrimSpace(probe), "node %s", node)
@@ -488,6 +503,7 @@ func TestMinikubeOnPodman(t *testing.T) {
 		require.Error(t, execErr, "node %s sees the mount read-only", node)
 	}
 
+	macs := podmanNodeMACs(t, client, nodes)
 	drv, err := newMinikubeDriver(config{}, plugin.Env{Engine: plugin.EnginePodman}, name, kubeconfig, client)
 	require.NoError(t, err)
 
@@ -518,6 +534,13 @@ func TestMinikubeOnPodman(t *testing.T) {
 		return true
 	}, 30*time.Second, time.Second, "the relay reaches the api server from inside the cluster")
 
+	restarted := nodes[len(nodes)-1]
+	_, err = client.Output(t.Context(), nil, "restart", "--time", "0", restarted)
+	require.NoError(t, err, "restart %s", restarted)
+	require.Eventually(t, func() bool {
+		return podmanNodeMAC(t, client, restarted) == macs[restarted]
+	}, time.Minute, time.Second, "node %s keeps its MAC address across a restart", restarted)
+
 	require.NoError(t, down(), "Down under podman")
 	for _, node := range nodes {
 		_, inspectErr := client.Inspect(t.Context(), node)
@@ -528,6 +551,33 @@ func TestMinikubeOnPodman(t *testing.T) {
 	for _, node := range nodes {
 		assert.NotContains(t, left, node, "minikube containers survived Down")
 	}
+}
+
+// podmanNodeMAC reads the MAC address that a node sees on its network
+// interface, which is the address that its peers see, and not the one that
+// podman reports.
+func podmanNodeMAC(t *testing.T, client podman.Client, node string) string {
+	t.Helper()
+	out, err := client.Exec(t.Context(), node, "cat", "/sys/class/net/eth0/address")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// podmanNodeMACs requires that every node has an address of its own, and
+// returns them by node.
+func podmanNodeMACs(t *testing.T, client podman.Client, nodes []string) map[string]string {
+	t.Helper()
+	macs := map[string]string{}
+	seen := map[string]string{}
+	for _, node := range nodes {
+		mac := podmanNodeMAC(t, client, node)
+		require.NotEmpty(t, mac, "node %s", node)
+		assert.NotContains(t, seen, mac, "nodes %s and %s share the MAC address %s", seen[mac], node, mac)
+		macs[node], seen[mac] = mac, node
+	}
+	return macs
 }
 
 func removePodmanVolume(t *testing.T, name string) {

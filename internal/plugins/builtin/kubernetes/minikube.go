@@ -21,6 +21,13 @@ import (
 	"github.com/kevin-env/kevin/plugin"
 )
 
+// clusterRouteMetric is the route metric of the network that the nodes join.
+// The relay joins that network after the project network, and a lower metric
+// on the cluster network would give it a second default route that wins, so
+// that the relay would reach kevin by the cluster network. Podman gives a
+// network the same metric unless told otherwise.
+const clusterRouteMetric = 500
+
 // minikubeNodeLabel marks every container that minikube creates.
 const minikubeNodeLabel = "created_by.minikube.sigs.k8s.io"
 
@@ -95,8 +102,9 @@ func (d *minikubeDriver) home() string {
 func (d *minikubeDriver) engineDriver() string { return d.env.Engine.String() }
 
 // network is the name of the network that the nodes of the cluster join.
-// Podman ignores a requested network and names its own after the profile.
-// The docker prefix keeps Delete from removing a network of another name.
+// Podman takes no network by flag and joins the one that is named after the
+// profile. The docker prefix keeps Delete from removing a network of another
+// name.
 func (d *minikubeDriver) network() string {
 	if d.env.Engine == plugin.EnginePodman {
 		return d.name
@@ -287,13 +295,14 @@ func (d *minikubeDriver) Create(ctx context.Context, spec createSpec, out plugin
 // proxy.
 func (d *minikubeDriver) createNodes(ctx context.Context, spec createSpec, out plugin.Emitter) ([]string, error) {
 	// minikube cannot parse a dual-stack docker network and falls back to the
-	// default bridge, so create an IPv4-only one for it to use.
-	if d.env.Engine != plugin.EnginePodman {
-		if err := d.rt.NetworkCreate(ctx, d.network(), container.NetworkOptions{
-			Labels: map[string]string{container.LabelProject: d.env.Project},
-		}); err != nil {
-			return nil, fmt.Errorf("kubernetes: minikube: create the network of %q: %w", d.name, err)
-		}
+	// default bridge, so create an IPv4-only one for it to use. Podman takes
+	// no network by flag, but uses the one that is named after the profile.
+	network := container.NetworkOptions{Labels: map[string]string{container.LabelProject: d.env.Project}}
+	if d.env.Engine == plugin.EnginePodman {
+		network.RouteMetric = clusterRouteMetric
+	}
+	if err := d.rt.NetworkCreate(ctx, d.network(), network); err != nil {
+		return nil, fmt.Errorf("kubernetes: minikube: create the network of %q: %w", d.name, err)
 	}
 
 	out.Log("stdout", "creating cluster "+d.name)
