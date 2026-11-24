@@ -1,0 +1,3 @@
+kind: Fixed
+body: A minikube cluster with several workers no longer ends up with fewer nodes than the `workers` list asks for. When minikube fails the start by labelling a worker before it registers, kevin removes the cluster and creates it again, and a cluster of the wrong size is an error.
+time: 2026-11-23T12:03:00.000000-08:00

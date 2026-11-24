@@ -13,6 +13,14 @@ const ErrUnknownDriver = Error("kubernetes: unknown driver")
 // driver failed in a way that it did not report.
 const ErrNoNodes = Error("kubernetes: the cluster has no node")
 
+// ErrLabelRace reports that minikube labelled a worker before the node had
+// registered, and so failed the start.
+const ErrLabelRace = Error("kubernetes: minikube labelled a node before it registered")
+
+// ErrNodeCount reports that a cluster has a different number of nodes than the
+// with block asks for.
+const ErrNodeCount = Error("kubernetes: the cluster has the wrong number of nodes")
+
 // ErrNotTrusted reports that the system bundle of a node does not hold the
 // kevin root certificate after the refresh.
 const ErrNotTrusted = Error("kubernetes: the node does not trust the kevin root certificate")

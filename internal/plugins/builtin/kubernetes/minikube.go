@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -121,6 +122,10 @@ func (d *minikubeDriver) rootless(ctx context.Context) (bool, error) {
 	return rootlessEngine(ctx, d.rt)
 }
 
+// nodeCount is the number of nodes that the cluster has: the control plane and
+// every worker.
+func (d *minikubeDriver) nodeCount() int { return 1 + len(d.cfg.Workers) }
+
 // workers lists the worker names in node creation order.
 func (d *minikubeDriver) workers() []string { return slices.Sorted(maps.Keys(d.cfg.Workers)) }
 
@@ -133,7 +138,7 @@ func (d *minikubeDriver) startSpec(spec createSpec) minikubecmd.StartSpec {
 	start := minikubecmd.StartSpec{
 		Name:              d.name,
 		Driver:            d.engineDriver(),
-		Nodes:             1 + len(d.cfg.Workers),
+		Nodes:             d.nodeCount(),
 		Wait:              spec.Wait,
 		KubernetesVersion: d.cfg.Minikube.KubernetesVersion,
 		BaseImage:         d.cfg.Minikube.BaseImage,
@@ -265,26 +270,41 @@ func (d *minikubeDriver) prepareHome() error {
 }
 
 // Create removes a stale cluster of the same name, then creates a fresh one.
-// Unless retain is set, a failure removes what it made.
+// Unless retain is set, a failure removes what it made. When minikube fails
+// the start with the label race, Create creates the cluster again, up to
+// maxLabelRaceRetries times, and the cluster that retain keeps is the one of
+// the last attempt.
 func (d *minikubeDriver) Create(ctx context.Context, spec createSpec, out plugin.Emitter) ([]string, error) {
 	if d.rt == nil {
 		return nil, fmt.Errorf("kubernetes: minikube: create %q: %w", d.name, ErrNoRuntime)
 	}
 
-	// A stale cluster of this name survives a crash or a changed config;
-	// Delete succeeds when there is none.
-	if err := d.Delete(ctx, out); err != nil {
-		return nil, fmt.Errorf("kubernetes: minikube: remove the previous cluster %q: %w", d.name, err)
-	}
-	if err := d.prepareHome(); err != nil {
-		return nil, fmt.Errorf("kubernetes: minikube: prepare the state of %q: %w", d.name, err)
-	}
+	// minikube can fail the start by labelling a worker before it registers.
+	// It cannot add the nodes that the failed start did not reach, so the
+	// next attempt starts from nothing.
+	var nodes []string
+	for attempt := 0; ; attempt++ {
+		// A stale cluster of this name survives a crash or a changed config,
+		// and a failed attempt can leave its nodes; Delete succeeds when there
+		// is none.
+		if err := d.Delete(ctx, out); err != nil {
+			return nil, fmt.Errorf("kubernetes: minikube: remove the previous cluster %q: %w", d.name, err)
+		}
+		if err := d.prepareHome(); err != nil {
+			return nil, fmt.Errorf("kubernetes: minikube: prepare the state of %q: %w", d.name, err)
+		}
 
-	nodes, err := createOrRollBack(ctx, d.cfg.Retain,
-		func(ctx context.Context) ([]string, error) { return d.createNodes(ctx, spec, out) },
-		func(ctx context.Context) error { return d.Delete(ctx, out) })
-	if err != nil {
-		return nil, err
+		var err error
+		nodes, err = createOrRollBack(ctx, d.cfg.Retain,
+			func(ctx context.Context) ([]string, error) { return d.createNodes(ctx, spec, out) },
+			func(ctx context.Context) error { return d.Delete(ctx, out) })
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, ErrLabelRace) || attempt >= maxLabelRaceRetries || ctx.Err() != nil {
+			return nil, err
+		}
+		out.Log("stderr", "kevin: minikube labelled a node before it registered, so the cluster is created again")
 	}
 
 	out.Log("stdout", fmt.Sprintf("cluster %s is ready with %d node(s)", d.name, len(nodes)))
@@ -319,7 +339,7 @@ func (d *minikubeDriver) createNodes(ctx context.Context, spec createSpec, out p
 			stopSeeding = d.startSeedingContainerdProxy(ctx, seed)
 		}
 	}
-	startErr := d.startRetryingLabelRace(ctx, d.startSpec(spec), plugin.NewLineWriter(out, "stdout"), plugin.NewLineWriter(out, "stderr"))
+	startErr := d.start(ctx, d.startSpec(spec), plugin.NewLineWriter(out, "stdout"), plugin.NewLineWriter(out, "stderr"))
 	seedErr := stopSeeding(ctx)
 	if startErr != nil {
 		return nil, fmt.Errorf("kubernetes: minikube: create the cluster %q: %w", d.name, startErr)
@@ -334,6 +354,11 @@ func (d *minikubeDriver) createNodes(ctx context.Context, spec createSpec, out p
 	}
 	if len(nodes) == 0 {
 		return nil, fmt.Errorf("kubernetes: minikube: cluster %q: %w", d.name, ErrNoNodes)
+	}
+	// minikube ignores the node count of a profile that exists, and reports
+	// success with the nodes that it has.
+	if want := d.nodeCount(); len(nodes) != want {
+		return nil, fmt.Errorf("kubernetes: minikube: cluster %q has %d node(s), want %d: %w", d.name, len(nodes), want, ErrNodeCount)
 	}
 
 	d.limitCPUs(ctx, nodes, out)
@@ -352,8 +377,8 @@ func (d *minikubeDriver) createNodes(ctx context.Context, spec createSpec, out p
 // before the kubelet of the node has registered it. The node name follows it.
 const minikubeLabelRace = `Error from server (NotFound): nodes "`
 
-// labelRaceTailSize is how many bytes of the end of stderr the retry keeps
-// to look for the label race.
+// labelRaceTailSize is how many bytes of the end of stderr start keeps to look
+// for the label race.
 const labelRaceTailSize = 4096
 
 // tailWriter keeps the last labelRaceTailSize bytes written to it. The zero
@@ -371,26 +396,22 @@ func (t *tailWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// maxLabelRaceRetries is how many times startRetryingLabelRace starts the
-// cluster again after the label race.
+// maxLabelRaceRetries is how many times Create creates the cluster again after
+// the label race.
 const maxLabelRaceRetries = 2
 
-// startRetryingLabelRace runs minikube start. minikube labels a worker right
-// after it joins the cluster and does not wait for the node object, so a slow
-// kubelet fails the start. The start is safe to repeat: minikube keeps the
-// profile and the nodes it made, and adds the rest. Only a failure that names
-// a worker of this profile (<name>-m02 and so on) starts again. Any other
-// failure is returned at once.
-func (d *minikubeDriver) startRetryingLabelRace(ctx context.Context, start minikubecmd.StartSpec, stdout, stderr io.Writer) error {
-	race := minikubeLabelRace + d.name + "-m"
-	for attempt := 0; ; attempt++ {
-		var tail tailWriter
-		err := d.cli.Start(ctx, start, stdout, io.MultiWriter(stderr, &tail))
-		if err == nil || attempt >= maxLabelRaceRetries || !bytes.Contains(tail.buf, []byte(race)) {
-			return err
-		}
-		_, _ = io.WriteString(stderr, "kevin: minikube labelled a node before it registered, so the start runs again\n")
+// start runs minikube start. minikube labels a worker right after it joins
+// the cluster and does not wait for the node object, so a slow kubelet fails
+// the start. Only a failure that names a worker of this profile (<name>-m02
+// and so on) is reported as [ErrLabelRace]. Any other failure is returned as
+// it is.
+func (d *minikubeDriver) start(ctx context.Context, start minikubecmd.StartSpec, stdout, stderr io.Writer) error {
+	var tail tailWriter
+	err := d.cli.Start(ctx, start, stdout, io.MultiWriter(stderr, &tail))
+	if err != nil && bytes.Contains(tail.buf, []byte(minikubeLabelRace+d.name+"-m")) {
+		return fmt.Errorf("%w: %w", ErrLabelRace, err)
 	}
+	return err
 }
 
 // engineCommander is a runtime that runs a command of its engine binary, as

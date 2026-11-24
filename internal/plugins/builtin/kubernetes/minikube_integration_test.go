@@ -70,7 +70,6 @@ type MinikubeSuite struct {
 }
 
 func TestMinikubeSuite(t *testing.T) {
-	t.Skip("skipped until the minikube and Podman fixes: Up on a 3-node cluster can label a worker before it registers (LabelNodes in minikube_node.go)")
 	suite.Run(t, new(MinikubeSuite))
 }
 
@@ -738,7 +737,7 @@ func podmanHas(t *testing.T, kind, name string) bool {
 // answer. The Kubernetes version is one the cache may not hold yet, so the
 // starts compete to download it.
 func TestMinikubeConcurrentClusters(t *testing.T) {
-	t.Skip("skipped until the minikube and Podman fixes: fails on the test host, cause not yet diagnosed")
+	t.Skip("skipped without direct internet access: minikube downloads Kubernetes v1.30.0 on the host, and kevin strips its proxy variables")
 	requireDocker(t)
 	requireMinikube(t)
 

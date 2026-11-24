@@ -317,6 +317,7 @@ func stubbedMinikube(t *testing.T, rt driverRuntime, start func() error) (*minik
 	cli := newMockminikubeCLI(t)
 	d := &minikubeDriver{
 		name:       "demo",
+		cfg:        config{Workers: map[string]map[string]any{"worker": {}}},
 		kubeconfig: filepath.Join(root, "kubeconfig"),
 		env:        plugin.Env{Workspace: filepath.Join(root, "ws"), Project: "proj"},
 		rt:         rt,
