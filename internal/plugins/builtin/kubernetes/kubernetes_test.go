@@ -427,6 +427,15 @@ func requireKind(t *testing.T) {
 	}
 }
 
+// countingDriver is a fakeDriver that also says how many nodes it wants.
+type countingDriver struct {
+	fakeDriver
+
+	want int
+}
+
+func (d countingDriver) NodeCount() int { return d.want }
+
 func TestReuseOrCreateCluster(t *testing.T) {
 	existing := []string{"demo-cluster-control-plane"}
 	created := []string{"demo-cluster-control-plane", "demo-cluster-worker"}
@@ -454,6 +463,40 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		assert.Equal(t, existing, got)
 		assert.False(t, ran, "an unchanged cluster must not be recreated")
 		assert.Contains(t, strings.Join(out.stdout, "\n"), "reusing cluster demo-cluster")
+	})
+
+	t.Run("refuses a reused cluster with another node count than asked for", func(t *testing.T) {
+		kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+		require.NoError(t, os.WriteFile(configMarkerFile(kubeconfig), []byte("fake"), 0o600))
+		var ran bool
+		drv := countingDriver{fakeDriver: driverWith(existing, &ran), want: 2}
+
+		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
+		require.ErrorIs(t, err, ErrNodeCount)
+		assert.Contains(t, err.Error(), "has 1 node(s), want 2")
+		assert.False(t, ran, "a persistent cluster is never recreated for a node count")
+	})
+
+	t.Run("recreates a cluster whose marker differs, whatever its node count", func(t *testing.T) {
+		kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+		require.NoError(t, os.WriteFile(configMarkerFile(kubeconfig), []byte("stale"), 0o600))
+		var ran bool
+		drv := countingDriver{fakeDriver: driverWith(existing, &ran), want: 2}
+
+		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
+		require.NoError(t, err)
+		assert.True(t, ran)
+	})
+
+	t.Run("reuses a cluster that has the nodes asked for", func(t *testing.T) {
+		kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+		require.NoError(t, os.WriteFile(configMarkerFile(kubeconfig), []byte("fake"), 0o600))
+		var ran bool
+		drv := countingDriver{fakeDriver: driverWith(existing, &ran), want: 1}
+
+		got, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
+		require.NoError(t, err)
+		assert.Equal(t, existing, got)
 	})
 
 	t.Run("recreates a live cluster whose marker differs", func(t *testing.T) {

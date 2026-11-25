@@ -76,6 +76,12 @@ func (Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugi
 		return nil, err
 	}
 
+	if check, ok := drv.(preflighter); ok {
+		if err = check.Preflight(spec); err != nil {
+			return nil, err
+		}
+	}
+
 	nodes, err := reuseOrCreateCluster(ctx, drv, name, kubeconfig, spec, out)
 	if err != nil {
 		return nil, err
@@ -168,6 +174,13 @@ func reuseOrCreateCluster(ctx context.Context, drv driver, name, kubeconfig stri
 			return nil, fingerprintErr
 		}
 		if marker, readErr := os.ReadFile(configMarkerFile(kubeconfig)); readErr == nil && string(marker) == wantConfig {
+			// The marker matches, but an earlier build can have left a cluster
+			// with another node count. Tearing it down is the user's call,
+			// because a persistent cluster holds state.
+			if counter, ok := drv.(nodeCounter); ok && len(existingNodes) != counter.NodeCount() {
+				return nil, fmt.Errorf("kubernetes: cluster %q has %d node(s), want %d, so tear it down and run again: %w",
+					name, len(existingNodes), counter.NodeCount(), ErrNodeCount)
+			}
 			out.Log("stdout", fmt.Sprintf("reusing cluster %s with %d node(s)", name, len(existingNodes)))
 			return existingNodes, nil
 		}

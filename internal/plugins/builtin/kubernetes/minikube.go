@@ -123,9 +123,18 @@ func (d *minikubeDriver) rootless(ctx context.Context) (bool, error) {
 	return rootlessEngine(ctx, d.rt)
 }
 
-// nodeCount is the number of nodes that the cluster has: the control plane and
+// NodeCount is the number of nodes that the cluster has: the control plane and
 // every worker.
-func (d *minikubeDriver) nodeCount() int { return 1 + len(d.cfg.Workers) }
+func (d *minikubeDriver) NodeCount() int { return 1 + len(d.cfg.Workers) }
+
+// Preflight refuses workers on a rootless Podman, where the nodes of a cluster
+// share a MAC address and a worker cannot join.
+func (d *minikubeDriver) Preflight(spec createSpec) error {
+	if d.env.Engine == plugin.EnginePodman && spec.Rootless && len(d.cfg.Workers) > 0 {
+		return ErrRootlessWorkers
+	}
+	return nil
+}
 
 // workers lists the worker names in node creation order.
 func (d *minikubeDriver) workers() []string { return slices.Sorted(maps.Keys(d.cfg.Workers)) }
@@ -139,7 +148,7 @@ func (d *minikubeDriver) startSpec(spec createSpec) minikubecmd.StartSpec {
 	start := minikubecmd.StartSpec{
 		Name:              d.name,
 		Driver:            d.engineDriver(),
-		Nodes:             d.nodeCount(),
+		Nodes:             d.NodeCount(),
 		Wait:              spec.Wait,
 		KubernetesVersion: d.cfg.Minikube.KubernetesVersion,
 		BaseImage:         d.cfg.Minikube.BaseImage,
@@ -428,7 +437,7 @@ func (d *minikubeDriver) createNodes(ctx context.Context, spec createSpec, out p
 	}
 	// minikube ignores the node count of a profile that exists, and reports
 	// success with the nodes that it has.
-	if want := d.nodeCount(); len(nodes) != want {
+	if want := d.NodeCount(); len(nodes) != want {
 		return nil, fmt.Errorf("kubernetes: minikube: cluster %q has %d node(s), want %d: %w", d.name, len(nodes), want, ErrNodeCount)
 	}
 

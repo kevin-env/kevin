@@ -21,6 +21,12 @@ const ErrLabelRace = Error("kubernetes: minikube labelled a node before it regis
 // with block asks for.
 const ErrNodeCount = Error("kubernetes: the cluster has the wrong number of nodes")
 
+// ErrRootlessWorkers reports that a minikube cluster on a rootless Podman asks
+// for workers. The nodes of one cluster share a MAC address there, because the
+// minikube node image gives every node the same machine id, so a worker cannot
+// join. kubernetes/minikube#22823 fixes the image.
+const ErrRootlessWorkers = Error("kubernetes: minikube: workers are not supported on a rootless Podman, remove workers")
+
 // ErrNotTrusted reports that the system bundle of a node does not hold the
 // kevin root certificate after the refresh.
 const ErrNotTrusted = Error("kubernetes: the node does not trust the kevin root certificate")

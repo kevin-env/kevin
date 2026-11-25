@@ -93,6 +93,21 @@ type clusterCIDRs interface {
 	ClusterCIDRs() []string
 }
 
+// nodeCounter is implemented by a driver whose cluster can come back from an
+// earlier build with another node count than the with block asks for, because
+// the tool ignores the node count of a profile that exists.
+type nodeCounter interface {
+	// NodeCount is the number of nodes the with block asks for, control
+	// plane included.
+	NodeCount() int
+}
+
+// preflighter is implemented by a driver that can refuse a with block from the
+// engine alone, before it creates or reuses anything.
+type preflighter interface {
+	Preflight(spec createSpec) error
+}
+
 // customCoreDNS is implemented by a driver whose cluster manages the coredns
 // configmap itself, and would undo an edit to it. That cluster imports
 // extra zones from the coredns-custom configmap instead.

@@ -47,6 +47,32 @@ func TestNewMinikubeDriver(t *testing.T) {
 	})
 }
 
+func TestMinikubeDriverPreflight(t *testing.T) {
+	workers := map[string]map[string]any{"worker": {}}
+	preflight := func(t *testing.T, engine plugin.Engine, cfg config, rootless bool) error {
+		t.Helper()
+		drv, err := newMinikubeDriver(cfg, plugin.Env{Engine: engine}, "demo", "/kubeconfig", nil)
+		require.NoError(t, err)
+		return drv.Preflight(createSpec{Rootless: rootless})
+	}
+
+	t.Run("workers on a rootless Podman are an error", func(t *testing.T) {
+		require.ErrorIs(t, preflight(t, plugin.EnginePodman, config{Workers: workers}, true), ErrRootlessWorkers)
+	})
+
+	t.Run("no workers on a rootless Podman are fine", func(t *testing.T) {
+		require.NoError(t, preflight(t, plugin.EnginePodman, config{}, true))
+	})
+
+	t.Run("workers on a rootful Podman are fine", func(t *testing.T) {
+		require.NoError(t, preflight(t, plugin.EnginePodman, config{Workers: workers}, false))
+	})
+
+	t.Run("workers on a rootless Docker are fine", func(t *testing.T) {
+		require.NoError(t, preflight(t, plugin.EngineDocker, config{Workers: workers}, true))
+	})
+}
+
 func TestMinikubeDriverStartSpec(t *testing.T) {
 	t.Run("docker joins a network of its own", func(t *testing.T) {
 		d := &minikubeDriver{
