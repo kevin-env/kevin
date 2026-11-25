@@ -215,10 +215,8 @@ const (
 	containersConf     = "[containers]\nhttp_proxy = false\n"
 )
 
-// podmanNodeEnv adds to env what a rootless start needs so that the node
-// containers come up right: the Podman override file, and a podman command
-// that gives every node its own MAC address, first in PATH. Only a start
-// creates containers, so no other call needs either. It fails with
+// podmanNodeEnv adds the Podman override file to env for a rootless start.
+// Only a start creates containers, so no other call needs it. It fails with
 // [ErrContainersConfOverride] when the user's environment already sets an
 // override, since Podman reads a single override file.
 func podmanNodeEnv(env []string, spec StartSpec) ([]string, error) {
@@ -228,11 +226,7 @@ func podmanNodeEnv(env []string, spec StartSpec) ([]string, error) {
 	if err := writeContainersConf(filepath.Join(spec.Home, containersConfName)); err != nil {
 		return nil, err
 	}
-	shim := filepath.Join(spec.Home, "bin")
-	if err := installPodmanShim(shim, nodeNames(spec.Name, spec.Nodes)); err != nil {
-		return nil, err
-	}
-	return prependPath(append(env, "CONTAINERS_CONF_OVERRIDE="+filepath.Join(spec.Home, containersConfName)), shim), nil
+	return append(env, "CONTAINERS_CONF_OVERRIDE="+filepath.Join(spec.Home, containersConfName)), nil
 }
 
 // writeContainersConf writes the override file at path. It leaves a file with

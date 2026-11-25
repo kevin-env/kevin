@@ -128,7 +128,7 @@ The Service is now `myapp.kevin.home` through the proxy. Pods can also resolve i
 
 ## Use Podman
 
-With `--engine podman`, the `kind`, `k3d`, and `minikube` drivers run the nodes on Podman. The `minikube` driver needs a rootless Podman. See the [`kubernetes` step]({{< relref "/docs/reference/steps/kubernetes" >}}) for the limits.
+With `--engine podman`, the `kind`, `k3d`, and `minikube` drivers run the nodes on Podman. See the [`kubernetes` step]({{< relref "/docs/reference/steps/kubernetes" >}}) for the limits.
 
 ## Use k3d instead
 

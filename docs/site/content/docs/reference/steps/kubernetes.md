@@ -143,7 +143,9 @@ For each `expose` entry:
 - On a rootless engine, the `k3d` driver adds the kubelet feature gate `KubeletInUserNamespace=true` to every node. On a rootful engine it adds nothing.
 - The `k3d` driver publishes the API server on `127.0.0.1` only.
 - The proxy allows the hosts in `egress` before the cluster starts. They cover the images that the nodes pull while the cluster starts, such as the k3s system image `rancher/mirrored-pause`.
-- The `minikube` driver runs on the `docker` and `podman` engines. Under `podman`, it needs a rootless Podman, and the start fails when the environment of kevin sets `CONTAINERS_CONF_OVERRIDE`.
+- The `minikube` driver runs on the `docker` and `podman` engines. Under `podman`, kevin and minikube must both reach the same Podman. A rootful Podman needs a `sudo` that runs `podman` without a password.
+- On a rootless Podman, the `minikube` start fails when the environment of kevin sets `CONTAINERS_CONF_OVERRIDE`.
+- On a rootless Podman, a `minikube` cluster with `workers` fails to start, because the nodes share a MAC address. See [the container engine]({{< relref "/docs/concepts/container-engine" >}}).
 - The `minikube` driver publishes the API server on `127.0.0.1` only.
 - With the `minikube` driver, kevin downloads the Kubernetes files that minikube needs on the host, before it creates the cluster, using the proxy variables of the kevin process. `proxy.egress.deny` does not apply to the download. A start waits for another download into the same cache to finish.
 - With the `minikube` driver, the nodes reach the kevin proxy while the cluster starts. The cluster network needs an IPv4 subnet of `/28` or larger.

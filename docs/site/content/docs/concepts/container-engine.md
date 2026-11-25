@@ -24,7 +24,9 @@ The download uses a profile and a home of its own, which share only the cache. A
 
 With the `minikube` driver, kevin creates the cluster network itself and joins the relay to it before it starts minikube, so the nodes reach the kevin proxy while the cluster starts. Under Podman, the cluster network has a lower route priority than the project network, so the relay keeps its route to kevin.
 
-On a rootless Podman, kevin also changes two things for the nodes. It keeps both under the directory of the cluster in the project workspace, and changes nothing else on the host. A Podman service adds its own proxy variables to every container it creates, so kevin turns that off for the nodes. The nodes start from one image, so systemd would give them all the same MAC address. kevin sets a distinct MAC address on each node when it creates the container. The proxy setting uses `CONTAINERS_CONF_OVERRIDE`, so a start fails when your environment already sets that variable.
+On a rootless Podman, kevin also turns off the proxy that a Podman service adds to every container it creates, so the nodes carry no proxy of their own. It keeps the setting under the directory of the cluster in the project workspace, and changes nothing else on the host. The setting uses `CONTAINERS_CONF_OVERRIDE`, so a start fails when your environment already sets that variable.
+
+The nodes of a minikube cluster start from one image, which holds one machine id. systemd in the node derives the MAC address of its network interface from that id, so on a rootless Podman every node gets the same address and a worker cannot join the control plane. This is a defect of the minikube node image that kubernetes/minikube#22823 fixes, and kevin does not work around it. Until a minikube release ships the fix, a cluster on a rootless Podman has no workers.
 
 Each minikube cluster keeps its state in the project workspace, under `minikube/<name>/.minikube`. The `cache` directory in it links to `~/.minikube/cache`, so clusters share downloaded images with each other and with your own minikube.
 
