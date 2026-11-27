@@ -484,6 +484,34 @@ func TestClientBuild(t *testing.T) {
 	})
 }
 
+func TestEngineChoosesHostPorts(t *testing.T) {
+	tests := []struct {
+		name  string
+		ports []string
+		want  bool
+	}{
+		{"none", nil, false},
+		{"loopback with no host port", []string{"127.0.0.1::1080"}, true},
+		{"container port only", []string{"80"}, true},
+		{"container port with protocol", []string{"40000/udp"}, true},
+		{"ipv6 with no host port", []string{"[::1]::80"}, true},
+		{"several, all left to the engine", []string{"127.0.0.1::1080", "127.0.0.1::40000/udp"}, true},
+		{"host port and container port", []string{"8080:80"}, false},
+		{"address, host port and container port", []string{"127.0.0.1:9000:80/udp"}, false},
+		{"host port range", []string{"127.0.0.1:40000-40010:40000/udp"}, false},
+		{"ipv6 with a host port", []string{"[::1]:8080:80"}, false},
+		{"one pinned among several", []string{"127.0.0.1::1080", "9000:90"}, false},
+		{"too many parts", []string{"a:b:c:d"}, false},
+		{"long form with a host port", []string{"published=8080,target=80"}, false},
+		{"long form with the host port last", []string{"target=80,published=8080"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, engineChoosesHostPorts(tt.ports))
+		})
+	}
+}
+
 func TestClientRunner(t *testing.T) {
 	t.Run("Run returns the trimmed container id", func(t *testing.T) {
 		runner := commandtest.NewMockRunner(t)
@@ -506,6 +534,97 @@ func TestClientRunner(t *testing.T) {
 		_, err := Client[testFlavor]{Runner: runner}.Run(t.Context(), container.RunSpec{Image: "busybox:stable", Name: "x"})
 		require.Error(t, err)
 		assert.Contains(t, uerr.Display(err), "already in use")
+	})
+
+	t.Run("Run starts again when a host port that the engine chose was taken", func(t *testing.T) {
+		var calls []string
+		record := func(cmd *exec.Cmd) { calls = append(calls, cmd.Args[1]) }
+		runner := commandtest.NewMockRunner(t)
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			reply("", "listen udp 127.0.0.1:40113: bind: address already in use\n", errors.New("exit status 126"), record)).Once()
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(reply("", "", nil, record)).Once()
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(reply("abc123\n", "", nil, record)).Once()
+
+		id, err := Client[testFlavor]{Runner: runner}.Run(t.Context(), container.RunSpec{Image: "busybox:stable", Name: "x", Ports: []string{"127.0.0.1::1080"}})
+		require.NoError(t, err)
+		assert.Equal(t, "abc123", id)
+		assert.Equal(t, []string{"run", "rm", "run"}, calls, "the failed container goes before the second run")
+	})
+
+	t.Run("Run gives up after three taken ports", func(t *testing.T) {
+		var calls []string
+		record := func(cmd *exec.Cmd) { calls = append(calls, cmd.Args[1]) }
+		runner := commandtest.NewMockRunner(t)
+		for range maxRunAttempts - 1 {
+			runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+				reply("", "address already in use\n", errors.New("exit status 126"), record)).Once()
+			runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(reply("", "", nil, record)).Once()
+		}
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			reply("", "address already in use\n", errors.New("exit status 126"), record)).Once()
+
+		_, err := Client[testFlavor]{Runner: runner}.Run(t.Context(), container.RunSpec{Image: "busybox:stable", Name: "x", Ports: []string{"127.0.0.1::1080"}})
+		require.Error(t, err)
+		assert.Contains(t, uerr.Display(err), "already in use")
+		assert.Equal(t, []string{"run", "rm", "run", "rm", "run"}, calls)
+	})
+
+	t.Run("Run does not start again for a port that the spec pins", func(t *testing.T) {
+		for _, ports := range [][]string{{"8080:80"}, {"127.0.0.1::1080", "9000:90"}} {
+			runner := commandtest.NewMockRunner(t)
+			runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+				reply("", "port is already allocated\n", errors.New("exit status 125"), nil)).Once()
+
+			_, err := Client[testFlavor]{Runner: runner}.Run(t.Context(), container.RunSpec{Image: "busybox:stable", Name: "x", Ports: ports})
+			require.Error(t, err, "%v", ports)
+			assert.Contains(t, uerr.Display(err), "already in use")
+		}
+	})
+
+	t.Run("Run reads only stderr for a taken port", func(t *testing.T) {
+		runner := commandtest.NewMockRunner(t)
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			reply("", "name is already in use\n", errors.New("exit status 125"), nil)).Once()
+
+		spec := container.RunSpec{Image: "busybox:stable", Name: "x", Ports: []string{"127.0.0.1::1080"}, Cmd: []string{"echo", "address already in use"}}
+		_, err := Client[testFlavor]{Runner: runner}.Run(t.Context(), spec)
+		require.Error(t, err)
+	})
+
+	t.Run("Run reports a failed removal and starts nothing more", func(t *testing.T) {
+		var calls []string
+		record := func(cmd *exec.Cmd) { calls = append(calls, cmd.Args[1]) }
+		runner := commandtest.NewMockRunner(t)
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			reply("", "address already in use\n", errors.New("exit status 126"), record)).Once()
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			reply("", "cannot remove\n", errors.New("exit status 1"), record)).Once()
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(reply("x\n", "", nil, record)).Once()
+
+		_, err := Client[testFlavor]{Runner: runner}.Run(t.Context(), container.RunSpec{Image: "busybox:stable", Name: "x", Ports: []string{"127.0.0.1::1080"}})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "address already in use")
+		assert.Contains(t, err.Error(), "cannot remove")
+		assert.Equal(t, []string{"run", "rm", "ps"}, calls[:3])
+	})
+
+	t.Run("Run does not start again for another failure", func(t *testing.T) {
+		runner := commandtest.NewMockRunner(t)
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			reply("", "manifest unknown\n", errors.New("exit status 125"), nil)).Once()
+
+		_, err := Client[testFlavor]{Runner: runner}.Run(t.Context(), container.RunSpec{Image: "busybox:stable", Name: "x", Ports: []string{"127.0.0.1::1080"}})
+		require.Error(t, err)
+	})
+
+	t.Run("Run does not start again once the context is done", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		runner := commandtest.NewMockRunner(t)
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			reply("", "address already in use\n", errors.New("exit status 126"), func(*exec.Cmd) { cancel() })).Once()
+
+		_, err := Client[testFlavor]{Runner: runner}.Run(ctx, container.RunSpec{Image: "busybox:stable", Name: "x", Ports: []string{"127.0.0.1::1080"}})
+		require.Error(t, err)
 	})
 
 	t.Run("Remove ignores a container that is already gone", func(t *testing.T) {

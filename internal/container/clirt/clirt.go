@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -484,13 +485,75 @@ func (c Client[F]) Build(ctx context.Context, spec container.BuildSpec, out io.W
 	return nil
 }
 
-// Run implements [container.Runtime] for the engine.
+// Run implements [container.Runtime] for the engine. It starts the container
+// again, after removing the failed one, when a host port that the engine chose
+// was taken.
 func (c Client[F]) Run(ctx context.Context, spec container.RunSpec) (string, error) {
-	out, err := c.Output(ctx, nil, runArgs(spec)...)
-	if err != nil {
-		return "", friendlyRunErr(c.dialect(), fmt.Errorf("%s: run %q: %w", c.dialect().Binary, spec.Name, err), spec)
+	for attempt := 1; ; attempt++ {
+		out, err := c.Output(ctx, nil, runArgs(spec)...)
+		if err == nil {
+			return strings.TrimSpace(out), nil
+		}
+		err = fmt.Errorf("%s: run %q: %w", c.dialect().Binary, spec.Name, err)
+		if attempt == maxRunAttempts || ctx.Err() != nil || !c.hostPortCollision(err, spec) {
+			return "", friendlyRunErr(c.dialect(), err, spec)
+		}
+		if rmErr := c.Remove(ctx, spec.Name); rmErr != nil {
+			return "", friendlyRunErr(c.dialect(), fmt.Errorf("%w; %w", err, rmErr), spec)
+		}
 	}
-	return strings.TrimSpace(out), nil
+}
+
+// maxRunAttempts is how many times Run starts a container whose engine-chosen
+// host port was taken.
+const maxRunAttempts = 3
+
+// hostPortCollision reports whether err is a taken host port that the engine
+// chose for spec.
+func (c Client[F]) hostPortCollision(err error, spec container.RunSpec) bool {
+	// Only stderr counts. The message also holds the arguments, and one of
+	// them could carry the same words.
+	var failed *stderrError
+	if !errors.As(err, &failed) || !containsAny(failed.stderr, c.dialect().PortInUse) {
+		return false
+	}
+	// A rootless engine picks a random host port without checking whether
+	// another process holds it, so a second pick can succeed. A port that the
+	// spec pins stays an error, because the user asked for that exact port.
+	return engineChoosesHostPorts(spec.Ports)
+}
+
+// engineChoosesHostPorts reports whether every publish entry leaves its host
+// port to the engine, as in "127.0.0.1::1080" or "80". A spec with no entry
+// has no host port to collide.
+func engineChoosesHostPorts(ports []string) bool {
+	if len(ports) == 0 {
+		return false
+	}
+	for _, port := range ports {
+		// The long form, "published=8080,target=80", names its host port by key.
+		if strings.Contains(port, "=") {
+			return false
+		}
+		if _, after, ok := strings.Cut(port, "]:"); ok && strings.HasPrefix(port, "[") {
+			port = after
+		}
+		parts := strings.Split(port, ":")
+		var host string
+		switch len(parts) {
+		case 1:
+		case 2:
+			host = parts[0]
+		case 3:
+			host = parts[1]
+		default:
+			return false
+		}
+		if host != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // friendlyRunErr attaches a human-facing message to err when its text names
@@ -716,10 +779,21 @@ func (c Client[F]) Output(ctx context.Context, stdin io.Reader, args ...string) 
 		if msg == "" {
 			return "", fmt.Errorf("%s %s: %w", c.dialect().Binary, strings.Join(args, " "), err)
 		}
-		return "", fmt.Errorf("%s %s: %s: %w", c.dialect().Binary, strings.Join(args, " "), msg, err)
+		return "", &stderrError{stderr: msg, err: fmt.Errorf("%s %s: %s: %w", c.dialect().Binary, strings.Join(args, " "), msg, err)}
 	}
 	return stdout.String(), nil
 }
+
+// stderrError is a failed command whose message carries its stderr, and which
+// keeps the stderr apart from the arguments that the message also holds.
+type stderrError struct {
+	stderr string
+	err    error
+}
+
+func (e *stderrError) Error() string { return e.err.Error() }
+
+func (e *stderrError) Unwrap() error { return e.err }
 
 // runCmd runs cmd with the Runner of c, or with command.Default when c has
 // none.

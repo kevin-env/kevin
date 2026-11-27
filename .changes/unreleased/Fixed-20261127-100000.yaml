@@ -1,0 +1,3 @@
+kind: Fixed
+body: A container whose ports the engine picks can fail to start when another process takes one of those ports at that moment. kevin now removes the failed container and starts it again, up to three attempts in all. A host port that you set yourself is still an error.
+time: 2026-11-27T10:00:00.000000-08:00
