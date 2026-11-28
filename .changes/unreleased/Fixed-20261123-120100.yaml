@@ -1,3 +1,0 @@
-kind: Fixed
-body: Deleting a minikube cluster fails, and names what it left, when a node container is still in place. Deleting a minikube or k3d cluster fails when the cluster network is still in use. Before, the delete reported success.
-time: 2026-11-23T12:01:00.000000-08:00
