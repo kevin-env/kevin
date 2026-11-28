@@ -388,6 +388,45 @@ func (s *MinikubeSuite) TestUpReusesAnExistingClusterWithMatchingConfig() {
 	s.Contains(strings.Join(out.stdout, "\n"), "reusing cluster")
 }
 
+// TestUpWithAMissingNodeIsRefused proves that Up refuses to reuse a cluster
+// that lost a node while its config marker still matches: it reports the node
+// count and leaves the remaining nodes as they are. It removes a worker, so
+// its name sorts after every other method of the suite.
+func (s *MinikubeSuite) TestUpWithAMissingNodeIsRefused() {
+	t := s.T()
+	nodes, err := s.minikubeDriver().Nodes(t.Context())
+	s.Require().NoError(err)
+	s.Require().Len(nodes, 3)
+	lost := nodes[len(nodes)-1]
+	// Removing the container leaves the named volume of the node, which no
+	// later cleanup can find by listing containers.
+	t.Cleanup(func() { removeDockerVolume(t, lost) })
+	s.Require().NoError(dockerClient.Remove(t.Context(), lost))
+
+	remaining, err := s.minikubeDriver().Nodes(t.Context())
+	s.Require().NoError(err)
+	s.Require().Len(remaining, 2)
+	controlPlane, err := dockerClient.Inspect(t.Context(), remaining[0])
+	s.Require().NoError(err)
+
+	out := &capture{}
+	_, err = typed(Step{}).Up(t.Context(), &plugin.UpRequest{
+		Step:   minikubeStepName,
+		Env:    s.env(),
+		Config: withDefaults(t, s.configJSON()),
+	}, out)
+	s.Require().ErrorIs(err, ErrNodeCount)
+	s.Contains(err.Error(), "has 2 node(s), want 3")
+	s.NotContains(strings.Join(out.stdout, "\n"), "creating cluster")
+
+	after, err := s.minikubeDriver().Nodes(t.Context())
+	s.Require().NoError(err)
+	s.Equal(remaining, after, "the refusal must not add or remove a node")
+	kept, err := dockerClient.Inspect(t.Context(), after[0])
+	s.Require().NoError(err)
+	s.Equal(controlPlane.ID, kept.ID, "the refusal must not recreate the control plane")
+}
+
 func requireMinikube(t *testing.T) {
 	t.Helper()
 	if err := minikubecmd.New(command.Default).Available(t.Context()); err != nil {
@@ -545,6 +584,12 @@ func TestMinikubeOnPodman(t *testing.T) {
 	}
 }
 
+func removeDockerVolume(t *testing.T, name string) {
+	t.Helper()
+	out, err := exec.CommandContext(context.WithoutCancel(t.Context()), "docker", "volume", "rm", "--force", name).CombinedOutput()
+	assert.NoError(t, err, "remove volume %s: %s", name, out)
+}
+
 func removePodmanVolume(t *testing.T, name string) {
 	t.Helper()
 	ctx := context.WithoutCancel(t.Context())
@@ -559,6 +604,45 @@ func removePodmanVolume(t *testing.T, name string) {
 	}
 	out, err := exec.CommandContext(ctx, "podman", "volume", "rm", name).CombinedOutput()
 	assert.NoError(t, err, "remove owned volume %s: %s", name, out)
+}
+
+// TestMinikubeRefusesWorkersOnRootlessPodman proves that Up refuses a cluster
+// with workers under a rootless podman before it creates anything, because
+// the nodes would share one MAC address until minikube ships a kicbase that
+// fixes it (kubernetes/minikube#22823).
+//
+// Tier: integration.
+func TestMinikubeRefusesWorkersOnRootlessPodman(t *testing.T) {
+	requireMinikube(t)
+	client := podman.Client{}
+	if err := client.Available(t.Context()); err != nil {
+		t.Skip("podman is unavailable:", err)
+	}
+	rootless, err := client.Rootless(t.Context())
+	require.NoError(t, err)
+	if !rootless {
+		t.Skip("podman is rootful")
+	}
+
+	env := plugin.Env{Project: integrationProject("minikube-workers"), Workspace: t.TempDir(), Engine: plugin.EnginePodman}
+	name := env.Project + "-" + minikubeStepName
+	with := withDefaults(t, `{"driver":"minikube","workers":{"worker":{}}}`)
+	// A refusal leaves nothing to remove. This is for the run in which it
+	// stops refusing and a cluster starts.
+	t.Cleanup(func() {
+		assert.NoError(t, typed(Step{}).Down(context.WithoutCancel(t.Context()),
+			&plugin.DownRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{}))
+	})
+
+	out := &capture{}
+	_, err = typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with}, out)
+	require.ErrorIs(t, err, ErrRootlessWorkers)
+	assert.NotContains(t, strings.Join(out.stdout, "\n"), "creating cluster")
+
+	_, err = client.Inspect(t.Context(), name)
+	require.ErrorIs(t, err, container.ErrNotFound, "the refusal must leave no node")
+	assert.False(t, podmanHas(t, "volume", name), "the refusal must leave no volume")
+	assert.False(t, podmanHas(t, "network", name), "the refusal must leave no network")
 }
 
 func TestMinikubeDownIsIdempotent(t *testing.T) {
