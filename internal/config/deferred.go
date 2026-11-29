@@ -42,9 +42,7 @@ func unifyDeferred(ctx *cue.Context, schema, with cue.Value, raw json.RawMessage
 
 // deferMarkers walks with, filling root at path with each leaf's own value,
 // except a bare-marker string leaf - filled with CUE top instead of its
-// string and recorded in except. Filling top, rather than skipping the leaf,
-// still creates the enclosing struct or list element, so an element made only
-// of markers is checked against the schema's other fields.
+// string and recorded in except.
 func deferMarkers(ctx *cue.Context, root cue.Value, path cue.Path, with cue.Value, except map[string]bool) (cue.Value, error) {
 	switch with.IncompleteKind() {
 	case cue.StructKind:
@@ -80,6 +78,9 @@ func deferMarkers(ctx *cue.Context, root cue.Value, path cue.Path, with cue.Valu
 		}
 		if _, ok := expr.BareMarker(s); ok {
 			except[path.String()] = true
+			// Filling top rather than skipping the leaf still creates the
+			// enclosing struct or list element, so an element made only of
+			// markers is checked against the schema's other fields.
 			return root.FillPath(path, ctx.CompileString("_")), nil
 		}
 		return root.FillPath(path, with), nil

@@ -455,6 +455,23 @@ func TestDeferredMarkers(t *testing.T) {
 			with:    `mounts: [{size: "${vars.size}", name: 3}]`,
 			wantErr: config.ErrInvalid,
 		},
+		{
+			name:    "a marker in a field the schema does not define is rejected",
+			schema:  `#Config: {size: int}`,
+			with:    `{size: 1, extra: "${vars.n}"}`,
+			wantErr: config.ErrInvalid,
+		},
+		{
+			name:    "an optional struct holding only markers requires its other fields",
+			schema:  `#Config: {d?: {a: int, b: string}}`,
+			with:    `d: a: "${vars.n}"`,
+			wantErr: config.ErrInvalid,
+		},
+		{
+			name:   "a whole list element that is a marker defers its type",
+			schema: `#Config: {mounts: [...{size: int}]}`,
+			with:   `mounts: ["${vars.n}"]`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -490,6 +507,19 @@ env: a: uses: "echo:echo"
 			Steps:  map[string][]byte{"echo": nil},
 			Config: []byte(`#Config: {limits: {cpu: int}, ports: [...int]}`),
 		}}))
+	})
+
+	t.Run("a marker-only list element in a plugin config block requires its other fields", func(t *testing.T) {
+		f := load(t, `
+plugins: echo: {cmd: "echo", config: mounts: [{size: "${vars.cpu}"}]}
+variables: cpu: {type: int, default: 1}
+env: a: uses: "echo:echo"
+`)
+		err := f.Validate(map[string]config.PluginSchemas{"echo": {
+			Steps:  map[string][]byte{"echo": nil},
+			Config: []byte(`#Config: {mounts: [...{size: int, name: string}]}`),
+		}})
+		require.ErrorIs(t, err, config.ErrInvalid)
 	})
 }
 
