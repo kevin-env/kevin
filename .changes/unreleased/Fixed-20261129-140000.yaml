@@ -1,0 +1,3 @@
+kind: Fixed
+body: A struct or list element in a step's `with` block or a plugin's `config` block that holds only `${...}` markers is checked against the plugin schema when the environment loads. A missing required field, or a field the schema does not define, in such a value is reported then instead of at run time.
+time: 2026-11-29T14:00:00.000000-08:00
