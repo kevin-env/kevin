@@ -2,12 +2,14 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/kevin-env/kevin/internal/container"
 )
@@ -54,8 +56,7 @@ func UDPPoolSize() (int, error) {
 // UDPPublishSpecs returns the loopback publish spec for each of
 // containerPorts: the engine's choice of free port when UDPHostPortsEnvVar
 // is unset, otherwise a distinct free port inside that range, pinned per
-// container port. Podman rejects a host range published onto one container
-// port, so a range is never handed to the engine. It returns
+// container port. It returns
 // [ErrInvalidUDPHostPorts] when the variable is not a valid range,
 // [ErrUDPHostPortsExhausted] when the range holds too few free ports, and
 // nothing when containerPorts is empty, so a pool size of 0 ignores it.
@@ -77,6 +78,8 @@ func UDPPublishSpecs(ctx context.Context, containerPorts []int) ([]string, error
 	if !ok || errLo != nil || errHi != nil || l < 1 || h > 65535 || l > h {
 		return nil, ErrInvalidUDPHostPorts
 	}
+	// Podman rejects a host range published onto one container port, so the
+	// range is never handed to the engine.
 	free, err := freeUDPPorts(ctx, l, h, len(containerPorts))
 	if err != nil {
 		return nil, err
@@ -99,7 +102,10 @@ func freeUDPPorts(ctx context.Context, lo, hi, n int) ([]int, error) {
 		port := lo + (start+i)%size
 		conn, err := lc.ListenPacket(ctx, "udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 		if err != nil {
-			continue
+			if errors.Is(err, syscall.EADDRINUSE) {
+				continue
+			}
+			return nil, fmt.Errorf("relay: probe udp port %d: %w", port, err)
 		}
 		_ = conn.Close()
 		free = append(free, port)

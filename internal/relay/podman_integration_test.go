@@ -6,12 +6,14 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 
 	"github.com/kevin-env/kevin/internal/container"
 	"github.com/kevin-env/kevin/internal/container/podman"
@@ -21,19 +23,33 @@ import (
 	"github.com/kevin-env/kevin/plugin"
 )
 
-// TestPodmanUDPHostPorts proves that the relay starts on Podman with a UDP
-// host port range and a datagram round-trips through the published pool.
+// PodmanSuite drives the relay against a real, rootless podman.
 //
 // Tier: integration.
-func TestPodmanUDPHostPorts(t *testing.T) {
-	client := podman.Client{}
-	if err := client.Available(t.Context()); err != nil {
-		t.Skip("podman is unavailable:", err)
+type PodmanSuite struct {
+	suite.Suite
+
+	client podman.Client
+}
+
+func TestPodmanSuite(t *testing.T) { suite.Run(t, new(PodmanSuite)) }
+
+func (s *PodmanSuite) SetupSuite() {
+	if err := s.client.Available(s.T().Context()); err != nil {
+		s.T().Skip("podman is unavailable:", err)
 	}
+}
+
+// TestUDPHostPorts proves that the relay starts on Podman with a UDP host
+// port range, publishes each pool port on its own port inside it, and that a
+// datagram round-trips through the pool.
+func (s *PodmanSuite) TestUDPHostPorts() {
+	t := s.T()
+	client := s.client
 	relaytest.UseDevImage(t, plugin.EnginePodman)
 
-	// Hold a loopback port to pick a range around, so the test does not
-	// collide with another run on a fixed band.
+	// Build the range from a port the OS just handed out, so the test does
+	// not depend on a fixed band.
 	var lc net.ListenConfig
 	probe, err := lc.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -77,16 +93,17 @@ func TestPodmanUDPHostPorts(t *testing.T) {
 
 	addrs := r.SOCKS5UDPAddrs()
 	require.Len(t, addrs, 4)
+	hostPorts := map[int]bool{}
 	for _, addr := range addrs {
 		_, port, splitErr := net.SplitHostPort(addr)
 		require.NoError(t, splitErr)
-		assert.Regexp(t, `^\d+$`, port)
-		var p int
-		_, scanErr := fmt.Sscan(port, &p)
-		require.NoError(t, scanErr)
+		p, atoiErr := strconv.Atoi(port)
+		require.NoError(t, atoiErr)
 		assert.GreaterOrEqual(t, p, low, "the pool port must stay in the configured range")
 		assert.LessOrEqual(t, p, low+199)
+		hostPorts[p] = true
 	}
+	assert.Len(t, hostPorts, 4, "each pool port must publish on its own host port")
 
 	fwd, err := portforward.StartUDP(t.Context(), portforward.Spec{
 		Name:          "echo",

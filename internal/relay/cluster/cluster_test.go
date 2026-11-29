@@ -114,7 +114,7 @@ func TestStartForwarder(t *testing.T) {
 
 		require.Len(t, rt.runs[0].Ports, 2)
 		assert.Equal(t, "127.0.0.1::1080", rt.runs[0].Ports[0])
-		assert.Regexp(t, `^127\.0\.0\.1:410[01][0-9]:40000/udp$`, rt.runs[0].Ports[1])
+		assert.Regexp(t, `^127\.0\.0\.1:4100[0-9]:40000/udp$`, rt.runs[0].Ports[1])
 	})
 
 	t.Run("a disabled pool publishes no udp port", func(t *testing.T) {
