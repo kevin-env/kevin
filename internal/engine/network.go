@@ -42,6 +42,6 @@ func createNetwork(ctx context.Context, rt networkPreparer, name string, labels 
 	if v4Err := rt.NetworkCreate(ctx, name, opts); v4Err != nil {
 		return errors.Join(err, fmt.Errorf("engine: retry without IPv6: %w", v4Err))
 	}
-	log.Ctx(ctx).Warn("IPv6 network unavailable, using IPv4 only", "network", name, "error", err)
+	log.Ctx(ctx).Warn("IPv6 network unavailable, using IPv4 only; --ipv6=off or KEVIN_IPV6=off skips the attempt", "network", name, "error", err)
 	return nil
 }

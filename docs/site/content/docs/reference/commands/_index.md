@@ -15,6 +15,7 @@ Every `kevin` command accepts these flags:
 | `--env`, `-e` | `string` | `$KEVIN_ENV` | select a named environment instead of the default |
 | `--tag`, `-t` | `[]string` | none | inject a CUE `@tag` value (repeatable); requires the environment file to declare a CUE package |
 | `--engine` | `string` | `$KEVIN_ENGINE`, else auto-detected | container engine to use: `docker` or `podman` |
+| `--ipv6` | `string` | `$KEVIN_IPV6`, else `auto` | IPv6 on the project network: `auto` (IPv4 only if creating a dual-stack network fails) or `off` |
 | `--debug` | `bool` | `false` | log at debug level |
 | `--var-file` | `string` | `$KEVIN_VAR_FILE` | path to a `KEY=VALUE` file supplying `variables:` block values |
 | `--var` | `[]string` | none | set a `variables:` block value as `KEY=VALUE` (repeatable); overrides `--var-file` and `KEVIN_VAR_<NAME>` |

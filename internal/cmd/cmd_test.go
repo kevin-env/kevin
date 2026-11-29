@@ -161,6 +161,23 @@ func TestRun(t *testing.T) {
 		require.ErrorIs(t, err, engines.ErrUnsupported)
 	})
 
+	t.Run("setup rejects an unknown KEVIN_IPV6", func(t *testing.T) {
+		t.Setenv("KEVIN_IPV6", "bogus")
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(dir+"/kevin.cue", []byte(listenBlockDefault+`plugins: {}`), 0o600))
+
+		err := cmd.Run(t.Context(), []string{"-C", dir, "setup"})
+		require.ErrorIs(t, err, cmd.ErrUnknownIPv6Mode)
+	})
+
+	t.Run("run rejects an unknown --ipv6 mode", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(dir+"/kevin.cue", []byte(listenBlockDefault+`plugins: {}`), 0o600))
+
+		err := cmd.Run(t.Context(), []string{"-C", dir, "--ipv6", "on", "run"})
+		require.ErrorIs(t, err, cmd.ErrUnknownIPv6Mode)
+	})
+
 	t.Run("do rejects an unknown engine like teardown", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(dir+"/kevin.cue", []byte(listenBlockDefault+`plugins: {}`), 0o600))

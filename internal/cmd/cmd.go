@@ -57,6 +57,10 @@ const envNameVar = "KEVIN_ENV"
 // project - kevin.cue has no equivalent field.
 const engineNameVar = "KEVIN_ENGINE"
 
+// ipv6NameVar overrides the --ipv6 flag's default when set. Like the
+// engine, whether IPv6 works is a fact about this host.
+const ipv6NameVar = "KEVIN_IPV6"
+
 // varFileNameVar overrides the --var-file flag's default when set.
 const varFileNameVar = "KEVIN_VAR_FILE"
 
@@ -66,6 +70,7 @@ type options struct {
 	name    string
 	tags    []string
 	engine  string
+	ipv6    string
 	debug   bool
 	varFile string
 	vars    []string
@@ -81,6 +86,19 @@ func resolveEngine(ctx context.Context, opts *options) (step.Engine, error) {
 		return engines.Parse(opts.engine)
 	}
 	return engines.Detect(ctx)
+}
+
+// resolveIPv6 returns the IPv6 mode --ipv6/KEVIN_IPV6 named, or
+// [engine.IPv6Auto] when neither is set.
+func resolveIPv6(opts *options) (engine.IPv6Mode, error) {
+	switch opts.ipv6 {
+	case "", "auto":
+		return engine.IPv6Auto, nil
+	case "off":
+		return engine.IPv6Off, nil
+	default:
+		return engine.IPv6Auto, fmt.Errorf("%w: %q, want auto or off", ErrUnknownIPv6Mode, opts.ipv6)
+	}
 }
 
 // Run runs the command line and returns the error. On a usage error the error
@@ -139,6 +157,8 @@ func NewRootCommand() (*cobra.Command, *options) {
 		"inject a CUE @tag value (repeatable); a bare NAME is shorthand for NAME=true; requires the environment file to declare a CUE package")
 	flags.StringVar(&opts.engine, "engine", os.Getenv(engineNameVar),
 		"container engine to use: docker or podman; defaults to "+engineNameVar+" if set, else auto-detected")
+	flags.StringVar(&opts.ipv6, "ipv6", os.Getenv(ipv6NameVar),
+		"IPv6 on the project network: auto (IPv4 only if creating a dual-stack network fails) or off; defaults to "+ipv6NameVar+" if set, else auto")
 	flags.BoolVar(&opts.debug, "debug", false, "log at debug level")
 	flags.StringVar(&opts.varFile, "var-file", os.Getenv(varFileNameVar),
 		"path to a \"KEY=VALUE\" file supplying variables: block values; defaults to "+varFileNameVar+" if set")
@@ -212,6 +232,10 @@ func runCommand(opts *options) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts.ran = true
+			ipv6, err := resolveIPv6(opts)
+			if err != nil {
+				return err
+			}
 			eng, err := resolveEngine(cmd.Context(), opts)
 			if err != nil {
 				return err
@@ -226,6 +250,7 @@ func runCommand(opts *options) *cobra.Command {
 					name:    opts.name,
 					tags:    opts.tags,
 					engine:  eng.String(),
+					ipv6:    ipv6,
 					debug:   opts.debug,
 					keep:    keep,
 					open:    open,
@@ -233,7 +258,7 @@ func runCommand(opts *options) *cobra.Command {
 					vars:    opts.vars,
 				})
 			}
-			return runForeground(cmd.Context(), opts, eng, state, keep, open)
+			return runForeground(cmd.Context(), opts, eng, ipv6, state, keep, open)
 		},
 	}
 	cmd.Flags().BoolVar(&keep, "keep", false, "leave the environment in place on exit")
@@ -245,7 +270,7 @@ func runCommand(opts *options) *cobra.Command {
 // runForeground writes this process's own pidfile before starting the
 // engine and removes it (and the address file) on the way out, whatever
 // the exit path. A --detach child reaches this same function once exec'd.
-func runForeground(ctx context.Context, opts *options, eng step.Engine, state runstate.State, keep, open bool) error {
+func runForeground(ctx context.Context, opts *options, eng step.Engine, ipv6 engine.IPv6Mode, state runstate.State, keep, open bool) error {
 	if err := state.Claim(os.Getpid()); err != nil {
 		return err
 	}
@@ -257,6 +282,7 @@ func runForeground(ctx context.Context, opts *options, eng step.Engine, state ru
 		VarFile: opts.varFile,
 		Vars:    opts.vars,
 		Engine:  eng,
+		IPv6:    ipv6,
 		Scope:   config.ScopeEnv,
 		Keep:    keep,
 		Debug:   opts.debug,
@@ -279,6 +305,10 @@ func setupCommand(opts *options) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts.ran = true
+			ipv6, err := resolveIPv6(opts)
+			if err != nil {
+				return err
+			}
 			eng, err := resolveEngine(cmd.Context(), opts)
 			if err != nil {
 				return err
@@ -290,6 +320,7 @@ func setupCommand(opts *options) *cobra.Command {
 				VarFile: opts.varFile,
 				Vars:    opts.vars,
 				Engine:  eng,
+				IPv6:    ipv6,
 				Scope:   config.ScopeSetup,
 				Keep:    true,
 				NoWait:  true,

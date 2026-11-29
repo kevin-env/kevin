@@ -10,6 +10,7 @@ import (
 
 	"github.com/kevin-env/kevin/internal/command"
 	"github.com/kevin-env/kevin/internal/config"
+	"github.com/kevin-env/kevin/internal/engine"
 	"github.com/kevin-env/kevin/internal/run/runstate"
 	"github.com/kevin-env/kevin/internal/statedir"
 	"github.com/kevin-env/kevin/internal/step"
@@ -31,6 +32,7 @@ type backgroundArgs struct {
 	name    string
 	tags    []string
 	engine  string
+	ipv6    engine.IPv6Mode
 	debug   bool
 	keep    bool
 	open    bool
@@ -39,10 +41,10 @@ type backgroundArgs struct {
 }
 
 // argv renders a into a "kevin run" argument list equivalent to the
-// parent's own invocation, minus --detach and with engine pinned to
-// the name the parent already resolved.
+// parent's own invocation, minus --detach and with engine and IPv6 mode
+// pinned to what the parent already resolved.
 func (a backgroundArgs) argv() []string {
-	args := []string{"run", "-C", a.dir, "--engine", a.engine}
+	args := []string{"run", "-C", a.dir, "--engine", a.engine, "--ipv6", a.ipv6.String()}
 	if a.name != "" {
 		args = append(args, "-e", a.name)
 	}

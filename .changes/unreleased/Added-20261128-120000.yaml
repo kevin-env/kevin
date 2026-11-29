@@ -1,0 +1,3 @@
+kind: Added
+body: kevin supports container engines without IPv6. If creating a dual-stack project network fails, kevin logs a warning and creates an IPv4-only one. `--ipv6 off` or `KEVIN_IPV6=off` skips the IPv6 attempt.
+time: 2026-11-28T12:00:00.000000-08:00

@@ -15,6 +15,7 @@ import (
 
 	"github.com/kevin-env/kevin/internal/command"
 	"github.com/kevin-env/kevin/internal/command/commandtest"
+	"github.com/kevin-env/kevin/internal/engine"
 	"github.com/kevin-env/kevin/internal/run/runstate"
 )
 
@@ -92,16 +93,16 @@ func TestBackgroundArgsArgv(t *testing.T) {
 		{
 			name: "minimal",
 			args: backgroundArgs{dir: "/proj", engine: "docker"},
-			want: []string{"run", "-C", "/proj", "--engine", "docker"},
+			want: []string{"run", "-C", "/proj", "--engine", "docker", "--ipv6", "auto"},
 		},
 		{
 			name: "every option set",
 			args: backgroundArgs{
 				dir: "/proj", name: "staging", tags: []string{"a=1", "b"}, engine: "podman",
-				debug: true, keep: true, open: true,
+				ipv6: engine.IPv6Off, debug: true, keep: true, open: true,
 			},
 			want: []string{
-				"run", "-C", "/proj", "--engine", "podman",
+				"run", "-C", "/proj", "--engine", "podman", "--ipv6", "off",
 				"-e", "staging", "-t", "a=1", "-t", "b",
 				"--debug", "--keep", "--open",
 			},
@@ -110,7 +111,7 @@ func TestBackgroundArgsArgv(t *testing.T) {
 			name: "variables",
 			args: backgroundArgs{dir: "/proj", engine: "docker", varFile: "/proj/vars.cue", vars: []string{"a=1", "b=2"}},
 			want: []string{
-				"run", "-C", "/proj", "--engine", "docker",
+				"run", "-C", "/proj", "--engine", "docker", "--ipv6", "auto",
 				"--var-file", "/proj/vars.cue", "--var", "a=1", "--var", "b=2",
 			},
 		},

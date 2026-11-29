@@ -7,8 +7,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kevin-env/kevin/internal/engine"
 	"github.com/kevin-env/kevin/internal/step"
 )
+
+func TestResolveIPv6(t *testing.T) {
+	for value, want := range map[string]engine.IPv6Mode{"": engine.IPv6Auto, "auto": engine.IPv6Auto, "off": engine.IPv6Off} {
+		got, err := resolveIPv6(&options{ipv6: value})
+		require.NoError(t, err, "value %q", value)
+		assert.Equal(t, want, got, "value %q", value)
+	}
+
+	_, err := resolveIPv6(&options{ipv6: "on"})
+	require.ErrorIs(t, err, ErrUnknownIPv6Mode)
+}
 
 func TestPrintEnvironmentInfo(t *testing.T) {
 	var buf bytes.Buffer

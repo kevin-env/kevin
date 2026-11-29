@@ -341,6 +341,7 @@ Change an `intercept` range only when it overlaps a network your workloads use.
 |:---------|:------------|
 | `KEVIN_ENV` | Default for `--env`. |
 | `KEVIN_ENGINE` | Default for `--engine`: `docker` or `podman`. |
+| `KEVIN_IPV6` | Default for `--ipv6`: `auto` or `off`. |
 | `KEVIN_VAR_FILE` | Default for `--var-file`. |
 | `KEVIN_VAR_<NAME>` | Supplies a declared variable's value, name upper-cased. See [Variables](#variables). |
 | `KEVIN_PROJECT_STATE_DIR` | Project state directory, for the workspace, logs, run files, and project CA. It replaces the `.kevin/<name>/` of every named environment. Default: `.kevin/` in the project directory, or `.kevin/<name>/` for a named environment. |
