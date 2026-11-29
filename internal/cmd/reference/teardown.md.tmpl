@@ -7,7 +7,7 @@ weight: 3
 
 # `kevin teardown`
 
-Removes the `setup` steps, in reverse dependency order.
+Removes the `setup` steps, in reverse dependency order. A step whose `with` block reads an output of a step that was never created is skipped, and the output names the step.
 
 ```sh
 kevin teardown

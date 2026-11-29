@@ -302,6 +302,69 @@ setup: {
 		"app's Down must render needs.cluster.out.greeting, not fail or see it empty")
 }
 
+// TestTeardownAfterFailedSetup proves Teardown still removes what exists when
+// a setup step's Up failed and a dependent's with block reads an output that
+// step never produced: the dependent is skipped, not a template error, and
+// the independent steps are still removed.
+func TestTeardownAfterFailedSetup(t *testing.T) {
+	dir := protocolProject(t, `
+setup: {
+	cluster: {uses: "echo:echo", with: fail: true}
+	seed:    {uses: "echo:echo", needs: ["cluster"], with: message: "${needs.cluster.out.context}"}
+	other:   {uses: "echo:echo", with: message: "other"}
+}
+`)
+	require.Error(t, runProtocol(t, t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
+
+	w := &watcher{}
+	require.NoError(t, Teardown(t.Context(), Options{Dir: dir, Runtime: localRuntime{}, Events: w}))
+	assert.Contains(t, w.String(), "skipped: no outputs from cluster")
+	assert.Contains(t, w.String(), "other            removed")
+}
+
+// TestTeardownResolvesChainedNeeds proves Teardown exports a setup chain in
+// dependency order, so a step whose own Export reads a dependency's output
+// is not mistaken for one that never came up.
+func TestTeardownResolvesChainedNeeds(t *testing.T) {
+	dir := protocolProject(t, `
+setup: {
+	a: {uses: "echo:echo", with: {outputs: x: "from-a", export: x: "from-a"}}
+	b: {uses: "echo:echo", needs: ["a"], with: {outputs: y: "from-b", export: y: "${needs.a.out.x}"}}
+	c: {uses: "echo:echo", needs: ["b"], with: message: "${needs.b.out.y}"}
+}
+`)
+	require.NoError(t, runProtocol(t, t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
+
+	w := &watcher{}
+	require.NoError(t, Teardown(t.Context(), Options{Dir: dir, Runtime: localRuntime{}, Events: w}))
+	assert.NotContains(t, w.String(), "skipped")
+	assert.Contains(t, w.String(), "c                removed")
+}
+
+// TestRunShutdownAfterPartialBringUp pins Run's shutdown after a step's Up
+// failed: it removes the steps that came up and reports no template error
+// for the dependent that never ran.
+func TestRunShutdownAfterPartialBringUp(t *testing.T) {
+	dir := protocolProject(t, `
+env: {
+	a:    {uses: "echo:echo", with: message: "A"}
+	boom: {uses: "echo:echo", needs: ["a"], with: fail: true}
+	next: {uses: "echo:echo", needs: ["boom"], with: message: "${needs.boom.out.x}"}
+}
+`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w := &watcher{}
+	done := runProtocolAsync(t, ctx, dir, w)
+	waitForCount(t, w, "boom             failed:", 1, 30*time.Second)
+
+	cancel()
+	err := <-done
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "no such key")
+	assert.Contains(t, w.String(), "a                removed")
+}
+
 // TestRunRerunReExecutesAStepAndFillsInSkippedDependents proves the
 // console's rerun endpoint reaches run.RerunStep end to end. A dependent
 // that a failure left skipped shows as skipped on the page; a direct rerun

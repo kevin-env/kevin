@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/kevin-env/kevin/internal/config"
@@ -92,6 +94,16 @@ func (r *run) downStep(ctx context.Context, name string, deps []string, complete
 	}
 	with, renderErr := r.renderWith(name, cfgStep, depOutputs, cross.Outputs)
 	if renderErr != nil {
+		// Teardown could not export a dependency this step's with block reads
+		// (a failed setup never created it), so the step has nothing to
+		// remove and its Down config cannot be rendered.
+		if missing := r.unexportedDeps(deps, renderErr); len(missing) > 0 {
+			msg := "skipped: no outputs from " + strings.Join(missing, ", ")
+			r.emit(name, msg)
+			r.clearRoutes(ctx, name)
+			r.store.SetStep(name, session.Skipped, msg)
+			return nil, nil //nolint:nilnil // a nil output.Map is a valid empty result, not the caller ever mistaking it for "not found"
+		}
 		return nil, renderErr
 	}
 
@@ -121,4 +133,17 @@ func (r *run) downStep(ctx context.Context, name string, deps []string, complete
 	r.store.SetStep(name, session.Removed, "")
 	r.timings.RecordDown(ctx, name, ref.String(), time.Since(start))
 	return nil, nil //nolint:nilnil // a nil output.Map is a valid empty result, not the caller ever mistaking it for "not found"
+}
+
+// unexportedDeps returns the sorted members of deps that Teardown could not
+// export and that renderErr names as a "needs.<dep>" reference.
+func (r *run) unexportedDeps(deps []string, renderErr error) []string {
+	var missing []string
+	for _, dep := range deps {
+		if _, ok := r.unexported[dep]; ok && strings.Contains(renderErr.Error(), `"needs.`+dep+`.`) {
+			missing = append(missing, dep)
+		}
+	}
+	slices.Sort(missing)
+	return missing
 }

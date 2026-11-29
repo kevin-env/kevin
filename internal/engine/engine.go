@@ -539,20 +539,30 @@ func Teardown(ctx context.Context, opts Options) error {
 	r.fill(h)
 	// There is no state file for step outputs. Every step is a candidate
 	// for removal, and Down carries no outputs.
-	for name, step := range steps {
-		r.state.Complete(map[string]output.Map{name: nil})
+	r.unexported = make(map[string]error)
+	candidates := make(map[string]output.Map, len(steps))
+	for name := range steps {
+		candidates[name] = nil
+	}
+	r.state.Complete(candidates)
 
-		// Backfills a same-scope "needs.<name>.out.*" reference for Down's
-		// own rendering, the same way exportCrossScopeStep already does for
-		// a cross-scope one. Leaves nil - Down still runs - for a plugin
-		// with no Export, or one that never actually came up.
-		ref := step.Uses
+	// Backfills a same-scope "needs.<name>.out.*" reference for Down's own
+	// rendering, the same way exportCrossScopeStep already does for a
+	// cross-scope one. Dependencies go first, so a step's own Export can read
+	// their outputs. A step whose Export fails keeps nil outputs and is
+	// recorded in r.unexported: Down still runs for it, but a dependent that
+	// cannot render without its outputs is skipped.
+	for _, name := range dag.New(r.downNeeds(candidates)).TopoSort() {
+		ref := steps[name].Uses
 		if !stepExports(h.Caps[ref.Plugin], ref.Step) {
 			continue
 		}
-		if exported, expErr := r.exportCrossScopeStep(ctx, name); expErr == nil {
-			r.state.Complete(map[string]output.Map{name: exported.Outputs})
+		exported, expErr := r.exportCrossScopeStep(ctx, name)
+		if expErr != nil {
+			r.unexported[name] = expErr
+			continue
 		}
+		r.state.Complete(map[string]output.Map{name: exported.Outputs})
 	}
 
 	if err := r.registerScopeSteps(r.store); err != nil {
@@ -612,6 +622,10 @@ type run struct {
 	// call (e.g. a canceled console/MCP rerun request) never poisons a
 	// later, independent retry.
 	exportGroup singleflight.Group
+
+	// unexported holds the Export error of each step Teardown could not
+	// recover outputs for, keyed by step name.
+	unexported map[string]error
 }
 
 // graph builds the DAG for r's own scope, keeping only needs entries that

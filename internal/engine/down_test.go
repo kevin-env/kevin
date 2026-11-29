@@ -149,3 +149,46 @@ func TestDownStep(t *testing.T) {
 		assert.NotContains(t, w.String(), "a                removed")
 	})
 }
+
+func TestDownMissingDependencyOutputs(t *testing.T) {
+	const body = `env: {
+		cluster: uses: "echo:echo"
+		seed:    {uses: "echo:echo", needs: ["cluster"], with: message: "${needs.cluster.out.context}"}
+		plain:   {uses: "echo:echo", needs: ["cluster"], with: message: "plain"}
+	}`
+	setup := func(t *testing.T, unexported map[string]error) (*run, *watcher, *[]string) {
+		t.Helper()
+		r, plugin := configuredRun(t, body)
+		r.unexported = unexported
+		r.state.Complete(map[string]output.Map{"cluster": nil, "seed": nil, "plain": nil})
+		var downs []string
+		plugin.EXPECT().Down(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, req step.DownRequest, _ step.Events) error {
+				downs = append(downs, req.Step)
+				return nil
+			}).Maybe()
+		w := &watcher{}
+		r.events = w
+		return r, w, &downs
+	}
+
+	t.Run("a dependent reading a missing output is skipped", func(t *testing.T) {
+		r, w, downs := setup(t, map[string]error{"cluster": assert.AnError})
+
+		require.NoError(t, r.down(t.Context()))
+
+		assert.ElementsMatch(t, []string{"cluster", "plain"}, *downs)
+		assert.Contains(t, w.String(), "seed             skipped: no outputs from cluster")
+		for _, s := range r.store.Snapshot().Steps {
+			if s.Name == "seed" {
+				assert.Equal(t, session.Skipped, s.State)
+			}
+		}
+	})
+
+	t.Run("a render error is returned when the dependency was exported", func(t *testing.T) {
+		r, _, _ := setup(t, map[string]error{})
+
+		require.ErrorContains(t, r.down(t.Context()), "no such key")
+	})
+}

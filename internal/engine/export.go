@@ -108,7 +108,7 @@ func (r *run) doExportStep(ctx context.Context, scope config.Scope, name string)
 	if err != nil {
 		return exportedStep{}, fmt.Errorf("%s step %q: %w", scope, name, err)
 	}
-	with, err := tpl.Render(name, expr.Scopes{Env: expr.HostEnv(), Setup: setupDeps, Project: r.project, Vars: r.cfg.VariableValues})
+	with, err := tpl.Render(name, expr.Scopes{Needs: r.sameScopeDeps(name), Env: expr.HostEnv(), Setup: setupDeps, Project: r.project, Vars: r.cfg.VariableValues})
 	if err != nil {
 		return exportedStep{}, fmt.Errorf("%s step %q: %w", scope, name, err)
 	}

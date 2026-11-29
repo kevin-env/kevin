@@ -1,0 +1,3 @@
+kind: Fixed
+body: '`kevin teardown` removes what exists after a failed `kevin setup`. Before, a step that reads an output of a step that never came up made teardown fail with a template error. Teardown now skips that step with a message and removes the rest.'
+time: 2026-11-29T12:00:00.000000-08:00
