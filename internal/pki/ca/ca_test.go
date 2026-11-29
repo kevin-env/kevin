@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,6 +150,49 @@ func TestManager_LoadOrGenerateRoot(t *testing.T) {
 		}
 	})
 
+	t.Run("concurrent first runs share one root", func(t *testing.T) {
+		dir := freshDir(t)
+		t.Setenv(statedir.UserStateDirEnv, dir)
+
+		const n = 16
+		pems := make([]string, n)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range n {
+			wg.Go(func() {
+				<-start
+				root, err := ca.NewManager("cwd", "", "demo", ca.Options{}).LoadOrGenerateRoot()
+				if assert.NoError(t, err) {
+					pems[i] = root.PEM()
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		for _, p := range pems {
+			assert.Equal(t, pems[0], p, "every process must hold the root that is on disk")
+		}
+		onDisk, err := ca.NewManager("cwd", "", "demo", ca.Options{}).LoadOrGenerateRoot()
+		require.NoError(t, err, "the files on disk must be a matching pair")
+		assert.Equal(t, pems[0], onDisk.PEM())
+
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		for _, e := range entries {
+			assert.NotContains(t, e.Name(), ".tmp-", "no temporary file may remain")
+		}
+	})
+
+	t.Run("reports a truncated file", func(t *testing.T) {
+		_, dir := newRoot(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, statedir.RootCertFile), []byte("-----BEGIN CERT"), 0o644))
+
+		_, err := ca.NewManager("cwd", "", "demo", ca.Options{}).LoadOrGenerateRoot()
+		require.ErrorIs(t, err, ca.ErrInvalid)
+		require.ErrorContains(t, err, statedir.RootCertFile)
+	})
+
 	t.Run("reports a read error that is not a missing file", func(t *testing.T) {
 		dir := t.TempDir()
 		t.Setenv(statedir.UserStateDirEnv, dir)
@@ -179,14 +223,46 @@ func TestManager_LoadOrGenerateRoot(t *testing.T) {
 	t.Run("reports an error when a file cannot be written", func(t *testing.T) {
 		dir := t.TempDir()
 		t.Setenv(statedir.UserStateDirEnv, dir)
-		// The directory exists (so MkdirAll is a no-op) but is read-only,
-		// so the write of the generated files fails.
+		// The lock file exists, so taking the lock succeeds in a read-only
+		// directory and the write of the generated files is what fails.
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "ca.lock"), nil, 0o600))
 		require.NoError(t, os.Chmod(dir, 0o500))
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
 		m := ca.NewManager("cwd", "", "demo", ca.Options{})
 		_, err := m.LoadOrGenerateRoot()
-		require.Error(t, err)
+		require.ErrorContains(t, err, "create temporary file")
+	})
+}
+
+func TestManager_RootKeyPair(t *testing.T) {
+	t.Run("reports a key that does not match the certificate and keeps both files", func(t *testing.T) {
+		_, dirA := newRoot(t)
+		_, dirB := newRoot(t)
+
+		certA, err := os.ReadFile(filepath.Join(dirA, statedir.RootCertFile))
+		require.NoError(t, err)
+		keyB, err := os.ReadFile(filepath.Join(dirB, ca.RootKeyFile))
+		require.NoError(t, err)
+
+		frankenDir := filepath.Join(t.TempDir(), "franken")
+		require.NoError(t, os.MkdirAll(frankenDir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(frankenDir, statedir.RootCertFile), certA, 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(frankenDir, ca.RootKeyFile), keyB, 0o600))
+
+		t.Setenv(statedir.UserStateDirEnv, frankenDir)
+		m := ca.NewManager("cwd", "", "demo", ca.Options{})
+		_, err = m.LoadOrGenerateRoot()
+		require.ErrorIs(t, err, ca.ErrInvalid)
+		require.ErrorContains(t, err, statedir.RootCertFile)
+		require.ErrorContains(t, err, ca.RootKeyFile)
+
+		after, err := os.ReadFile(filepath.Join(frankenDir, statedir.RootCertFile))
+		require.NoError(t, err)
+		assert.Equal(t, certA, after, "the root a user may have trusted must not be replaced")
+		afterKey, err := os.ReadFile(filepath.Join(frankenDir, ca.RootKeyFile))
+		require.NoError(t, err)
+		assert.Equal(t, keyB, afterKey)
 	})
 }
 
@@ -338,6 +414,37 @@ func TestManager_LoadOrGenerateIntermediate(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("concurrent first runs share one authority", func(t *testing.T) {
+		m, _, projectDir := newManagerWithRoot(t)
+		_, err := m.LoadOrGenerateRoot()
+		require.NoError(t, err)
+
+		const n = 16
+		pems := make([]string, n)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range n {
+			wg.Go(func() {
+				<-start
+				authority, genErr := ca.NewManager("cwd", "", "demo", ca.Options{}).LoadOrGenerateIntermediate()
+				if assert.NoError(t, genErr) {
+					pems[i] = authority.PEM()
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		for _, p := range pems {
+			assert.Equal(t, pems[0], p)
+		}
+		entries, err := os.ReadDir(projectDir)
+		require.NoError(t, err)
+		for _, e := range entries {
+			assert.NotContains(t, e.Name(), ".tmp-")
+		}
+	})
+
 	t.Run("is stable while the root is stable", func(t *testing.T) {
 		m, _, _ := newManagerWithRoot(t)
 
@@ -361,34 +468,6 @@ func TestManager_LoadOrGenerateIntermediate(t *testing.T) {
 		m := ca.NewManager("cwd", "", "demo", ca.Options{})
 		_, err := m.LoadOrGenerateIntermediate()
 		require.Error(t, err)
-	})
-}
-
-func TestCA_TLSCertificate(t *testing.T) {
-	t.Run("a root whose key does not match is reported, not replaced", func(t *testing.T) {
-		_, dirA := newRoot(t)
-		_, dirB := newRoot(t)
-
-		certA, err := os.ReadFile(filepath.Join(dirA, statedir.RootCertFile))
-		require.NoError(t, err)
-		keyB, err := os.ReadFile(filepath.Join(dirB, ca.RootKeyFile))
-		require.NoError(t, err)
-
-		frankenDir := filepath.Join(t.TempDir(), "franken")
-		require.NoError(t, os.MkdirAll(frankenDir, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(frankenDir, statedir.RootCertFile), certA, 0o600))
-		require.NoError(t, os.WriteFile(filepath.Join(frankenDir, ca.RootKeyFile), keyB, 0o600))
-
-		t.Setenv(statedir.UserStateDirEnv, frankenDir)
-		m := ca.NewManager("cwd", "", "demo", ca.Options{})
-		_, err = m.LoadOrGenerateRoot()
-		require.ErrorIs(t, err, ca.ErrInvalid)
-		require.ErrorContains(t, err, statedir.RootCertFile)
-		require.ErrorContains(t, err, ca.RootKeyFile)
-
-		after, err := os.ReadFile(filepath.Join(frankenDir, statedir.RootCertFile))
-		require.NoError(t, err)
-		assert.Equal(t, certA, after, "the root a user may have trusted must not be replaced")
 	})
 }
 

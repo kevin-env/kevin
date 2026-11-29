@@ -20,6 +20,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/kevin-env/kevin/internal/statedir"
@@ -64,6 +65,9 @@ func NewManager(cwd, name, project string, opt Options) *Manager {
 	}
 }
 
+// lockFile serializes the generation of an authority in a directory.
+const lockFile = "ca.lock"
+
 // RootKeyFile holds the Root private key.
 const RootKeyFile = "root.key"
 
@@ -98,7 +102,10 @@ type CA struct {
 	rootPEM []byte
 }
 
-// LoadOrGenerateRoot loads or generates the Root CA.
+// LoadOrGenerateRoot loads or generates the Root CA. It waits for another
+// process that is generating the root, and then loads that root. A root
+// whose key does not match its certificate is an error that wraps
+// [ErrInvalid]: the files stay, because a user may have trusted that root.
 func (m *Manager) LoadOrGenerateRoot() (*CA, error) {
 	ca, err := m.loadOrGenerateRoot(m.rootDir)
 	if err != nil {
@@ -109,21 +116,41 @@ func (m *Manager) LoadOrGenerateRoot() (*CA, error) {
 }
 
 func (m *Manager) loadOrGenerateRoot(dir string) (*CA, error) {
-	root, err := loadPair(dir, statedir.RootCertFile, RootKeyFile)
-	switch {
-	case err == nil:
-		root.rootPEM = root.certPEM
-		return root, nil
-	case errors.Is(err, ErrNotFound):
-		return m.generateRoot()
-	default:
+	root, err := loadRoot(dir)
+	if !errors.Is(err, ErrNotFound) && !errors.Is(err, errKeyMismatch) {
+		return root, err
+	}
+
+	// Another process may be generating the root right now, and a reader can
+	// catch its key before its certificate. Whoever holds the lock generates,
+	// and every other process loads that root.
+	unlock, err := lock(dir)
+	if err != nil {
 		return nil, err
 	}
+	defer unlock()
+
+	root, err = loadRoot(dir)
+	if !errors.Is(err, ErrNotFound) {
+		return root, err
+	}
+	return m.generateRoot()
+}
+
+func loadRoot(dir string) (*CA, error) {
+	root, err := loadPair(dir, statedir.RootCertFile, RootKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	root.rootPEM = root.certPEM
+	return root, nil
 }
 
 // LoadOrGenerateIntermediate loads or generates a project's Certificate Authority.
-// If the project CA is found and is signed by the root CA, it is returned.
-// Otherwise, a new CA is generated and signed by the root CA.
+// If the project CA is found, matches its key, and is signed by the root CA,
+// it is returned. If it is missing, has the wrong key, or was signed by
+// another root, a new CA is generated and signed by the root CA. Files that
+// are not a certificate and key are an error that wraps [ErrInvalid].
 func (m *Manager) LoadOrGenerateIntermediate() (*CA, error) {
 	if m.root == nil {
 		_, err := m.LoadOrGenerateRoot()
@@ -135,21 +162,44 @@ func (m *Manager) LoadOrGenerateIntermediate() (*CA, error) {
 }
 
 func (m *Manager) loadOrGenerateIntermediate() (*CA, error) {
-	authority, err := loadPair(m.projectDir, statedir.CACertFile, statedir.CAKeyFile)
-	switch {
-	case err == nil:
-		authority.rootPEM = m.root.certPEM
-		// A root that changed leaves an intermediate that no client can
-		// verify. Sign a new one. So does a key that is not the
-		// intermediate's own.
-		if authority.cert.CheckSignatureFrom(m.root.cert) == nil {
-			return authority, nil
-		}
-	case errors.Is(err, ErrNotFound), errors.Is(err, errKeyMismatch):
-	default:
+	authority, err := m.loadIntermediate()
+	if !replaceable(err) {
+		return authority, err
+	}
+
+	unlock, err := lock(m.projectDir)
+	if err != nil {
 		return nil, err
 	}
+	defer unlock()
+
+	authority, err = m.loadIntermediate()
+	if !replaceable(err) {
+		return authority, err
+	}
 	return m.generateIntermediate()
+}
+
+// replaceable reports whether err says that an intermediate is absent or
+// unusable in a way that a new one fixes.
+func replaceable(err error) bool {
+	return errors.Is(err, ErrNotFound) || errors.Is(err, errKeyMismatch) || errors.Is(err, errStale)
+}
+
+// loadIntermediate loads the authority of the project. The error is
+// [ErrNotFound], or wraps errKeyMismatch or errStale, when the authority
+// needs replacing.
+func (m *Manager) loadIntermediate() (*CA, error) {
+	authority, err := loadPair(m.projectDir, statedir.CACertFile, statedir.CAKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	authority.rootPEM = m.root.certPEM
+	// A root that changed leaves an intermediate that no client can verify.
+	if authority.cert.CheckSignatureFrom(m.root.cert) != nil {
+		return nil, fmt.Errorf("ca: %s is not signed by the root: %w", statedir.CACertFile, errStale)
+	}
+	return authority, nil
 }
 
 func (m *Manager) generateRoot() (*CA, error) {
@@ -163,9 +213,9 @@ func (m *Manager) generateRoot() (*CA, error) {
 	}
 	authority.rootPEM = authority.certPEM
 
-	if err = write(m.rootDir, map[string][]byte{
-		statedir.RootCertFile: authority.certPEM,
-		RootKeyFile:           authority.keyPEM,
+	if err = write(m.rootDir, []file{
+		{RootKeyFile, authority.keyPEM},
+		{statedir.RootCertFile, authority.certPEM},
 	}); err != nil {
 		return nil, err
 	}
@@ -189,10 +239,10 @@ func (m *Manager) generateIntermediate() (*CA, error) {
 	chain := append(append([]byte{}, authority.certPEM...), m.root.certPEM...)
 	authority.certPEM = chain
 
-	if err = write(m.projectDir, map[string][]byte{
-		statedir.CACertFile:   chain,
-		statedir.CAKeyFile:    authority.keyPEM,
-		statedir.RootCertFile: m.root.certPEM,
+	if err = write(m.projectDir, []file{
+		{statedir.RootCertFile, m.root.certPEM},
+		{statedir.CAKeyFile, authority.keyPEM},
+		{statedir.CACertFile, chain},
 	}); err != nil {
 		return nil, err
 	}
@@ -251,21 +301,84 @@ func create(template *x509.Certificate, parent *CA) (*CA, error) {
 	}, nil
 }
 
-// write puts the files of an authority into dir.
-func write(dir string, files map[string][]byte) error {
+// write puts the files of an authority into dir, in the order given. Each
+// file appears whole or not at all, so a reader never sees a half-written
+// one. A new authority writes its certificate last: a reader that sees only
+// the key reports the authority as not found.
+func write(dir string, files []file) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("ca: create %s: %w", dir, err)
 	}
-	for name, data := range files {
-		mode := os.FileMode(0o644)
-		if filepath.Ext(name) == ".key" {
-			mode = 0o600
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), data, mode); err != nil {
-			return fmt.Errorf("ca: write %s: %w", name, err)
+	for _, f := range files {
+		if err := writeFile(dir, f); err != nil {
+			return fmt.Errorf("ca: write %s: %w", f.name, err)
 		}
 	}
 	return nil
+}
+
+type file struct {
+	name string
+	data []byte
+}
+
+// writeFile writes through a temporary file in the same directory, which a
+// rename then puts in place.
+func writeFile(dir string, f file) error {
+	mode := os.FileMode(0o644)
+	if filepath.Ext(f.name) == ".key" {
+		mode = 0o600
+	}
+	tmp, err := os.CreateTemp(dir, "."+f.name+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temporary file: %w", err)
+	}
+	if err = fillAndClose(tmp, f.data, mode); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	if err = os.Rename(tmp.Name(), filepath.Join(dir, f.name)); err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("rename: %w", err)
+	}
+	return nil
+}
+
+func fillAndClose(tmp *os.File, data []byte, mode os.FileMode) error {
+	err := tmp.Chmod(mode)
+	if err == nil {
+		_, err = tmp.Write(data)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("write temporary file: %w", err)
+	}
+	return nil
+}
+
+// lock serializes the generation of an authority in dir across processes.
+// Generation takes a few milliseconds and a second process needs its result,
+// so waiting is the point (ADR-0004 allows blocking when the caller needs to
+// wait). The lock file is never removed: unlinking it while another process
+// waits would let a third lock a fresh file and skip the wait.
+func lock(dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("ca: create %s: %w", dir, err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, lockFile), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // a file of this tool
+	if err != nil {
+		return nil, fmt.Errorf("ca: open %s: %w", lockFile, err)
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("ca: lock %s: %w", lockFile, err)
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 // loadPair reads a certificate and a key from dir.
@@ -301,7 +414,8 @@ func loadPair(dir, certFile, keyFile string) (*CA, error) {
 	}
 
 	if !key.PublicKey.Equal(cert.PublicKey) {
-		return nil, fmt.Errorf("ca: %s does not belong to %s: %w: %w", keyFile, certFile, ErrInvalid, errKeyMismatch)
+		return nil, fmt.Errorf("ca: %s does not belong to %s: %w: %w",
+			filepath.Join(dir, keyFile), filepath.Join(dir, certFile), ErrInvalid, errKeyMismatch)
 	}
 
 	return &CA{cert: cert, key: key, certPEM: certPEM, keyPEM: keyPEM}, nil

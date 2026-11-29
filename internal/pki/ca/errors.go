@@ -17,3 +17,6 @@ const (
 // errKeyMismatch marks an [ErrInvalid] authority whose key is not the key of
 // its certificate. An intermediate with it is replaced; a root is reported.
 const errKeyMismatch = Error("ca: the key does not match the certificate")
+
+// errStale marks an intermediate that the current root did not sign.
+const errStale = Error("ca: the authority is not signed by the root")

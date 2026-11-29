@@ -21,9 +21,13 @@ The project certificate file holds the chain: the project CA, then the root. The
 
 The relay control channel uses the same project CA. kevin signs a short-lived server certificate for the relay and a client certificate for itself. Only a client with a certificate from this project's CA can send commands to the relay. See [Relay]({{< relref "/docs/concepts/relay#control-channel" >}}).
 
-## Checking the project CA
+## Checking the CAs
 
-On each run, kevin checks that the project CA was signed by the current root. If you delete `~/.kevin/`, kevin creates a new root, and replaces the project CA instead of using one that the new root did not sign.
+On each run, kevin checks that the project CA was signed by the current root and that its key belongs to its certificate. If you delete `~/.kevin/`, kevin creates a new root, and replaces the project CA instead of using one that the new root did not sign. A project CA whose key does not match its certificate is replaced the same way.
+
+kevin does not replace a root whose key does not match its certificate. You may have trusted that root, so replacing it is your decision. kevin stops with an error that shows the paths of both files, and leaves them in place.
+
+Two kevin processes that start together without a root share the one that the first of them creates.
 
 ## The trust store
 

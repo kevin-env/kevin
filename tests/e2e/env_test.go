@@ -70,15 +70,6 @@ func (s *EnvSuite) TestTwoNamedEnvironmentsRunSimultaneously() {
 
 	p1 := s.startKevin(dir, "-C", dir, "run")
 	p2 := s.startKevin(dir, "-C", dir, "--env", "staging", "run")
-	// Both start against an empty user-state directory and generate its root
-	// CA at once, which is not atomic in internal/pki/ca/ca.go. A failure here
-	// that mentions the CA is that known product bug, not a harness defect.
-	s.T().Cleanup(func() {
-		if s.T().Failed() {
-			s.T().Logf("KNOWN PRODUCT BUG if either output names the CA root (internal/pki/ca root generation race):\ndefault:\n%s\nstaging:\n%s", p1.buf.String(), p2.buf.String())
-		}
-	})
-
 	s.waitFor(p1, stepLine("a", "ready"), defaultTimeout)
 	s.waitFor(p2, stepLine("a", "ready"), defaultTimeout)
 
