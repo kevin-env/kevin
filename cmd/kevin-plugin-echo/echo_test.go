@@ -133,3 +133,8 @@ func (c *capture) Log(_, text string) { c.logs = append(c.logs, text) }
 func (c *capture) Progress(label string, _, _ int64) {
 	c.progress = append(c.progress, label)
 }
+
+func TestExportFailingStep(t *testing.T) {
+	_, err := echo{}.Export(t.Context(), &plugin.ExportRequest{Step: "a", Config: []byte(`{"fail":true}`)})
+	require.ErrorIs(t, err, ErrRequested)
+}

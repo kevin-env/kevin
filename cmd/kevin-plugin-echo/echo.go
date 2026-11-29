@@ -94,11 +94,16 @@ var _ plugin.Exporter = echo{}
 
 // Export reports cfg.Export as Out, for a cross-scope needs reference or a
 // `commands:` entry's run, with any key named in cfg.ExportSensitive
-// wrapped plugin.Sensitive.
+// wrapped plugin.Sensitive. It fails when cfg.Fail is set.
 func (echo) Export(_ context.Context, req *plugin.ExportRequest) (*plugin.ExportResult, error) {
 	cfg, err := decode(req.Config)
 	if err != nil {
 		return nil, err
+	}
+	// A step whose Up always fails never created anything to export, like a
+	// cluster that never bootstrapped.
+	if cfg.Fail {
+		return nil, plugin.Wrap(ErrRequested, "a step that fails has nothing to export")
 	}
 	out := plugin.StringMap(cfg.Export)
 	if out == nil {

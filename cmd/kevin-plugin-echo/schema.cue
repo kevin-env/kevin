@@ -7,8 +7,8 @@
 	// execution is visible. The value is a Go duration, such as "500ms".
 	delay?: string
 
-	// fail makes the step fail. Use fail to test the removal of a partial
-	// environment.
+	// fail makes the step's Up and Export fail. Use fail to test the removal
+	// of a partial environment.
 	fail?: bool
 
 	// outputs are the values that the plugin publishes for dependent steps to
