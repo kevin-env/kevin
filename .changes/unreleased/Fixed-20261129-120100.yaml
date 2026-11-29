@@ -1,3 +1,3 @@
 kind: Fixed
-body: A variable with an open type such as `[...string]` or a struct ending in `...` resolves its default and its `--var` values. Its declared type was closed when kevin read the file, so every value failed.
+body: A variable with an open type, such as `[...string]` or a struct ending in `...`, accepts its default and `--var` values that add list elements or extra fields. Before, those values were rejected.
 time: 2026-11-29T12:00:00.000000-08:00

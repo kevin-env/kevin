@@ -284,7 +284,7 @@ env: a: uses: "echo:echo"
 		assert.Equal(t, map[string]any{"cpu": int64(1), "mem": "1g"}, cfg.VariableValues["limits"])
 	})
 
-	t.Run("an open type keeps its openness through Config", func(t *testing.T) {
+	t.Run("declared types survive Config", func(t *testing.T) {
 		tests := []struct {
 			name   string
 			typ    string
@@ -297,6 +297,8 @@ env: a: uses: "echo:echo"
 			{name: "int list", typ: "[...int]", def: `[1]`, set: `[2,3]`, want: []any{int64(2), int64(3)}, badSet: `["a"]`},
 			{name: "open struct", typ: "{\n\tcpu: int\n\t...\n}", def: `{cpu: 1}`, set: `{cpu: 2, extra: "x"}`, want: map[string]any{"cpu": int64(2), "extra": "x"}, badSet: `{cpu: "a"}`},
 			{name: "list or string", typ: "[...string] | string", def: `"a"`, set: `["x"]`, want: []any{"x"}, badSet: `[1]`},
+			{name: "closed list", typ: "[string]", def: `["a"]`, set: `["x"]`, want: []any{"x"}, badSet: `["x","y"]`},
+			{name: "closed struct", typ: "close({\n\tcpu: int\n})", def: `{cpu: 1}`, set: `{cpu: 2}`, want: map[string]any{"cpu": int64(2)}, badSet: `{cpu: 2, extra: 1}`},
 			{name: "bounded int", typ: "int & >=1 & <=10", def: `3`, set: `7`, want: int64(7), badSet: `20`},
 		}
 		for _, tc := range tests {
@@ -308,6 +310,7 @@ env: a: uses: "echo:echo"
 				assert.Equal(t, tc.typ, string(cfg.Variables["v"].Type))
 
 				require.NoError(t, cfg.ResolveVariables(config.VariableInputs{}))
+				assert.NotNil(t, cfg.VariableValues["v"])
 				require.NoError(t, cfg.ResolveVariables(config.VariableInputs{Set: []string{"v=" + tc.set}}))
 				assert.Equal(t, tc.want, cfg.VariableValues["v"])
 
