@@ -1,0 +1,3 @@
+kind: Fixed
+body: "`kevin plugin index install` keeps the mode of `kevin.cue` instead of resetting it to 0600."
+time: 2026-11-29T13:00:00.000000-08:00

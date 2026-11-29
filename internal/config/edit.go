@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -154,8 +155,16 @@ func mergePluginField(targetFile *ast.File, name string, nameField *ast.Field) e
 
 // writeFileAtomic writes data to path by creating a temp file in the same
 // directory and renaming it into place, so a crash or interrupt mid-write
-// never leaves path half-written.
+// never leaves path half-written. The result keeps the mode of the file it
+// replaces, or 0644 when path does not exist yet.
 func writeFileAtomic(path string, data []byte) error {
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("config: stat %q: %w", path, err)
+	}
+
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".kevin-edit-*")
 	if err != nil {
 		return fmt.Errorf("config: create temp file: %w", err)
@@ -165,6 +174,10 @@ func writeFileAtomic(path string, data []byte) error {
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("config: write %q: %w", tmp.Name(), err)
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("config: chmod %q: %w", tmp.Name(), err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("config: close %q: %w", tmp.Name(), err)
