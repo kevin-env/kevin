@@ -13,3 +13,7 @@ const (
 	// authority.
 	ErrInvalid = Error("ca: the certificate authority is not usable")
 )
+
+// errKeyMismatch marks an [ErrInvalid] authority whose key is not the key of
+// its certificate. An intermediate with it is replaced; a root is reported.
+const errKeyMismatch = Error("ca: the key does not match the certificate")

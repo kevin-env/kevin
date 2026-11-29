@@ -140,11 +140,12 @@ func (m *Manager) loadOrGenerateIntermediate() (*CA, error) {
 	case err == nil:
 		authority.rootPEM = m.root.certPEM
 		// A root that changed leaves an intermediate that no client can
-		// verify. Sign a new one.
+		// verify. Sign a new one. So does a key that is not the
+		// intermediate's own.
 		if authority.cert.CheckSignatureFrom(m.root.cert) == nil {
 			return authority, nil
 		}
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, ErrNotFound), errors.Is(err, errKeyMismatch):
 	default:
 		return nil, err
 	}
@@ -297,6 +298,10 @@ func loadPair(dir, certFile, keyFile string) (*CA, error) {
 	key, err := x509.ParseECPrivateKey(keyBlock.Bytes)
 	if err != nil {
 		return nil, fmt.Errorf("ca: parse %s: %w: %w", keyFile, ErrInvalid, err)
+	}
+
+	if !key.PublicKey.Equal(cert.PublicKey) {
+		return nil, fmt.Errorf("ca: %s does not belong to %s: %w: %w", keyFile, certFile, ErrInvalid, errKeyMismatch)
 	}
 
 	return &CA{cert: cert, key: key, certPEM: certPEM, keyPEM: keyPEM}, nil

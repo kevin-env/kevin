@@ -317,6 +317,27 @@ func TestManager_LoadOrGenerateIntermediate(t *testing.T) {
 		require.NoError(t, after.Certificate().CheckSignatureFrom(second.Certificate()))
 	})
 
+	t.Run("is replaced when its key does not match its certificate", func(t *testing.T) {
+		m, root, projectDir := newManagerWithRoot(t)
+		before, err := m.LoadOrGenerateIntermediate()
+		require.NoError(t, err)
+
+		otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		keyDER, err := x509.MarshalECPrivateKey(otherKey)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(projectDir, statedir.CAKeyFile),
+			pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
+
+		after, err := m.LoadOrGenerateIntermediate()
+		require.NoError(t, err)
+
+		assert.NotEqual(t, before.Certificate().SerialNumber, after.Certificate().SerialNumber)
+		require.NoError(t, after.Certificate().CheckSignatureFrom(root.Certificate()))
+		_, err = after.TLSCertificate()
+		require.NoError(t, err)
+	})
+
 	t.Run("is stable while the root is stable", func(t *testing.T) {
 		m, _, _ := newManagerWithRoot(t)
 
@@ -344,7 +365,7 @@ func TestManager_LoadOrGenerateIntermediate(t *testing.T) {
 }
 
 func TestCA_TLSCertificate(t *testing.T) {
-	t.Run("errors when the certificate and key do not match", func(t *testing.T) {
+	t.Run("a root whose key does not match is reported, not replaced", func(t *testing.T) {
 		_, dirA := newRoot(t)
 		_, dirB := newRoot(t)
 
@@ -360,11 +381,14 @@ func TestCA_TLSCertificate(t *testing.T) {
 
 		t.Setenv(statedir.UserStateDirEnv, frankenDir)
 		m := ca.NewManager("cwd", "", "demo", ca.Options{})
-		mismatched, err := m.LoadOrGenerateRoot()
-		require.NoError(t, err, "loading does not check that the certificate and key match")
+		_, err = m.LoadOrGenerateRoot()
+		require.ErrorIs(t, err, ca.ErrInvalid)
+		require.ErrorContains(t, err, statedir.RootCertFile)
+		require.ErrorContains(t, err, ca.RootKeyFile)
 
-		_, err = mismatched.TLSCertificate()
-		require.Error(t, err)
+		after, err := os.ReadFile(filepath.Join(frankenDir, statedir.RootCertFile))
+		require.NoError(t, err)
+		assert.Equal(t, certA, after, "the root a user may have trusted must not be replaced")
 	})
 }
 

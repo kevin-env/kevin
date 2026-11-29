@@ -1,0 +1,3 @@
+kind: Fixed
+body: If the key of kevin's root certificate authority does not match its certificate, kevin stops with an error that shows the paths of both files, and does not replace the root you may have trusted. A project certificate authority with a mismatched key is replaced.
+time: 2026-11-29T10:00:00.000000-08:00
