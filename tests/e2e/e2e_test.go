@@ -838,10 +838,7 @@ func (s *e2eSuite) kevinEnv(dir string, extraEnv []string) []string {
 	udpLow, udpHigh := b.udp.low, b.udp.high
 	require.GreaterOrEqual(t, b.tcp.high-b.tcp.low+1, 1000, "ephemeral range starts too low for e2e port bands")
 	env := append(os.Environ(), "NO_COLOR=1", "KEVIN_USER_STATE_DIR="+filepath.Join(dir, ".e2e-user-state"))
-	// Podman rejects a host port range published to a single container port.
-	if s.engine != podmanEngine {
-		env = append(env, fmt.Sprintf("KEVIN_RELAY_UDP_HOST_PORTS=%d-%d", udpLow, udpHigh))
-	}
+	env = append(env, fmt.Sprintf("KEVIN_RELAY_UDP_HOST_PORTS=%d-%d", udpLow, udpHigh))
 	if !hasEnvKey(extraEnv, "KEVIN_RELAY_IMAGE") {
 		image := relayDevTag
 		if s.engine == podmanEngine {

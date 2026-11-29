@@ -282,3 +282,9 @@ func (s *PodmanSuite) TestRunReadiesInterruptsAndLeavesNothingBehind() {
 	out, code = s.runUntil(dir, stepLine("probe", "ready"), "-C", dir, "--engine", "podman", "run")
 	s.Equal(0, code, "a second run must succeed, output:\n%s", out)
 }
+
+// TestUDPRelayRoundTrips covers a udp relay: true container on Podman with
+// the UDP host port range set: a datagram echoes back through forward_echo.
+func (s *PodmanSuite) TestUDPRelayRoundTrips() {
+	s.udpRoundTrip("kevin-e2e-podman-udp", "--engine", "podman")
+}

@@ -122,7 +122,7 @@ const udpEchoStepCUE = `
 
 // renderedProject writes a project whose env is steps, an already-rendered
 // CUE fragment, and returns its directory.
-func (s *ContainerRelaySuite) renderedProject(project, steps string) string {
+func (s *e2eSuite) renderedProject(project, steps string) string {
 	s.pullImage(socatImage)
 	dir := s.T().TempDir()
 	s.writeCUE(dir, proxyBlock(s.T())+fmt.Sprintf("project: %q\n\nenv: {%s}\n", project, steps))
@@ -133,7 +133,7 @@ var udpAddrRE = regexp.MustCompile(`UDPADDR-(\w+)=([0-9.]+:\d+)`)
 
 // udpAddr reads the forward_echo address the named step's exec printed,
 // waiting for the durable log to catch up with the step's ready line.
-func (s *ContainerRelaySuite) udpAddr(dir, name string) string {
+func (s *e2eSuite) udpAddr(dir, name string) string {
 	var addr string
 	s.Require().Eventually(func() bool {
 		b, err := os.ReadFile(filepath.Join(dir, ".kevin", "logs.ndjson"))
@@ -155,11 +155,17 @@ func (s *ContainerRelaySuite) udpAddr(dir, name string) string {
 // echoes through the forward_echo port, for two clients at once.
 func (s *ContainerRelaySuite) TestUDPRelayRoundTripsConcurrentClients() {
 	s.requireDocker()
+	s.udpRoundTrip("kevin-e2e-container-udp")
+}
 
-	project := s.name("kevin-e2e-container-udp")
+// udpRoundTrip runs a udp relay: true echo container and sends a datagram
+// from two clients at once through its forward_echo port, with the suite's
+// engine.
+func (s *e2eSuite) udpRoundTrip(projectPrefix string, args ...string) {
+	project := s.name(projectPrefix)
 	dir := s.renderedProject(project, udpEchoStep("udp"))
 
-	p := s.startKevin(dir, "-C", dir, "run")
+	p := s.startKevin(dir, append(append([]string{"-C", dir}, args...), "run")...)
 	s.waitFor(p, stepLine("udp_addr", "ready"), defaultTimeout)
 	addr := s.udpAddr(dir, "udp")
 
