@@ -284,6 +284,39 @@ env: a: uses: "echo:echo"
 		assert.Equal(t, map[string]any{"cpu": int64(1), "mem": "1g"}, cfg.VariableValues["limits"])
 	})
 
+	t.Run("an open type keeps its openness through Config", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			typ    string
+			def    string
+			set    string
+			want   any
+			badSet string
+		}{
+			{name: "string list", typ: "[...string]", def: `["a"]`, set: `["x","y"]`, want: []any{"x", "y"}, badSet: `[1]`},
+			{name: "int list", typ: "[...int]", def: `[1]`, set: `[2,3]`, want: []any{int64(2), int64(3)}, badSet: `["a"]`},
+			{name: "open struct", typ: "{\n\tcpu: int\n\t...\n}", def: `{cpu: 1}`, set: `{cpu: 2, extra: "x"}`, want: map[string]any{"cpu": int64(2), "extra": "x"}, badSet: `{cpu: "a"}`},
+			{name: "list or string", typ: "[...string] | string", def: `"a"`, set: `["x"]`, want: []any{"x"}, badSet: `[1]`},
+			{name: "bounded int", typ: "int & >=1 & <=10", def: `3`, set: `7`, want: int64(7), badSet: `20`},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				f := load(t, "plugins: echo: cmd: \"echo\"\nvariables: v: {type: "+tc.typ+", default: "+tc.def+"}\nenv: a: uses: \"echo:echo\"\n")
+				require.NoError(t, f.Validate(offers("echo", "echo")))
+				cfg, err := f.Config()
+				require.NoError(t, err)
+				assert.Equal(t, tc.typ, string(cfg.Variables["v"].Type))
+
+				require.NoError(t, cfg.ResolveVariables(config.VariableInputs{}))
+				require.NoError(t, cfg.ResolveVariables(config.VariableInputs{Set: []string{"v=" + tc.set}}))
+				assert.Equal(t, tc.want, cfg.VariableValues["v"])
+
+				err = cfg.ResolveVariables(config.VariableInputs{Set: []string{"v=" + tc.badSet}})
+				require.ErrorIs(t, err, config.ErrVariableValue)
+			})
+		}
+	})
+
 	t.Run("a typed variable with a non-concrete default fails Config as invalid", func(t *testing.T) {
 		f := load(t, `
 plugins: echo: cmd: "echo"

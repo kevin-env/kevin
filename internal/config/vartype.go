@@ -225,7 +225,7 @@ func (f *File) fillVariableTypes(vars map[string]Variable) error {
 		if !typeVal.Exists() {
 			continue
 		}
-		src, err := format.Node(typeVal.Syntax(cue.Final()))
+		src, err := format.Node(typeVal.Syntax(cue.Raw()))
 		if err != nil {
 			return fmt.Errorf("config: variables.%s.type: %w", name, err)
 		}
