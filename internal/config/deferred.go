@@ -33,7 +33,7 @@ func unifyDeferred(ctx *cue.Context, schema, with cue.Value, raw json.RawMessage
 
 	skeleton := ctx.CompileString("_")
 	except := make(map[string]bool)
-	skeleton, err := deferMarkers(skeleton, cue.Path{}, with, except)
+	skeleton, err := deferMarkers(ctx, skeleton, cue.Path{}, with, except)
 	if err != nil {
 		return cue.Value{}, nil, fmt.Errorf("config: %w", err)
 	}
@@ -41,9 +41,11 @@ func unifyDeferred(ctx *cue.Context, schema, with cue.Value, raw json.RawMessage
 }
 
 // deferMarkers walks with, filling root at path with each leaf's own value,
-// except a bare-marker string leaf - left unfilled (CUE top, from root's
-// own "_" starting point) and recorded in except instead.
-func deferMarkers(root cue.Value, path cue.Path, with cue.Value, except map[string]bool) (cue.Value, error) {
+// except a bare-marker string leaf - filled with CUE top instead of its
+// string and recorded in except. Filling top, rather than skipping the leaf,
+// still creates the enclosing struct or list element, so an element made only
+// of markers is checked against the schema's other fields.
+func deferMarkers(ctx *cue.Context, root cue.Value, path cue.Path, with cue.Value, except map[string]bool) (cue.Value, error) {
 	switch with.IncompleteKind() {
 	case cue.StructKind:
 		iter, err := with.Fields()
@@ -52,7 +54,7 @@ func deferMarkers(root cue.Value, path cue.Path, with cue.Value, except map[stri
 		}
 		for iter.Next() {
 			var err error
-			root, err = deferMarkers(root, path.Append(iter.Selector()), iter.Value(), except)
+			root, err = deferMarkers(ctx, root, path.Append(iter.Selector()), iter.Value(), except)
 			if err != nil {
 				return cue.Value{}, err
 			}
@@ -65,7 +67,7 @@ func deferMarkers(root cue.Value, path cue.Path, with cue.Value, except map[stri
 		}
 		for i := 0; iter.Next(); i++ {
 			var err error
-			root, err = deferMarkers(root, path.Append(cue.Index(i)), iter.Value(), except)
+			root, err = deferMarkers(ctx, root, path.Append(cue.Index(i)), iter.Value(), except)
 			if err != nil {
 				return cue.Value{}, err
 			}
@@ -78,7 +80,7 @@ func deferMarkers(root cue.Value, path cue.Path, with cue.Value, except map[stri
 		}
 		if _, ok := expr.BareMarker(s); ok {
 			except[path.String()] = true
-			return root, nil
+			return root.FillPath(path, ctx.CompileString("_")), nil
 		}
 		return root.FillPath(path, with), nil
 	default:

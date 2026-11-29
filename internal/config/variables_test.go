@@ -415,6 +415,46 @@ func TestDeferredMarkers(t *testing.T) {
 			with:    `{limits: cpu: "${vars.cpu}", n: "${vars.n}"}`,
 			wantErr: config.ErrInvalid,
 		},
+		{
+			name:    "a list element made only of markers still requires its other fields",
+			schema:  `#Config: {mounts: [...{size: int, name: string}]}`,
+			with:    `mounts: [{size: "${vars.size}"}]`,
+			wantErr: config.ErrInvalid,
+		},
+		{
+			name:   "a list element made only of markers passes when nothing else is required",
+			schema: `#Config: {mounts: [...{size: int}]}`,
+			with:   `mounts: [{size: "${vars.size}"}]`,
+		},
+		{
+			name:    "a later marker-only list element is validated after a literal one",
+			schema:  `#Config: {mounts: [...{size: int, name: string}]}`,
+			with:    `mounts: [{size: 1, name: "a"}, {size: "${vars.size}"}]`,
+			wantErr: config.ErrInvalid,
+		},
+		{
+			name:    "a marker-only element of a list of lists requires its other fields",
+			schema:  `#Config: {grid: [...[...{size: int, name: string}]]}`,
+			with:    `grid: [[{size: "${vars.size}"}]]`,
+			wantErr: config.ErrInvalid,
+		},
+		{
+			name:    "a marker-only element with a nested struct requires its other fields",
+			schema:  `#Config: {mounts: [...{limits: {cpu: int, mem: string}}]}`,
+			with:    `mounts: [{limits: cpu: "${vars.cpu}"}]`,
+			wantErr: config.ErrInvalid,
+		},
+		{
+			name:   "a marker-only element with a nested struct passes when complete",
+			schema: `#Config: {mounts: [...{limits: {cpu: int, mem: string}}]}`,
+			with:   `mounts: [{limits: {cpu: "${vars.cpu}", mem: "1g"}}]`,
+		},
+		{
+			name:    "a wrong literal beside a marker in a marker-only element is a conflict",
+			schema:  `#Config: {mounts: [...{size: int, name: string}]}`,
+			with:    `mounts: [{size: "${vars.size}", name: 3}]`,
+			wantErr: config.ErrInvalid,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
