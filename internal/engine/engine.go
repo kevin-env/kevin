@@ -93,6 +93,10 @@ type Options struct {
 	// environment file configures.
 	Engine step.Engine
 
+	// IPv6 selects whether the project network has IPv6 addressing. The
+	// zero value is [IPv6Auto].
+	IPv6 IPv6Mode
+
 	// Runtime overrides the container runtime. Nil selects Engine.
 	Runtime Runtime
 
@@ -184,7 +188,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		}
 	}()
 
-	workspace, authority, err := prepare(ctx, cfg, rt)
+	workspace, authority, err := prepare(ctx, cfg, rt, opts.IPv6)
 	if err != nil {
 		return err
 	}
@@ -373,7 +377,7 @@ func notifyEnvironment(opts Options, env step.Env) {
 
 // prepare creates the workspace, the shared network, and the authority. It
 // returns the workspace path and the authority.
-func prepare(ctx context.Context, cfg *config.Config, rt networkPreparer) (string, *ca.CA, error) {
+func prepare(ctx context.Context, cfg *config.Config, rt networkPreparer, ipv6 IPv6Mode) (string, *ca.CA, error) {
 	workspace := statedir.For(cfg.Dir, cfg.Name).Workspace()
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		return "", nil, fmt.Errorf("supervisor: create %s: %w", workspace, err)
@@ -382,10 +386,8 @@ func prepare(ctx context.Context, cfg *config.Config, rt networkPreparer) (strin
 	if err := rt.Available(ctx); err != nil {
 		return "", nil, err
 	}
-	if err := rt.NetworkCreate(ctx, networkName(cfg.Project), container.NetworkOptions{
-		Labels: map[string]string{container.LabelProject: cfg.Project},
-		IPv6:   true,
-	}); err != nil {
+	labels := map[string]string{container.LabelProject: cfg.Project}
+	if err := createNetwork(ctx, rt, networkName(cfg.Project), labels, ipv6); err != nil {
 		return "", nil, err
 	}
 

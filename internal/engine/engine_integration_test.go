@@ -494,7 +494,7 @@ func TestStartProxyGatewayPort(t *testing.T) {
 
 		t.Setenv(statedir.UserStateDirEnv, t.TempDir())
 		cfg := &config.Config{Project: integrationName("gwport"), Dir: t.TempDir()}
-		_, authority, err := prepare(t.Context(), cfg, dockerClient)
+		_, authority, err := prepare(t.Context(), cfg, dockerClient, IPv6Auto)
 		require.NoError(t, err)
 		network := networkName(cfg.Project)
 		t.Cleanup(func() {
