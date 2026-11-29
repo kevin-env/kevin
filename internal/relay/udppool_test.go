@@ -1,6 +1,9 @@
 package relay
 
 import (
+	"fmt"
+	"net"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -47,21 +50,53 @@ func TestUDPPoolSize(t *testing.T) {
 func TestUDPPublishSpecs(t *testing.T) {
 	t.Run("lets docker pick the host port when unset", func(t *testing.T) {
 		t.Setenv(UDPHostPortsEnvVar, "")
-		got, err := UDPPublishSpecs([]int{40000, 40001})
+		got, err := UDPPublishSpecs(t.Context(), []int{40000, 40001})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"127.0.0.1::40000/udp", "127.0.0.1::40001/udp"}, got)
 	})
 
-	t.Run("confines the host port to the configured range", func(t *testing.T) {
+	t.Run("pins a distinct free port inside the configured range", func(t *testing.T) {
 		t.Setenv(UDPHostPortsEnvVar, "41000-41099")
-		got, err := UDPPublishSpecs([]int{40000, 40001})
+		got, err := UDPPublishSpecs(t.Context(), []int{40000, 40001})
 		require.NoError(t, err)
-		assert.Equal(t, []string{"127.0.0.1:41000-41099:40000/udp", "127.0.0.1:41000-41099:40001/udp"}, got)
+		require.Len(t, got, 2)
+		seen := map[string]bool{}
+		for i, spec := range got {
+			var port, target int
+			_, err := fmt.Sscanf(spec, "127.0.0.1:%d:%d/udp", &port, &target)
+			require.NoError(t, err, spec)
+			assert.Equal(t, 40000+i, target)
+			assert.GreaterOrEqual(t, port, 41000)
+			assert.LessOrEqual(t, port, 41099)
+			assert.False(t, seen[strconv.Itoa(port)], "host ports must be distinct")
+			seen[strconv.Itoa(port)] = true
+		}
+	})
+
+	t.Run("skips a port something holds", func(t *testing.T) {
+		var lc net.ListenConfig
+		held, err := lc.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer held.Close()                           //nolint:errcheck // test socket
+		port := held.LocalAddr().(*net.UDPAddr).Port //nolint:errcheck // a UDP listener has a UDPAddr
+		t.Setenv(UDPHostPortsEnvVar, fmt.Sprintf("%d-%d", port, port+1))
+		got, err := UDPPublishSpecs(t.Context(), []int{40000})
+		if err != nil {
+			require.ErrorIs(t, err, ErrUDPHostPortsExhausted, "port+1 may itself be taken")
+			return
+		}
+		assert.Equal(t, []string{fmt.Sprintf("127.0.0.1:%d:40000/udp", port+1)}, got)
+	})
+
+	t.Run("fails when the range has too few free ports", func(t *testing.T) {
+		t.Setenv(UDPHostPortsEnvVar, "41000-41001")
+		_, err := UDPPublishSpecs(t.Context(), []int{40000, 40001, 40002})
+		require.ErrorIs(t, err, ErrUDPHostPortsExhausted)
 	})
 
 	t.Run("ignores an invalid range when there are no ports", func(t *testing.T) {
 		t.Setenv(UDPHostPortsEnvVar, "nope")
-		got, err := UDPPublishSpecs(nil)
+		got, err := UDPPublishSpecs(t.Context(), nil)
 		require.NoError(t, err)
 		assert.Empty(t, got)
 	})
@@ -69,7 +104,7 @@ func TestUDPPublishSpecs(t *testing.T) {
 	for _, v := range []string{"41000", "a-b", "41099-41000", "0-10", "1-70000"} {
 		t.Run("rejects "+v, func(t *testing.T) {
 			t.Setenv(UDPHostPortsEnvVar, v)
-			_, err := UDPPublishSpecs([]int{40000})
+			_, err := UDPPublishSpecs(t.Context(), []int{40000})
 			require.ErrorIs(t, err, ErrInvalidUDPHostPorts)
 		})
 	}

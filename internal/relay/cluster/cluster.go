@@ -99,7 +99,7 @@ func StartForwarder(ctx context.Context, rt container.Containers, spec Forwarder
 		for i := range nodePorts {
 			nodePorts[i] = UDPNodePortBase + i
 		}
-		udpSpecs, specErr := relay.UDPPublishSpecs(nodePorts)
+		udpSpecs, specErr := relay.UDPPublishSpecs(ctx, nodePorts)
 		if specErr != nil {
 			return Forwarder{}, fmt.Errorf("cluster: %w", specErr)
 		}

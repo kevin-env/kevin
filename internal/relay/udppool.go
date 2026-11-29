@@ -1,7 +1,10 @@
 package relay
 
 import (
+	"context"
 	"fmt"
+	"math/rand/v2"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -49,28 +52,62 @@ func UDPPoolSize() (int, error) {
 }
 
 // UDPPublishSpecs returns the loopback publish spec for each of
-// containerPorts: Docker's choice of free port when UDPHostPortsEnvVar is
-// unset, otherwise a free port inside that range. It returns
-// [ErrInvalidUDPHostPorts] when the variable is not a valid range, and
+// containerPorts: the engine's choice of free port when UDPHostPortsEnvVar
+// is unset, otherwise a distinct free port inside that range, pinned per
+// container port. Podman rejects a host range published onto one container
+// port, so a range is never handed to the engine. It returns
+// [ErrInvalidUDPHostPorts] when the variable is not a valid range,
+// [ErrUDPHostPortsExhausted] when the range holds too few free ports, and
 // nothing when containerPorts is empty, so a pool size of 0 ignores it.
-func UDPPublishSpecs(containerPorts []int) ([]string, error) {
+func UDPPublishSpecs(ctx context.Context, containerPorts []int) ([]string, error) {
 	if len(containerPorts) == 0 {
 		return nil, nil
 	}
 	hostPorts := os.Getenv(UDPHostPortsEnvVar)
-	if hostPorts != "" {
-		lo, hi, ok := strings.Cut(hostPorts, "-")
-		l, errLo := strconv.Atoi(lo)
-		h, errHi := strconv.Atoi(hi)
-		if !ok || errLo != nil || errHi != nil || l < 1 || h > 65535 || l > h {
-			return nil, ErrInvalidUDPHostPorts
-		}
-	}
 	specs := make([]string, len(containerPorts))
+	if hostPorts == "" {
+		for i, p := range containerPorts {
+			specs[i] = fmt.Sprintf("127.0.0.1::%d/udp", p)
+		}
+		return specs, nil
+	}
+	lo, hi, ok := strings.Cut(hostPorts, "-")
+	l, errLo := strconv.Atoi(lo)
+	h, errHi := strconv.Atoi(hi)
+	if !ok || errLo != nil || errHi != nil || l < 1 || h > 65535 || l > h {
+		return nil, ErrInvalidUDPHostPorts
+	}
+	free, err := freeUDPPorts(ctx, l, h, len(containerPorts))
+	if err != nil {
+		return nil, err
+	}
 	for i, p := range containerPorts {
-		specs[i] = fmt.Sprintf("127.0.0.1:%s:%d/udp", hostPorts, p)
+		specs[i] = fmt.Sprintf("127.0.0.1:%d:%d/udp", free[i], p)
 	}
 	return specs, nil
+}
+
+// freeUDPPorts returns n distinct loopback UDP ports in [lo, hi] that
+// nothing holds, scanning from a random start so concurrent runs sharing a
+// range seldom pick the same ports.
+func freeUDPPorts(ctx context.Context, lo, hi, n int) ([]int, error) {
+	size := hi - lo + 1
+	start := rand.IntN(size) //nolint:gosec // spreads concurrent callers, not a secret
+	free := make([]int, 0, n)
+	var lc net.ListenConfig
+	for i := 0; i < size && len(free) < n; i++ {
+		port := lo + (start+i)%size
+		conn, err := lc.ListenPacket(ctx, "udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			continue
+		}
+		_ = conn.Close()
+		free = append(free, port)
+	}
+	if len(free) < n {
+		return nil, fmt.Errorf("%w: need %d, found %d in %d-%d", ErrUDPHostPortsExhausted, n, len(free), lo, hi)
+	}
+	return free, nil
 }
 
 // udpRelayPorts lists n container-side UDP ports, starting at

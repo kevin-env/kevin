@@ -257,7 +257,7 @@ func create(ctx context.Context, client container.Containers, name string, opts 
 	if err != nil {
 		return nil, err
 	}
-	udpSpecs, err := UDPPublishSpecs(udpRelayPorts(poolSize))
+	udpSpecs, err := UDPPublishSpecs(ctx, udpRelayPorts(poolSize))
 	if err != nil {
 		return nil, err
 	}

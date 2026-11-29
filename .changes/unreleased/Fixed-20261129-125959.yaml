@@ -1,0 +1,3 @@
+kind: Fixed
+body: The relay starts on Podman when `KEVIN_RELAY_UDP_HOST_PORTS` is set. Each UDP pool port is published on its own free port from the range, a form both Docker and Podman accept.
+time: 2026-11-29T12:01:00.000000-08:00

@@ -29,3 +29,7 @@ const ErrInvalidUDPPoolSize = Error("relay: " + UDPPoolSizeEnvVar + " must be a 
 // ErrInvalidUDPHostPorts reports that UDPHostPortsEnvVar holds a value
 // that is not a "low-high" port range.
 const ErrInvalidUDPHostPorts = Error("relay: " + UDPHostPortsEnvVar + ` must be a port range such as "40000-40099"`)
+
+// ErrUDPHostPortsExhausted reports that UDPHostPortsEnvVar names a range
+// with fewer free ports than the UDP pool needs.
+const ErrUDPHostPortsExhausted = Error("relay: " + UDPHostPortsEnvVar + " holds too few free ports for " + UDPPoolSizeEnvVar)
