@@ -15,22 +15,6 @@ import (
 
 var demoSnippet = []byte("plugins: {\n\tdemo: {\n\t\toci: \"ghcr.io/example/demo:v1.0.0\"\n\t}\n}")
 
-func TestInsertPluginKeepsMode(t *testing.T) {
-	dir := write(t, `project: "demo"`)
-	path := filepath.Join(dir, "kevin.cue")
-	require.NoError(t, os.Chmod(path, 0o640))
-
-	require.NoError(t, config.InsertPlugin(dir, "", demoSnippet))
-
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "kevin.cue", entries[0].Name())
-}
-
 func TestInsertPlugin(t *testing.T) {
 	t.Run("inserts a new plugins block", func(t *testing.T) {
 		dir := write(t, `project: "demo"`)
@@ -122,9 +106,15 @@ func TestInsertPlugin(t *testing.T) {
 		assert.NotContains(t, string(unnamed), "demo:")
 	})
 
-	t.Run("leaves no temp file behind", func(t *testing.T) {
+	t.Run("keeps the file mode and leaves no temp file behind", func(t *testing.T) {
 		dir := write(t, "project: \"demo\"\n")
+		path := filepath.Join(dir, "kevin.cue")
+		require.NoError(t, os.Chmod(path, 0o640))
 		require.NoError(t, config.InsertPlugin(dir, "", demoSnippet))
+
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
 
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
