@@ -1,3 +1,3 @@
 kind: Fixed
-body: A minikube cluster starts on rootless Podman. Podman no longer adds its own proxy settings to the nodes, and the nodes reach the kevin proxy through the relay while the cluster starts. A rootless Podman cluster cannot have workers until minikube fixes it, because minikube gives every node the same MAC address.
+body: 'A minikube cluster without workers starts on rootless Podman and pulls images through the kevin proxy. Before, startup failed with `PROVIDER_PODMAN_NOT_RUNNING` or the nodes could not reach the proxy.'
 time: 2026-11-23T12:02:00.000000-08:00

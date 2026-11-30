@@ -1,3 +1,3 @@
 kind: Fixed
-body: On Linux with Docker Engine, the relay reaches the proxy. Before, the relay used `host.docker.internal`, which Docker maps to an address where the proxy does not listen. TLS interception of a route failed with an unexpected EOF, and kind, k3d and minikube nodes could not pull images through the proxy.
+body: 'On Linux with Docker Engine, containers and cluster nodes reach the kevin proxy through the relay. Before, intercepted routes failed with an unexpected EOF and cluster nodes could not pull images because the relay could not reach the proxy.'
 time: 2026-11-13T12:00:00.000000-08:00

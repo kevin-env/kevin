@@ -1,3 +1,3 @@
 kind: Fixed
-body: A minikube cluster with several workers could end up with fewer nodes than the `workers` list asks for. When minikube fails the start because it labels a worker before the worker has registered, kevin now removes the cluster and creates it again. A cluster with the wrong number of nodes is now an error.
+body: 'A minikube cluster retries creation when a worker is labelled before it registers, and startup checks that every requested node exists. Before, startup could fail or report success with workers missing.'
 time: 2026-11-23T12:03:00.000000-08:00

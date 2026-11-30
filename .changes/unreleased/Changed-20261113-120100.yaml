@@ -1,3 +1,3 @@
 kind: Changed
-body: 'A container or cluster node reaches the proxy through the relay, at port 3128 of the relay on the project network, and the relay sends the traffic to the proxy over a tunnel that kevin opens to the relay. `HTTP_PROXY` for a workload no longer names `host.docker.internal`. The relay container runs with `apparmor=unconfined`, so that it can capture the traffic of a privileged cluster node on a host that enforces the default Docker AppArmor profile.'
+body: 'The relay container runs with `apparmor=unconfined` so it can capture traffic from privileged cluster nodes. Before, Docker''s default AppArmor profile blocked access to the nodes'' network namespaces.'
 time: 2026-11-13T12:01:00.000000-08:00

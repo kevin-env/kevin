@@ -1,3 +1,3 @@
 kind: Fixed
-body: Step egress hosts are allowed before startup, so a Kubernetes cluster can pull startup images through the proxy using its own `with.egress` list. Plugin authors must update to protocol version 2 and report egress through `Prepare`.
+body: 'A `builtin:kubernetes` cluster can pull its startup images through the proxy from the hosts in its own `with.egress` list. Before, kevin allowed those hosts only after the step came up, so the pulls were denied. Plugin authors: the plugin protocol is version 2. A step reports its egress hosts through `Prepare` instead of its `Up` result, so update your plugin to match.'
 time: 2026-11-21T10:42:00Z

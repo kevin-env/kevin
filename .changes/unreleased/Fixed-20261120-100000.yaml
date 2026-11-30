@@ -1,3 +1,0 @@
-kind: Fixed
-body: With the Podman engine in rootless mode, the minikube driver of `builtin:kubernetes` sets `MINIKUBE_ROOTLESS`. Before, minikube ran podman through `sudo` and failed with `PROVIDER_PODMAN_NOT_RUNNING`. Starting a cluster on rootless Podman is not tested end to end yet.
-time: 2026-11-20T10:00:00.000000-08:00
