@@ -257,11 +257,6 @@ func create(ctx context.Context, client container.Containers, name string, opts 
 	if err != nil {
 		return nil, err
 	}
-	udpSpecs, err := UDPPublishSpecs(ctx, udpRelayPorts(poolSize))
-	if err != nil {
-		return nil, err
-	}
-	ports := append([]string{"127.0.0.1::1080", "127.0.0.1::8053"}, udpSpecs...)
 
 	spec := container.RunSpec{
 		Image:   opts.Image,
@@ -309,9 +304,9 @@ func create(ctx context.Context, client container.Containers, name string, opts 
 		// are what a host process needs to dial directly - everything else
 		// (DNS, HTTP/HTTPS forwarding) is reached only from inside the
 		// docker network.
-		Ports: ports,
+		Ports: []string{"127.0.0.1::1080", "127.0.0.1::8053"},
 	}
-	if _, runErr := client.Run(ctx, spec); runErr != nil {
+	if _, runErr := RunWithUDPPool(ctx, client, spec, udpRelayPorts(poolSize)); runErr != nil {
 		return nil, runErr
 	}
 

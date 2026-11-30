@@ -92,20 +92,16 @@ func StartForwarder(ctx context.Context, rt container.Containers, spec Forwarder
 		return Forwarder{}, fmt.Errorf("cluster: remove %s: %w", spec.Name, err)
 	}
 	ports := []string{fmt.Sprintf("127.0.0.1::%d", NodePort)}
+	var nodePorts []int
 	cmd := []string{"port-forward", "--target", spec.Target, "--tcp", strconv.Itoa(NodePort)}
 	if poolSize > 0 {
 		cmd = append(cmd, "--udp-relay-ports", fmt.Sprintf("%d-%d", UDPNodePortBase, UDPNodePortBase+poolSize-1))
-		nodePorts := make([]int, poolSize)
+		nodePorts = make([]int, poolSize)
 		for i := range nodePorts {
 			nodePorts[i] = UDPNodePortBase + i
 		}
-		udpSpecs, specErr := relay.UDPPublishSpecs(ctx, nodePorts)
-		if specErr != nil {
-			return Forwarder{}, fmt.Errorf("cluster: %w", specErr)
-		}
-		ports = append(ports, udpSpecs...)
 	}
-	_, err = rt.Run(ctx, container.RunSpec{
+	_, err = relay.RunWithUDPPool(ctx, rt, container.RunSpec{
 		Image:   spec.Image,
 		Name:    spec.Name,
 		Network: spec.Network,
@@ -119,7 +115,7 @@ func StartForwarder(ctx context.Context, rt container.Containers, spec Forwarder
 		},
 		Cmd:   cmd,
 		Ports: ports,
-	})
+	}, nodePorts)
 	if err != nil {
 		return Forwarder{}, fmt.Errorf("cluster: start %s: %w", spec.Name, err)
 	}

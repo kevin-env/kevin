@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"os/exec"
@@ -744,4 +745,25 @@ func (shFlavor) Dialect() Dialect {
 	d.Binary = "sh"
 	d.NotRunningHint = "start it"
 	return d
+}
+
+func TestHostPortInUse(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"Docker", errors.New("port is already allocated"), true},
+		{"Podman", errors.New("bind: address already in use"), true},
+		{"stderr collision", &stderrError{stderr: "port is already allocated"}, true},
+		{"not stderr", &stderrError{stderr: "image missing", err: errors.New("docker run --env address already in use")}, false},
+		{"wrapped stderr", fmt.Errorf("run: %w", &stderrError{stderr: "port is already allocated", err: errors.New("exit status 125")}), true},
+		{"misleading outer message", fmt.Errorf("address already in use: %w", &stderrError{stderr: "image missing", err: errors.New("exit status 125")}), false},
+		{"unrelated", errors.New("image missing"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, HostPortInUse(tt.err))
+		})
+	}
 }

@@ -523,6 +523,21 @@ func (c Client[F]) hostPortCollision(err error, spec container.RunSpec) bool {
 	return engineChoosesHostPorts(spec.Ports)
 }
 
+// HostPortInUse reports a host-port collision from Docker or Podman. For CLI
+// errors it checks only stderr, never arguments that may contain these words.
+func HostPortInUse(err error) bool {
+	if err == nil {
+		return false
+	}
+	var msg string
+	if failed, ok := errors.AsType[*stderrError](err); ok {
+		msg = failed.stderr
+	} else {
+		msg = err.Error()
+	}
+	return containsAny(msg, []string{"port is already allocated", "address already in use"})
+}
+
 // engineChoosesHostPorts reports whether every publish entry leaves its host
 // port to the engine, as in "127.0.0.1::1080" or "80". A spec with no entry
 // has no host port to collide.

@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,6 +45,7 @@ type fakeRuntime struct {
 	container *container.Container
 	runs      []container.RunSpec
 	removes   int
+	runErr    error
 }
 
 var _ container.Containers = (*fakeRuntime)(nil)
@@ -63,6 +65,9 @@ func (f *fakeRuntime) Remove(context.Context, string) error {
 
 func (f *fakeRuntime) Run(_ context.Context, spec container.RunSpec) (string, error) {
 	f.runs = append(f.runs, spec)
+	if f.runErr != nil && len(f.runs) == 1 {
+		return "", f.runErr
+	}
 	ports := map[string]string{"1080/tcp": "127.0.0.1:50000"}
 	for i, p := range spec.Ports[1:] {
 		container := p[strings.LastIndex(p, ":")+1:]
@@ -115,6 +120,17 @@ func TestStartForwarder(t *testing.T) {
 		require.Len(t, rt.runs[0].Ports, 2)
 		assert.Equal(t, "127.0.0.1::1080", rt.runs[0].Ports[0])
 		assert.Regexp(t, `^127\.0\.0\.1:4100[0-9]:40000/udp$`, rt.runs[0].Ports[1])
+	})
+
+	t.Run("retries a TCP collision with ranged UDP ports", func(t *testing.T) {
+		t.Setenv(relay.UDPPoolSizeEnvVar, "1")
+		t.Setenv(relay.UDPHostPortsEnvVar, "41000-41999")
+		rt := &fakeRuntime{runErr: errors.New("port is already allocated")}
+		got, err := StartForwarder(t.Context(), rt, testSpec("node-a"))
+		require.NoError(t, err)
+		assert.NotEmpty(t, got.Addr)
+		assert.Len(t, rt.runs, 2)
+		assert.Equal(t, 2, rt.removes)
 	})
 
 	t.Run("a disabled pool publishes no udp port", func(t *testing.T) {

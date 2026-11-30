@@ -9,9 +9,11 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/kevin-env/kevin/internal/container"
+	"github.com/kevin-env/kevin/internal/container/clirt"
 )
 
 // UDPPoolSizeEnvVar overrides the number of UDP relay ports the relay
@@ -53,16 +55,52 @@ func UDPPoolSize() (int, error) {
 	return n, nil
 }
 
-// UDPPublishSpecs returns the loopback publish spec for each of
-// containerPorts: the engine's choice of free port when UDPHostPortsEnvVar
-// is unset, otherwise a distinct free port inside that range, pinned per
-// container port. It returns
-// [ErrInvalidUDPHostPorts] when the variable is not a valid range,
-// [ErrUDPHostPortsExhausted] when the range holds too few free ports, and
-// nothing when containerPorts is empty, so a pool size of 0 ignores it.
-func UDPPublishSpecs(ctx context.Context, containerPorts []int) ([]string, error) {
+// RunWithUDPPool appends UDP publishes for containerPorts to spec and runs it.
+// Ports selected within UDPHostPortsEnvVar are reserved until Run returns.
+// A host-port collision removes the failed container and retries with new
+// selections, up to three attempts. Unrestricted ports use the runtime's retry.
+// An invalid range returns ErrInvalidUDPHostPorts; too few available ports
+// returns ErrUDPHostPortsExhausted. An empty pool ignores the range.
+func RunWithUDPPool(ctx context.Context, rt container.Containers, spec container.RunSpec, containerPorts []int) (string, error) {
+	for attempt := 1; ; attempt++ {
+		pool, err := reserveUDPPublishSpecs(ctx, containerPorts)
+		if err != nil {
+			return "", err
+		}
+		runSpec := spec
+		runSpec.Ports = append(append([]string(nil), spec.Ports...), pool.specs...)
+		id, err := rt.Run(ctx, runSpec)
+		pool.release()
+		if err == nil || attempt == 3 || len(pool.hostPorts) == 0 || ctx.Err() != nil || !clirt.HostPortInUse(err) {
+			return id, err
+		}
+		if rmErr := rt.Remove(ctx, spec.Name); rmErr != nil {
+			return "", fmt.Errorf("relay: retry %s: %w; %w", spec.Name, err, rmErr)
+		}
+	}
+}
+
+var udpReservations = struct {
+	mu    sync.Mutex
+	ports map[int]bool
+}{ports: make(map[int]bool)}
+
+type udpPublishReservation struct {
+	specs     []string
+	hostPorts []int
+}
+
+func (r udpPublishReservation) release() {
+	udpReservations.mu.Lock()
+	defer udpReservations.mu.Unlock()
+	for _, port := range r.hostPorts {
+		delete(udpReservations.ports, port)
+	}
+}
+
+func reserveUDPPublishSpecs(ctx context.Context, containerPorts []int) (udpPublishReservation, error) {
 	if len(containerPorts) == 0 {
-		return nil, nil
+		return udpPublishReservation{}, nil
 	}
 	hostPorts := os.Getenv(UDPHostPortsEnvVar)
 	specs := make([]string, len(containerPorts))
@@ -70,36 +108,42 @@ func UDPPublishSpecs(ctx context.Context, containerPorts []int) ([]string, error
 		for i, p := range containerPorts {
 			specs[i] = fmt.Sprintf("127.0.0.1::%d/udp", p)
 		}
-		return specs, nil
+		return udpPublishReservation{specs: specs}, nil
 	}
 	lo, hi, ok := strings.Cut(hostPorts, "-")
 	l, errLo := strconv.Atoi(lo)
 	h, errHi := strconv.Atoi(hi)
 	if !ok || errLo != nil || errHi != nil || l < 1 || h > 65535 || l > h {
-		return nil, ErrInvalidUDPHostPorts
+		return udpPublishReservation{}, ErrInvalidUDPHostPorts
 	}
 	// Podman rejects a host range published onto one container port, so the
-	// range is never handed to the engine.
+	// range is never handed to the engine. Keep reservations after probing:
+	// rootful engines can publish through iptables without binding a socket.
+	udpReservations.mu.Lock()
+	defer udpReservations.mu.Unlock()
 	free, err := freeUDPPorts(ctx, l, h, len(containerPorts))
 	if err != nil {
-		return nil, err
+		return udpPublishReservation{}, err
 	}
 	for i, p := range containerPorts {
 		specs[i] = fmt.Sprintf("127.0.0.1:%d:%d/udp", free[i], p)
+		udpReservations.ports[free[i]] = true
 	}
-	return specs, nil
+	return udpPublishReservation{specs: specs, hostPorts: free}, nil
 }
 
 // freeUDPPorts returns n distinct loopback UDP ports in [lo, hi] that
-// nothing holds, scanning from a random start so concurrent runs sharing a
-// range seldom pick the same ports.
+// nothing holds. The caller must hold udpReservations.mu.
 func freeUDPPorts(ctx context.Context, lo, hi, n int) ([]int, error) {
 	size := hi - lo + 1
-	start := rand.IntN(size) //nolint:gosec // spreads concurrent callers, not a secret
+	candidates := rand.Perm(size) //nolint:gosec // port selection, not a secret
 	free := make([]int, 0, n)
 	var lc net.ListenConfig
 	for i := 0; i < size && len(free) < n; i++ {
-		port := lo + (start+i)%size
+		port := lo + candidates[i]
+		if udpReservations.ports[port] {
+			continue
+		}
 		conn, err := lc.ListenPacket(ctx, "udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 		if err != nil {
 			if errors.Is(err, syscall.EADDRINUSE) {
