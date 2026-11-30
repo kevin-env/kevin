@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 
@@ -9,10 +12,12 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/plugins/launcher"
 	"github.com/kevin-env/kevin/internal/run/session"
 	"github.com/kevin-env/kevin/internal/step"
+	"github.com/kevin-env/kevin/internal/uerr"
 )
 
 func TestDownOrder(t *testing.T) {
@@ -162,8 +167,11 @@ func TestDownMissingDependencyOutputs(t *testing.T) {
 		r.unexported = unexported
 		r.state.Complete(map[string]output.Map{"cluster": nil, "seed": nil, "plain": nil})
 		var downs []string
+		var mu sync.Mutex
 		plugin.EXPECT().Down(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
 			func(_ context.Context, req step.DownRequest, _ step.Events) error {
+				mu.Lock()
+				defer mu.Unlock()
 				downs = append(downs, req.Step)
 				return nil
 			}).Maybe()
@@ -173,17 +181,99 @@ func TestDownMissingDependencyOutputs(t *testing.T) {
 	}
 
 	t.Run("a dependent reading a missing output is skipped", func(t *testing.T) {
-		r, w, downs := setup(t, map[string]error{"cluster": assert.AnError})
+		r, w, downs := setup(t, map[string]error{"cluster": uerr.Wrap(assert.AnError, "cluster is unavailable")})
 
-		require.NoError(t, r.down(t.Context()))
+		require.EqualError(t, r.down(t.Context()), "engine: teardown skipped steps: seed")
 
 		assert.ElementsMatch(t, []string{"cluster", "plain"}, *downs)
-		assert.Contains(t, w.String(), "seed             skipped: no outputs from cluster")
+		assert.Contains(t, w.String(), "seed             skipped: no outputs from cluster: cluster is unavailable")
+		found := false
 		for _, s := range r.store.Snapshot().Steps {
 			if s.Name == "seed" {
+				found = true
 				assert.Equal(t, session.Skipped, s.State)
 			}
 		}
+		require.True(t, found, "seed must be registered")
+	})
+
+	for _, tt := range []struct {
+		name     string
+		expr     string
+		group    bool
+		fallback bool
+	}{
+		{name: "wrapped expression", expr: "string(needs.cluster.out.context)"},
+		{name: "indexed output", expr: "needs.cluster.out['context']"},
+		{name: "group sibling", expr: "string(needs.cluster.out.context)", group: true},
+		{name: "fallback", expr: "has(needs.cluster.out.context) ? needs.cluster.out.context : 'fallback'", fallback: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := fmt.Sprintf(`env: {
+				cluster: uses: "echo:echo"
+				seed: {uses: "echo:echo", needs: ["cluster"], with: message: "${%s}"}
+				alpha: {uses: "echo:echo", needs: ["cluster"], with: message: "${%s}"}
+				other: uses: "echo:echo"
+			}`, tt.expr, tt.expr)
+			prefix := ""
+			if tt.group {
+				body = strings.Replace(body, "env: {", "env: group: steps: {", 1)
+				prefix = "group."
+			}
+			r, plugin := configuredRun(t, body)
+			r.groups = r.cfg.Groups(config.ScopeEnv)
+			r.store = session.NewStore()
+			require.NoError(t, r.registerScopeSteps(r.store))
+			r.unexported = map[string]error{prefix + "cluster": uerr.Wrap(assert.AnError, "cluster is unavailable")}
+			completed := make(map[string]output.Map)
+			for name := range r.steps {
+				completed[name] = nil
+			}
+			r.state.Complete(completed)
+			var mu sync.Mutex
+			var downs []string
+			plugin.EXPECT().Down(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+				func(_ context.Context, req step.DownRequest, _ step.Events) error {
+					mu.Lock()
+					defer mu.Unlock()
+					downs = append(downs, req.Step)
+					if tt.fallback && (req.Step == "seed" || req.Step == "alpha") {
+						assert.JSONEq(t, `{"message":"fallback"}`, string(req.Config))
+					}
+					return nil
+				}).Maybe()
+			w := &watcher{}
+			r.events = w
+
+			err := r.down(t.Context())
+
+			if tt.fallback {
+				require.NoError(t, err)
+				assert.ElementsMatch(t, []string{"cluster", "seed", "alpha", "other"}, downs)
+				return
+			}
+			require.EqualError(t, err, "engine: teardown skipped steps: "+prefix+"alpha, "+prefix+"seed")
+			assert.Equal(t, err.Error(), uerr.Display(err))
+			assert.ElementsMatch(t, []string{prefix + "cluster", prefix + "other"}, downs)
+			assert.Contains(t, w.String(), "skipped: no outputs from "+prefix+"cluster: cluster is unavailable")
+		})
+	}
+
+	t.Run("a Down failure preserves the skipped summary and its cause", func(t *testing.T) {
+		r, plugin := configuredRun(t, `env: {
+			cluster: uses: "echo:echo"
+			seed: {uses: "echo:echo", needs: ["cluster"], with: message: "${needs.cluster.out.context}"}
+		}`)
+		r.state.Complete(map[string]output.Map{"cluster": nil, "seed": nil})
+		r.unexported = map[string]error{"cluster": assert.AnError}
+		plugin.EXPECT().Down(mock.Anything, mock.Anything, mock.Anything).
+			Return(uerr.Wrap(assert.AnError, "cluster removal failed")).Once()
+
+		err := r.down(t.Context())
+
+		require.ErrorIs(t, err, assert.AnError)
+		assert.Contains(t, uerr.Display(err), "Teardown skipped steps: seed")
+		assert.Contains(t, uerr.Display(err), "cluster removal failed")
 	})
 
 	t.Run("a render error is returned when the dependency was exported", func(t *testing.T) {

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -31,7 +33,24 @@ func (r *run) down(ctx context.Context) error {
 	_, err := dag.Walk(ctx, dag.New(needs).Reverse(), func(ctx context.Context, name string, _ map[string]output.Map) (output.Map, error) {
 		return r.downStep(ctx, name, needs[name], completed)
 	}, r.cfg.Engine.MaxParallel)
-	return err
+	var skipped []string
+	for _, s := range r.store.Snapshot().Steps {
+		if _, ok := needs[s.Name]; ok && s.State == session.Skipped {
+			skipped = append(skipped, s.Name)
+		}
+	}
+	if len(skipped) == 0 {
+		return err
+	}
+	slices.Sort(skipped)
+	names := strings.Join(skipped, ", ")
+	if err != nil {
+		if _, ok := errors.AsType[*uerr.Error](err); ok {
+			return uerr.Wrap(err, "Teardown skipped steps: %s", names)
+		}
+		return fmt.Errorf("engine: teardown skipped steps: %s; %w", names, err)
+	}
+	return fmt.Errorf("engine: teardown skipped steps: %s", names)
 }
 
 // downNeeds builds down's reduced needs map: only the steps and groups
@@ -94,11 +113,12 @@ func (r *run) downStep(ctx context.Context, name string, deps []string, complete
 	}
 	with, renderErr := r.renderWith(name, cfgStep, depOutputs, cross.Outputs)
 	if renderErr != nil {
-		// Teardown could not export a dependency this step's with block reads
-		// (a failed setup never created it), so the step has nothing to
-		// remove and its Down config cannot be rendered.
-		if missing := r.unexportedDeps(deps, renderErr); len(missing) > 0 {
-			msg := "skipped: no outputs from " + strings.Join(missing, ", ")
+		if missing := r.unexportedDeps(name, cfgStep, depOutputs); len(missing) > 0 {
+			causes := make([]string, 0, len(missing))
+			for _, dep := range missing {
+				causes = append(causes, dep+": "+uerr.Display(r.unexported[dep]))
+			}
+			msg := "skipped: no outputs from " + strings.Join(causes, "; ")
 			r.emit(name, msg)
 			r.clearRoutes(ctx, name)
 			r.store.SetStep(name, session.Skipped, msg)
@@ -135,13 +155,24 @@ func (r *run) downStep(ctx context.Context, name string, deps []string, complete
 	return nil, nil //nolint:nilnil // a nil output.Map is a valid empty result, not the caller ever mistaking it for "not found"
 }
 
-// unexportedDeps returns the sorted members of deps that Teardown could not
-// export and that renderErr names as a "needs.<dep>" reference.
-func (r *run) unexportedDeps(deps []string, renderErr error) []string {
+// unexportedDeps returns the sorted dependencies that Teardown could not
+// export and that the step's with block references.
+func (r *run) unexportedDeps(name string, cfgStep config.Step, deps map[string]output.Map) []string {
+	tpl, err := cfgStep.WithTemplate()
+	if err != nil {
+		return nil
+	}
 	var missing []string
-	for _, dep := range deps {
-		if _, ok := r.unexported[dep]; ok && strings.Contains(renderErr.Error(), `"needs.`+dep+`.`) {
-			missing = append(missing, dep)
+	for dep := range deps {
+		if _, ok := r.unexported[dep]; !ok {
+			continue
+		}
+		localized := localizeDeps(name, map[string]output.Map{dep: nil})
+		for _, ref := range tpl.Refs().Needs {
+			if _, ok := localized[ref]; ok {
+				missing = append(missing, dep)
+				break
+			}
 		}
 	}
 	slices.Sort(missing)

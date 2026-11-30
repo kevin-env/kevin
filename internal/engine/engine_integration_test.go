@@ -317,8 +317,8 @@ setup: {
 	require.Error(t, runProtocol(t, t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
 
 	w := &watcher{}
-	require.NoError(t, Teardown(t.Context(), Options{Dir: dir, Runtime: localRuntime{}, Events: w}))
-	assert.Contains(t, w.String(), "skipped: no outputs from cluster")
+	require.ErrorContains(t, Teardown(t.Context(), Options{Dir: dir, Runtime: localRuntime{}, Events: w}), "teardown skipped steps: seed")
+	assert.Contains(t, w.String(), "skipped: no outputs from cluster:")
 	assert.Contains(t, w.String(), "other            removed")
 }
 

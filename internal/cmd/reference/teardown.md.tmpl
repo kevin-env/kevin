@@ -7,7 +7,11 @@ weight: 3
 
 # `kevin teardown`
 
-Removes the `setup` steps, in reverse dependency order. A step whose `with` block reads an output of a step that was never created is skipped, and the output names the step.
+Removes the `setup` steps in reverse dependency order.
+
+If a step's `with` block fails to render and references a dependency whose outputs could not be recovered, teardown skips that step. It reports "`skipped: no outputs from <dependency>: <cause>`". The dependency may still exist if reading its outputs failed. Teardown continues attempting to remove other steps, including that dependency.
+
+If any steps are skipped, the command exits with a nonzero status and lists them in the final error.
 
 ```sh
 kevin teardown
