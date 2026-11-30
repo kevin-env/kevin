@@ -82,7 +82,7 @@ func (Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugi
 		}
 	}
 
-	nodes, err := reuseOrCreateCluster(ctx, drv, name, kubeconfig, spec, out)
+	nodes, err := reuseOrCreateCluster(ctx, rt, drv, name, kubeconfig, spec, out)
 	if err != nil {
 		return nil, err
 	}
@@ -156,9 +156,10 @@ func rootlessEngine(ctx context.Context, rt driverRuntime) (bool, error) {
 // persistent cluster can be reused as-is.
 func configMarkerFile(kubeconfig string) string { return kubeconfig + ".config" }
 
-// reuseOrCreateCluster reuses a running cluster of that name whose
-// fingerprint is unchanged, and otherwise creates a fresh one.
-func reuseOrCreateCluster(ctx context.Context, drv driver, name, kubeconfig string, spec createSpec, out plugin.Emitter) ([]string, error) {
+// reuseOrCreateCluster reuses a cluster whose fingerprint is unchanged if all
+// its nodes are running, or returns ErrStoppedNodes without changing it. A
+// missing cluster or a changed fingerprint causes a fresh cluster to be created.
+func reuseOrCreateCluster(ctx context.Context, rt container.Containers, drv driver, name, kubeconfig string, spec createSpec, out plugin.Emitter) ([]string, error) {
 	existingNodes, err := drv.Nodes(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes: check for an existing cluster %q: %w", name, err)
@@ -174,12 +175,8 @@ func reuseOrCreateCluster(ctx context.Context, drv driver, name, kubeconfig stri
 			return nil, fingerprintErr
 		}
 		if marker, readErr := os.ReadFile(configMarkerFile(kubeconfig)); readErr == nil && string(marker) == wantConfig {
-			// The marker matches, but an earlier build can have left a cluster
-			// with another node count. Tearing it down is the user's call,
-			// because a persistent cluster holds state.
-			if counter, ok := drv.(nodeCounter); ok && len(existingNodes) != counter.NodeCount() {
-				return nil, fmt.Errorf("kubernetes: cluster %q has %d node(s), want %d, so tear it down and run again: %w",
-					name, len(existingNodes), counter.NodeCount(), ErrNodeCount)
+			if err = checkReusableNodes(ctx, rt, drv, name, existingNodes); err != nil {
+				return nil, err
 			}
 			out.Log("stdout", fmt.Sprintf("reusing cluster %s with %d node(s)", name, len(existingNodes)))
 			return existingNodes, nil
@@ -198,6 +195,32 @@ func reuseOrCreateCluster(ctx context.Context, drv driver, name, kubeconfig stri
 		return nil, fmt.Errorf("kubernetes: write the cluster config marker for %q: %w", name, err)
 	}
 	return nodeList, nil
+}
+
+// checkReusableNodes checks the node count and running state before reuse.
+func checkReusableNodes(ctx context.Context, rt container.Containers, drv driver, name string, nodes []string) error {
+	// An earlier build can leave another node count even when the marker
+	// matches. Replacing a persistent cluster that holds state is the user's call.
+	if counter, ok := drv.(nodeCounter); ok && len(nodes) != counter.NodeCount() {
+		return fmt.Errorf("kubernetes: cluster %q has %d node(s), want %d, so tear it down and run again: %w",
+			name, len(nodes), counter.NodeCount(), ErrNodeCount)
+	}
+
+	var stopped []string
+	for _, node := range nodes {
+		info, err := rt.Inspect(ctx, node)
+		if err != nil {
+			return fmt.Errorf("kubernetes: inspect node %q of cluster %q: %w", node, name, err)
+		}
+		if !info.Running {
+			stopped = append(stopped, node)
+		}
+	}
+	if len(stopped) > 0 {
+		return fmt.Errorf("kubernetes: cluster %q has stopped nodes: %s; start the cluster again or run kevin teardown and run again: %w",
+			name, strings.Join(stopped, ", "), ErrStoppedNodes)
+	}
+	return nil
 }
 
 // clusterSetup is what finishClusterSetup adds to the result of Up.

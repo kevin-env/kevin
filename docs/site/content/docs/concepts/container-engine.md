@@ -28,6 +28,8 @@ On a rootless Podman, kevin also turns off the proxy that a Podman service adds 
 
 The nodes of a minikube cluster start from one image, which holds one machine id. systemd in the node derives the MAC address of its network interface from that id, so on a rootless Podman every node gets the same address and a worker cannot join the control plane. This is a defect of the minikube node image that kubernetes/minikube#22823 fixes, and kevin does not work around it. Until a minikube release ships the fix, a cluster on a rootless Podman has no workers.
 
+A kevin-created minikube cluster cannot restart with `minikube start` after `minikube stop`. Every node keeps its cluster network and also joins the project network. An upstream minikube bug prevents a stopped node with this second network from starting again. On rootless Docker, minikube fails while reading the node's addresses. On rootless Podman, it selects the loopback address for the control plane and kubeadm fails. kubernetes/minikube#10079 tracks the Docker case.
+
 Each minikube cluster keeps its state in the project workspace, under `minikube/<name>/.minikube`. The `cache` directory in it links to `~/.minikube/cache`, so clusters share downloaded images with each other and with your own minikube.
 
 ## Labels instead of a state file

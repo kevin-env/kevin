@@ -439,6 +439,9 @@ func (d countingDriver) NodeCount() int { return d.want }
 func TestReuseOrCreateCluster(t *testing.T) {
 	existing := []string{"demo-cluster-control-plane"}
 	created := []string{"demo-cluster-control-plane", "demo-cluster-worker"}
+	runningRuntime := fakeRuntime{inspect: func(context.Context, string) (container.Container, error) {
+		return container.Container{Running: true}, nil
+	}}
 
 	// driverWith builds a driver whose live cluster has nodes, and whose
 	// Create records that it ran.
@@ -458,11 +461,65 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		var ran bool
 		out := &capture{}
 
-		got, err := reuseOrCreateCluster(t.Context(), driverWith(existing, &ran), "demo-cluster", kubeconfig, createSpec{}, out)
+		got, err := reuseOrCreateCluster(t.Context(), runningRuntime, driverWith(existing, &ran), "demo-cluster", kubeconfig, createSpec{}, out)
 		require.NoError(t, err)
 		assert.Equal(t, existing, got)
 		assert.False(t, ran, "an unchanged cluster must not be recreated")
 		assert.Contains(t, strings.Join(out.stdout, "\n"), "reusing cluster demo-cluster")
+	})
+
+	errInspect := errors.New("inspect failed")
+	for _, tt := range []struct {
+		name    string
+		stopped []string
+		err     error
+		wantErr error
+	}{
+		{name: "stopped control plane", stopped: created[:1], wantErr: ErrStoppedNodes},
+		{name: "stopped worker", stopped: created[1:], wantErr: ErrStoppedNodes},
+		{name: "all nodes stopped", stopped: created, wantErr: ErrStoppedNodes},
+		{name: "inspection fails", err: errInspect, wantErr: errInspect},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+			require.NoError(t, os.WriteFile(configMarkerFile(kubeconfig), []byte("fake"), 0o600))
+			var ran bool
+			out := &capture{}
+			rt := fakeRuntime{inspect: func(_ context.Context, node string) (container.Container, error) {
+				return container.Container{Running: !slices.Contains(tt.stopped, node)}, tt.err
+			}}
+
+			got, err := reuseOrCreateCluster(t.Context(), rt, driverWith(created, &ran), "demo-cluster", kubeconfig, createSpec{}, out)
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.Nil(t, got)
+			assert.False(t, ran, "the cluster must be left intact")
+			assert.Empty(t, out.stdout, "a refused cluster must not be logged as reused")
+			assert.Contains(t, err.Error(), "demo-cluster")
+			if tt.err == nil {
+				assert.Contains(t, err.Error(), strings.Join(tt.stopped, ", "))
+				assert.Contains(t, err.Error(), "start the cluster again or run kevin teardown and run again")
+			} else {
+				assert.Contains(t, err.Error(), created[0])
+			}
+			marker, readErr := os.ReadFile(configMarkerFile(kubeconfig))
+			require.NoError(t, readErr)
+			assert.Equal(t, "fake", string(marker))
+		})
+	}
+
+	t.Run("recreates a stopped cluster whose marker differs", func(t *testing.T) {
+		kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+		require.NoError(t, os.WriteFile(configMarkerFile(kubeconfig), []byte("stale"), 0o600))
+		var ran bool
+		rt := fakeRuntime{inspect: func(context.Context, string) (container.Container, error) {
+			require.FailNow(t, "replacement must not require running nodes")
+			return container.Container{}, nil
+		}}
+
+		got, err := reuseOrCreateCluster(t.Context(), rt, driverWith(existing, &ran), "demo-cluster", kubeconfig, createSpec{}, &capture{})
+		require.NoError(t, err)
+		assert.Equal(t, created, got)
+		assert.True(t, ran)
 	})
 
 	t.Run("refuses a reused cluster with another node count than asked for", func(t *testing.T) {
@@ -471,7 +528,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		var ran bool
 		drv := countingDriver{fakeDriver: driverWith(existing, &ran), want: 2}
 
-		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
+		_, err := reuseOrCreateCluster(t.Context(), runningRuntime, drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
 		require.ErrorIs(t, err, ErrNodeCount)
 		assert.Contains(t, err.Error(), "has 1 node(s), want 2")
 		assert.False(t, ran, "a persistent cluster is never recreated for a node count")
@@ -483,7 +540,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		var ran bool
 		drv := countingDriver{fakeDriver: driverWith(existing, &ran), want: 2}
 
-		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
+		_, err := reuseOrCreateCluster(t.Context(), runningRuntime, drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
 		require.NoError(t, err)
 		assert.True(t, ran)
 	})
@@ -494,7 +551,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		var ran bool
 		drv := countingDriver{fakeDriver: driverWith(existing, &ran), want: 1}
 
-		got, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
+		got, err := reuseOrCreateCluster(t.Context(), runningRuntime, drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
 		require.NoError(t, err)
 		assert.Equal(t, existing, got)
 	})
@@ -504,7 +561,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		require.NoError(t, os.WriteFile(configMarkerFile(kubeconfig), []byte("stale"), 0o600))
 		var ran bool
 
-		got, err := reuseOrCreateCluster(t.Context(), driverWith(existing, &ran), "demo-cluster", kubeconfig, createSpec{}, &capture{})
+		got, err := reuseOrCreateCluster(t.Context(), runningRuntime, driverWith(existing, &ran), "demo-cluster", kubeconfig, createSpec{}, &capture{})
 		require.NoError(t, err)
 		assert.Equal(t, created, got)
 		assert.True(t, ran)
@@ -517,7 +574,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
 		var ran bool
 
-		got, err := reuseOrCreateCluster(t.Context(), driverWith(nil, &ran), "demo-cluster", kubeconfig, createSpec{}, &capture{})
+		got, err := reuseOrCreateCluster(t.Context(), runningRuntime, driverWith(nil, &ran), "demo-cluster", kubeconfig, createSpec{}, &capture{})
 		require.NoError(t, err)
 		assert.Equal(t, created, got)
 		assert.True(t, ran)
@@ -526,7 +583,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 	t.Run("a failing node listing is an error", func(t *testing.T) {
 		drv := fakeDriver{nodes: func(context.Context) ([]string, error) { return nil, errors.New("list failed") }}
 
-		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", filepath.Join(t.TempDir(), "kubeconfig"), createSpec{}, &capture{})
+		_, err := reuseOrCreateCluster(t.Context(), runningRuntime, drv, "demo-cluster", filepath.Join(t.TempDir(), "kubeconfig"), createSpec{}, &capture{})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "check for an existing cluster")
 	})
@@ -535,7 +592,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 		kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
 		drv := fakeDriver{create: func(context.Context, createSpec) ([]string, error) { return nil, errors.New("create failed") }}
 
-		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
+		_, err := reuseOrCreateCluster(t.Context(), runningRuntime, drv, "demo-cluster", kubeconfig, createSpec{}, &capture{})
 		require.Error(t, err)
 		_, statErr := os.Stat(configMarkerFile(kubeconfig))
 		assert.True(t, os.IsNotExist(statErr))
@@ -556,7 +613,7 @@ func TestReuseOrCreateCluster(t *testing.T) {
 				return created, nil
 			},
 		}
-		_, err := reuseOrCreateCluster(t.Context(), drv, "demo-cluster", kubeconfig, spec, &capture{})
+		_, err := reuseOrCreateCluster(t.Context(), runningRuntime, drv, "demo-cluster", kubeconfig, spec, &capture{})
 		require.NoError(t, err)
 		return fingerprints, creates
 	}

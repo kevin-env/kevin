@@ -320,7 +320,7 @@ func (s *KindSuite) TestUpReusesAnExistingClusterWithMatchingConfig() {
 	beforeInfo, err := dockerClient.Inspect(t.Context(), before[0])
 	s.Require().NoError(err)
 	out := &capture{}
-	res, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{
+	req := &plugin.UpRequest{
 		Step: kindStepName,
 		Env: plugin.Env{
 			Project:   s.project,
@@ -331,7 +331,8 @@ func (s *KindSuite) TestUpReusesAnExistingClusterWithMatchingConfig() {
 			Relay:     s.relay.Addr(),
 		},
 		Config: withDefaults(t, s.configJSON()),
-	}, out)
+	}
+	res, err := typed(Step{}).Up(t.Context(), req, out)
 	s.Require().NoError(err)
 
 	after, err := kindcmd.New(command.Default).GetNodes(t.Context(), s.clusterName, nil)
@@ -347,6 +348,33 @@ func (s *KindSuite) TestUpReusesAnExistingClusterWithMatchingConfig() {
 	s.TestContainerdAnswersAfterTheRestart()
 	s.Equal(res.Outputs["name"].Reveal(), s.clusterName)
 	s.Contains(strings.Join(out.stdout, "\n"), "reusing cluster")
+
+	stop := exec.CommandContext(t.Context(), "docker", append([]string{"stop"}, after...)...)
+	stopOut, err := stop.CombinedOutput()
+	s.Require().NoError(err, "%s", stopOut)
+	out = &capture{}
+	_, err = typed(Step{}).Up(t.Context(), req, out)
+	s.Require().ErrorIs(err, ErrStoppedNodes)
+	s.Contains(err.Error(), s.clusterName)
+	s.Contains(err.Error(), "start the cluster again or run kevin teardown and run again")
+	for _, node := range after {
+		s.Contains(err.Error(), node)
+		info, inspectErr := dockerClient.Inspect(t.Context(), node)
+		s.Require().NoError(inspectErr)
+		s.False(info.Running, "Up must not start the node")
+	}
+	kept, err := dockerClient.Inspect(t.Context(), after[0])
+	s.Require().NoError(err)
+	s.Equal(beforeInfo.ID, kept.ID, "refusing reuse must leave the cluster intact")
+	s.NotContains(strings.Join(out.stdout, "\n"), "reusing cluster")
+
+	s.Require().NoError(os.WriteFile(configMarkerFile(res.Outputs["kubeconfig"].Reveal()), []byte("stale"), 0o600))
+	_, err = typed(Step{}).Up(t.Context(), req, &capture{})
+	s.Require().NoError(err, "a stale fingerprint must replace even a stopped cluster")
+	replaced, err := dockerClient.Inspect(t.Context(), after[0])
+	s.Require().NoError(err)
+	s.NotEqual(beforeInfo.ID, replaced.ID)
+	s.True(replaced.Running)
 }
 
 // upLogged runs Up once and includes subprocess diagnostics on failure.

@@ -135,7 +135,7 @@ For each `expose` entry:
 
 ## Behavior
 
-- If a cluster with the same name exists, and neither its settings nor the proxy address changed, the step uses it. Otherwise the step deletes it and creates a new one.
+- If a cluster with the same name exists, and neither its settings nor the proxy address changed, the step reuses it only if every node is running. If any node is not running, the step fails without starting it. The error names the cluster and stopped nodes, and asks you to start them again or run `kevin teardown` and then run again. If the settings or proxy address changed, the step deletes the cluster and creates a new one.
 - The step deletes the cluster on teardown.
 - The step supports export: a `setup.<step>` need or a command can read `name`, `kubeconfig`, `context`, and `relay_addr`.
 - Each node is a container that [`builtin:fault`]({{< relref "/docs/reference/steps/fault" >}}) can target by its `workers` key, or by `control-plane` for the control-plane node.
@@ -146,6 +146,7 @@ For each `expose` entry:
 - The `minikube` driver runs on the `docker` and `podman` engines. Under `podman`, kevin and minikube must both reach the same Podman. A rootful Podman needs a `sudo` that runs `podman` without a password.
 - On a rootless Podman, the `minikube` start fails when the environment of kevin sets `CONTAINERS_CONF_OVERRIDE`.
 - On a rootless Podman, a `minikube` cluster with `workers` is an error before kevin creates anything, because the nodes share a MAC address. See [the container engine]({{< relref "/docs/concepts/container-engine" >}}).
+- A kevin-created `minikube` cluster cannot restart with `minikube start` after `minikube stop`. See [the container engine]({{< relref "/docs/concepts/container-engine" >}}).
 - A persistent `minikube` cluster that has a different number of nodes than the environment file asks for is an error. Tear the cluster down and run again.
 - The `minikube` driver publishes the API server on `127.0.0.1` only.
 - With the `minikube` driver, kevin downloads the Kubernetes files that minikube needs on the host, before it creates the cluster, using the proxy variables of the kevin process. `proxy.egress.deny` does not apply to the download. A start waits for another download into the same cache to finish.
