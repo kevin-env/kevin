@@ -260,7 +260,7 @@ Each entry sets exactly one source field.
 | `oci` | OCI reference of a plugin package, by tag or digest. | `oci: "ghcr.io/acme/kevin-plugin-echo:v1"` |
 | `http` | URL of a plugin package. | `http: "https://example.com/echo.tar.gz"` |
 
-`oci` uses the credentials from `docker login`. For a multi-architecture package, kevin selects the host's OS and architecture. kevin caches downloaded packages in `~/.kevin/pkg-cache/`.
+`oci` uses the credentials from `docker login`. For a multi-architecture package, kevin selects the host's OS and architecture. kevin caches downloaded packages in `~/.kevin/pkg-cache/`. kevin refuses to start a package from any source whose manifest names a platform other than the host's.
 
 ### Plugin fields
 

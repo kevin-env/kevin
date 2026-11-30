@@ -7,7 +7,7 @@ weight: 5
 
 # `kevin init`
 
-Downloads and extracts each plugin package that a step uses, and verifies its signature if the entry sets `signing`. It does not start plugins or check the environment file against their schemas. Use `kevin validate` for that.
+Downloads and extracts each plugin package that a step uses, and verifies its signature if the entry sets `signing`. It fails for a package built for a platform other than the host's. It does not start plugins or check the environment file against their schemas. Use `kevin validate` for that.
 
 ```sh
 kevin init

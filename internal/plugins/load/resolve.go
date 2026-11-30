@@ -58,14 +58,19 @@ func resolveSpec(ctx context.Context, name, dir string, specs map[string]config.
 	return packagedSpec(name, spec, destDir, result)
 }
 
-// packagedSpec finishes a spec that pkg.Extract already resolved, for
-// either the file or the oci source: it cross-checks the package's declared
-// name against the plugins: key, applies a plugins.<name>.args override, and
-// builds the launchable Spec.
+// packagedSpec finishes a spec that pkg.Extract already resolved, for any
+// packaged source: it cross-checks the package's declared
+// name against the plugins: key and its declared platform, if any, against
+// the host, applies a plugins.<name>.args override, and builds the
+// launchable Spec.
 func packagedSpec(name string, spec config.PluginSpec, destDir string, result pkg.Result) (launcher.Spec, error) {
 	if result.Name != name {
 		return launcher.Spec{}, fmt.Errorf("load: plugins.%s: package declares name %q: %w",
 			name, result.Name, launcher.ErrNameMismatch)
+	}
+	if host := pkg.HostPlatform(); !result.Platform.IsZero() && result.Platform != host {
+		return launcher.Spec{}, fmt.Errorf("load: plugins.%s: package is built for %s, this host is %s: %w",
+			name, result.Platform, host, ErrPlatformMismatch)
 	}
 	args := result.Args
 	if len(spec.Args) > 0 {

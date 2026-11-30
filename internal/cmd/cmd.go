@@ -473,7 +473,7 @@ func pluginPackCommand(opts *options) *cobra.Command {
 			"manifest.json; --name, --version, --author, --description, --entrypoint, " +
 			"--platform, and --args override or fill in its fields, and must fully supply the " +
 			"manifest when dir has none. --platform records the os/arch the entrypoint is " +
-			"built for.",
+			"built for, and kevin refuses to launch the package on any other platform.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.ran = true

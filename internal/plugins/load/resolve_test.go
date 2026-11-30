@@ -116,6 +116,14 @@ func (k signingKey) signFile(t *testing.T, path string) {
 	require.NoError(t, os.WriteFile(path+".minisig", sig.Encode(), 0o600))
 }
 
+// otherPlatform is a known platform that is not the host's.
+func otherPlatform() pkg.Platform {
+	if pkg.HostPlatform() == (pkg.Platform{OS: "linux", Arch: "amd64"}) {
+		return pkg.Platform{OS: "darwin", Arch: "arm64"}
+	}
+	return pkg.Platform{OS: "linux", Arch: "amd64"}
+}
+
 // stubExecutablePath replaces executablePath for the duration of the test,
 // and restores it on cleanup.
 func stubExecutablePath(t *testing.T, path string, err error) {
@@ -307,6 +315,30 @@ func TestResolveSpec(t *testing.T) {
 				return "acme", dir, map[string]config.PluginSpec{"acme": {File: pkgPath}}
 			},
 			wantErr: launcher.ErrNameMismatch,
+		},
+		{
+			name: "launches a package built for this host",
+			setup: func(t *testing.T) (string, string, map[string]config.PluginSpec) {
+				t.Helper()
+				dir := t.TempDir()
+				pkgPath := writePackage(t, dir, func(m *pkg.Manifest) { m.Platform = pkg.HostPlatform() })
+				return "acme", dir, map[string]config.PluginSpec{"acme": {File: pkgPath}}
+			},
+			check: func(t *testing.T, _ string, spec launcher.Spec) {
+				t.Helper()
+				assert.Equal(t, "acme-plugin", filepath.Base(spec.Cmd))
+			},
+		},
+		{
+			name: "refuses a package built for another platform",
+			setup: func(t *testing.T) (string, string, map[string]config.PluginSpec) {
+				t.Helper()
+				dir := t.TempDir()
+				pkgPath := writePackage(t, dir, func(m *pkg.Manifest) { m.Platform = otherPlatform() })
+				return "acme", dir, map[string]config.PluginSpec{"acme": {File: pkgPath}}
+			},
+			wantErr:         ErrPlatformMismatch,
+			wantErrContains: "plugins.acme: package is built for " + otherPlatform().String() + ", this host is " + pkg.HostPlatform().String(),
 		},
 		{
 			name: "reports a missing file-source package",
