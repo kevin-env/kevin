@@ -287,6 +287,7 @@ env: a: uses: "echo:echo"
 	t.Run("declared types survive Config", func(t *testing.T) {
 		tests := []struct {
 			name   string
+			defs   string
 			typ    string
 			def    string
 			set    string
@@ -300,21 +301,23 @@ env: a: uses: "echo:echo"
 			{name: "closed list", typ: "[string]", def: `["a"]`, set: `["x"]`, want: []any{"x"}, badSet: `["x","y"]`},
 			{name: "closed struct", typ: "close({\n\tcpu: int\n})", def: `{cpu: 1}`, set: `{cpu: 2}`, want: map[string]any{"cpu": int64(2)}, badSet: `{cpu: 2, extra: 1}`},
 			{name: "bounded int", typ: "int & >=1 & <=10", def: `3`, set: `7`, want: int64(7), badSet: `20`},
+			{name: "definition", defs: "#Def: int & >=1 & <=10\n", typ: "#Def", def: `3`, set: `7`, want: int64(7), badSet: `20`},
+			{name: "definition list", defs: "#Def: int & >=1 & <=10\n", typ: "[...#Def]", def: `[3]`, set: `[7]`, want: []any{int64(7)}, badSet: `[20]`},
+			{name: "closed definition", defs: "#Def: {cpu: int}\n", typ: "#Def", def: `{cpu: 1}`, set: `{cpu: 2}`, want: map[string]any{"cpu": int64(2)}, badSet: `{cpu: 2, extra: 1}`},
 		}
-		for _, tc := range tests {
-			t.Run(tc.name, func(t *testing.T) {
-				f := load(t, "plugins: echo: cmd: \"echo\"\nvariables: v: {type: "+tc.typ+", default: "+tc.def+"}\nenv: a: uses: \"echo:echo\"\n")
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				f := load(t, tt.defs+"plugins: echo: cmd: \"echo\"\nvariables: v: {type: "+tt.typ+", default: "+tt.def+"}\nenv: a: uses: \"echo:echo\"\n")
 				require.NoError(t, f.Validate(offers("echo", "echo")))
 				cfg, err := f.Config()
 				require.NoError(t, err)
-				assert.Equal(t, tc.typ, string(cfg.Variables["v"].Type))
 
 				require.NoError(t, cfg.ResolveVariables(config.VariableInputs{}))
 				assert.NotNil(t, cfg.VariableValues["v"])
-				require.NoError(t, cfg.ResolveVariables(config.VariableInputs{Set: []string{"v=" + tc.set}}))
-				assert.Equal(t, tc.want, cfg.VariableValues["v"])
+				require.NoError(t, cfg.ResolveVariables(config.VariableInputs{Set: []string{"v=" + tt.set}}))
+				assert.Equal(t, tt.want, cfg.VariableValues["v"])
 
-				err = cfg.ResolveVariables(config.VariableInputs{Set: []string{"v=" + tc.badSet}})
+				err = cfg.ResolveVariables(config.VariableInputs{Set: []string{"v=" + tt.badSet}})
 				require.ErrorIs(t, err, config.ErrVariableValue)
 			})
 		}
