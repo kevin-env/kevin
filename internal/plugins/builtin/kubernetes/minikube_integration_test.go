@@ -572,6 +572,22 @@ func TestMinikubeOnPodman(t *testing.T) {
 		return true
 	}, 30*time.Second, time.Second, "the relay reaches the api server from inside the cluster")
 
+	stopped, err := exec.CommandContext(t.Context(), "podman", "stop", name).CombinedOutput()
+	require.NoError(t, err, "stop node %s: %s", name, stopped)
+
+	out := &capture{}
+	_, err = typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with}, out)
+	require.ErrorIs(t, err, ErrStoppedNodes)
+	assert.Contains(t, err.Error(), fmt.Sprintf("cluster %q", name))
+	assert.Contains(t, err.Error(), "stopped nodes: "+name)
+	assert.Contains(t, err.Error(), "start the cluster again or run kevin teardown and run again")
+	assert.NotContains(t, strings.Join(out.stdout, "\n"), "reusing cluster")
+
+	kept, err := client.Inspect(t.Context(), name)
+	require.NoError(t, err)
+	assert.Equal(t, info.ID, kept.ID, "the refusal must not recreate the node")
+	assert.False(t, kept.Running, "the refusal must leave the node stopped")
+
 	require.NoError(t, down(), "Down under podman")
 	for _, node := range nodes {
 		_, inspectErr := client.Inspect(t.Context(), node)
