@@ -25,6 +25,7 @@ kevin plugin pack ./my-plugin -o my-plugin.tar.gz
 | `--entrypoint` | `string` | - | entrypoint path, relative to dir (overrides manifest.json) |
 | `--name` | `string` | - | plugin name (overrides manifest.json) |
 | `--output`, `-o` | `string` | - | **Required.** output tar.gz path |
+| `--platform` | `string` | - | os/arch the entrypoint is built for: linux/amd64, linux/arm64, darwin/amd64 or darwin/arm64 (overrides manifest.json) |
 | `--version` | `string` | - | plugin version (overrides manifest.json) |
 
 ## `kevin plugin push <tar.gz> <oci-ref>`

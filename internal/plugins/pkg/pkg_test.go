@@ -233,6 +233,35 @@ func testExtractManifest(t *testing.T) {
 		})
 		assert.ErrorIs(t, err, pkg.ErrEntrypointMissing)
 	})
+
+	t.Run("reports the declared platform", func(t *testing.T) {
+		dir := t.TempDir()
+		pkgPath := filepath.Join(dir, "pkg.tar")
+		writeTar(t, pkgPath, false, []tarEntry{
+			manifestEntry(t, func(m *pkg.Manifest) { m.Platform = pkg.Platform{OS: "linux", Arch: "arm64"} }),
+			{name: "bin/acme", data: []byte("x"), mode: 0o755},
+		})
+
+		result, err := pkg.Extract(pkgPath, filepath.Join(dir, "dest"), "")
+		require.NoError(t, err)
+		assert.Equal(t, pkg.Platform{OS: "linux", Arch: "arm64"}, result.Platform)
+	})
+
+	t.Run("reports no platform when the manifest declares none", func(t *testing.T) {
+		dir := t.TempDir()
+		result, err := pkg.Extract(validPackage(t, dir, true), filepath.Join(dir, "dest"), "")
+		require.NoError(t, err)
+		assert.True(t, result.Platform.IsZero())
+	})
+
+	t.Run("rejects an unknown platform", func(t *testing.T) {
+		err := extractErr(t, []tarEntry{
+			{name: pkg.ManifestFile, data: []byte(`{"$v":1,"name":"acme","version":"1.0.0","entrypoint":"bin/acme","platform":"linux/z80"}`), mode: 0o644},
+			{name: "bin/acme", data: []byte("x"), mode: 0o755},
+		})
+		require.ErrorIs(t, err, pkg.ErrManifestInvalid)
+		assert.ErrorIs(t, err, pkg.ErrPlatformInvalid)
+	})
 }
 
 func testExtractArchive(t *testing.T) {
@@ -345,6 +374,22 @@ func testExtractCache(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "acme", result.Name)
 		assert.FileExists(t, sentinel, "a cache hit must not have cleared destDir")
+	})
+
+	t.Run("reports the platform on a cache hit", func(t *testing.T) {
+		dir := t.TempDir()
+		pkgPath := filepath.Join(dir, "pkg.tar")
+		writeTar(t, pkgPath, false, []tarEntry{
+			manifestEntry(t, func(m *pkg.Manifest) { m.Platform = pkg.Platform{OS: "linux", Arch: "arm64"} }),
+			{name: "bin/acme", data: []byte("x"), mode: 0o755},
+		})
+		destDir := filepath.Join(dir, "dest")
+		_, err := pkg.Extract(pkgPath, destDir, "")
+		require.NoError(t, err)
+
+		result, err := pkg.Extract(pkgPath, destDir, "")
+		require.NoError(t, err)
+		assert.Equal(t, pkg.Platform{OS: "linux", Arch: "arm64"}, result.Platform)
 	})
 
 	t.Run("re-extracts when the archive content changes", func(t *testing.T) {
@@ -461,6 +506,48 @@ func TestPack(t *testing.T) {
 		assert.Len(t, siblings, 1, "the temp file used to build the archive must be cleaned up, leaving only the outPath directory")
 	})
 
+	t.Run("records the overlay platform", func(t *testing.T) {
+		srcDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "acme"), []byte("x"), 0o755))
+		outPath := filepath.Join(t.TempDir(), "pkg.tar.gz")
+
+		want := pkg.Platform{OS: "darwin", Arch: "arm64"}
+		manifest, err := pkg.Pack(srcDir, outPath, pkg.Manifest{Name: "acme", Version: "1.0.0", Entrypoint: "acme", Platform: want})
+		require.NoError(t, err)
+		assert.Equal(t, want, manifest.Platform)
+
+		read, err := pkg.ReadManifest(outPath)
+		require.NoError(t, err)
+		assert.Equal(t, want, read.Platform)
+	})
+
+	t.Run("merges the platform like any other field", func(t *testing.T) {
+		srcDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "acme"), []byte("x"), 0o755))
+		linux := pkg.Platform{OS: "linux", Arch: "amd64"}
+		writeManifest(t, srcDir, pkg.Manifest{Name: "acme", Version: "1.0.0", Entrypoint: "acme", Platform: linux})
+
+		kept, err := pkg.Pack(srcDir, filepath.Join(t.TempDir(), "pkg.tar.gz"), pkg.Manifest{})
+		require.NoError(t, err)
+		assert.Equal(t, linux, kept.Platform, "an unset overlay platform keeps the manifest.json value")
+
+		darwin := pkg.Platform{OS: "darwin", Arch: "arm64"}
+		replaced, err := pkg.Pack(srcDir, filepath.Join(t.TempDir(), "pkg.tar.gz"), pkg.Manifest{Platform: darwin})
+		require.NoError(t, err)
+		assert.Equal(t, darwin, replaced.Platform)
+	})
+
+	t.Run("rejects an unknown platform in an existing manifest.json", func(t *testing.T) {
+		srcDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "acme"), []byte("x"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, pkg.ManifestFile),
+			[]byte(`{"name":"acme","version":"1.0.0","entrypoint":"acme","platform":"linux/z80"}`), 0o644))
+
+		_, err := pkg.Pack(srcDir, filepath.Join(t.TempDir(), "pkg.tar.gz"), pkg.Manifest{})
+		require.ErrorIs(t, err, pkg.ErrManifestInvalid)
+		assert.ErrorIs(t, err, pkg.ErrPlatformInvalid)
+	})
+
 	t.Run("rejects an entrypoint that escapes srcDir", func(t *testing.T) {
 		srcDir := t.TempDir()
 		outPath := filepath.Join(t.TempDir(), "pkg.tar.gz")
@@ -501,4 +588,67 @@ func writeManifest(t *testing.T, srcDir string, m pkg.Manifest) {
 	data, err := json.Marshal(m)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, pkg.ManifestFile), data, 0o644))
+}
+
+func TestReadManifest(t *testing.T) {
+	t.Run("reads from a stream", func(t *testing.T) {
+		f, err := os.Open(validPackage(t, t.TempDir(), true))
+		require.NoError(t, err)
+		defer f.Close() //nolint:errcheck // read-only
+		got, err := pkg.ReadManifestFrom(f)
+		require.NoError(t, err)
+		assert.Equal(t, "acme", got.Name)
+	})
+
+	t.Run("reads the manifest of a tar.gz package", func(t *testing.T) {
+		got, err := pkg.ReadManifest(validPackage(t, t.TempDir(), true))
+		require.NoError(t, err)
+		assert.Equal(t, "acme", got.Name)
+		assert.True(t, got.Platform.IsZero())
+	})
+
+	t.Run("reads the manifest of a plain tar package", func(t *testing.T) {
+		got, err := pkg.ReadManifest(validPackage(t, t.TempDir(), false))
+		require.NoError(t, err)
+		assert.Equal(t, "1.0.0", got.Version)
+	})
+
+	t.Run("fails when the manifest is missing", func(t *testing.T) {
+		pkgPath := filepath.Join(t.TempDir(), "pkg.tar")
+		writeTar(t, pkgPath, false, []tarEntry{{name: "bin/acme", data: []byte("x"), mode: 0o755}})
+		_, err := pkg.ReadManifest(pkgPath)
+		require.ErrorIs(t, err, pkg.ErrManifestMissing)
+	})
+
+	t.Run("rejects an unknown platform", func(t *testing.T) {
+		pkgPath := filepath.Join(t.TempDir(), "pkg.tar")
+		writeTar(t, pkgPath, false, []tarEntry{
+			{name: pkg.ManifestFile, data: []byte(`{"$v":1,"name":"acme","version":"1.0.0","entrypoint":"acme","platform":"windows/arm"}`), mode: 0o644},
+		})
+		_, err := pkg.ReadManifest(pkgPath)
+		require.ErrorIs(t, err, pkg.ErrPlatformInvalid)
+	})
+
+	t.Run("rejects a file that is not an archive", func(t *testing.T) {
+		pkgPath := filepath.Join(t.TempDir(), "pkg.tar")
+		require.NoError(t, os.WriteFile(pkgPath, []byte("not a tar"), 0o600))
+		_, err := pkg.ReadManifest(pkgPath)
+		require.Error(t, err)
+	})
+
+	t.Run("reads the last manifest, as Extract does", func(t *testing.T) {
+		dir := t.TempDir()
+		pkgPath := filepath.Join(dir, "pkg.tar")
+		writeTar(t, pkgPath, false, []tarEntry{
+			manifestEntry(t, func(m *pkg.Manifest) { m.Platform = pkg.Platform{OS: "linux", Arch: "amd64"} }),
+			manifestEntry(t, func(m *pkg.Manifest) { m.Platform = pkg.Platform{OS: "darwin", Arch: "arm64"} }),
+			{name: "bin/acme", data: []byte("x"), mode: 0o755},
+		})
+
+		read, err := pkg.ReadManifest(pkgPath)
+		require.NoError(t, err)
+		extracted, err := pkg.Extract(pkgPath, filepath.Join(dir, "dest"), "")
+		require.NoError(t, err)
+		assert.Equal(t, extracted.Platform, read.Platform)
+	})
 }

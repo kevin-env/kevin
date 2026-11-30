@@ -32,4 +32,8 @@ const (
 	// ErrEntrypointMissing reports that the manifest names an entrypoint the
 	// package does not contain.
 	ErrEntrypointMissing = Error("pkg: manifest names an entrypoint the package does not contain")
+
+	// ErrPlatformInvalid reports a platform that is not one kevin is
+	// released for: linux or darwin, on amd64 or arm64.
+	ErrPlatformInvalid = Error("pkg: not a supported platform, want linux/amd64, linux/arm64, darwin/amd64 or darwin/arm64")
 )

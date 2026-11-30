@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -47,6 +48,9 @@ type Manifest struct {
 	Entrypoint string `json:"entrypoint"`
 	// Args are the fixed arguments to launch the entrypoint with.
 	Args []string `json:"args,omitempty"`
+	// Platform is the platform the entrypoint is built for, or the zero
+	// Platform when the package declares none.
+	Platform Platform `json:"platform,omitzero"`
 }
 
 // Result is what Extract resolves into a launchable spec.
@@ -59,6 +63,8 @@ type Result struct {
 	Cmd string
 	// Args are the fixed arguments to launch Cmd with.
 	Args []string
+	// Platform is the platform the package declares, or the zero Platform.
+	Platform Platform
 }
 
 // Extract verifies pkgPath against checksum (if non-empty, "sha256:<hex>"),
@@ -99,7 +105,7 @@ func Extract(pkgPath, destDir, checksum string) (Result, error) {
 // Pack builds a plugin package - a gzip-compressed tar holding a
 // manifest.json, the entrypoint, and any supporting files - from srcDir and
 // writes it to outPath. overlay's non-zero fields (Name, Version, Author,
-// Description, Entrypoint, and a non-nil Args) replace the matching field
+// Description, Entrypoint, Platform, and a non-nil Args) replace the matching field
 // of srcDir's own manifest.json, if any; overlay alone must be enough when
 // srcDir has none. Pack returns the manifest it packed.
 func Pack(srcDir, outPath string, overlay Manifest) (Manifest, error) {
@@ -153,6 +159,9 @@ func mergedManifest(srcDir string, overlay Manifest) (Manifest, error) {
 	}
 	if overlay.Args != nil {
 		m.Args = overlay.Args
+	}
+	if !overlay.Platform.IsZero() {
+		m.Platform = overlay.Platform
 	}
 
 	if m.Name == "" || m.Version == "" || m.Entrypoint == "" {
@@ -321,25 +330,19 @@ func cached(destDir, sum string) (Result, bool) {
 // extractTo replaces destDir with pkg's contents - gzip-decompressing first
 // if pkg is compressed - and returns the extracted manifest.
 func extractTo(pkg *os.File, destDir string) (Manifest, error) {
-	br := bufio.NewReader(pkg)
-	var r io.Reader = br
-	if magic, err := br.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
-		gz, err := gzip.NewReader(br)
-		if err != nil {
-			return Manifest{}, fmt.Errorf("pkg: %w: %w", ErrBadArchive, err)
-		}
-		defer gz.Close() //nolint:errcheck // read-only, extraction already reported its own errors
-		r = gz
+	r, err := decompressed(pkg)
+	if err != nil {
+		return Manifest{}, err
 	}
 
-	if err := os.RemoveAll(destDir); err != nil {
+	if err = os.RemoveAll(destDir); err != nil {
 		return Manifest{}, fmt.Errorf("pkg: clear %q: %w", destDir, err)
 	}
-	if err := os.MkdirAll(destDir, 0o700); err != nil {
+	if err = os.MkdirAll(destDir, 0o700); err != nil {
 		return Manifest{}, fmt.Errorf("pkg: create %q: %w", destDir, err)
 	}
 
-	if err := extractEntries(tar.NewReader(r), destDir); err != nil {
+	if err = extractEntries(tar.NewReader(r), destDir); err != nil {
 		return Manifest{}, err
 	}
 
@@ -357,6 +360,20 @@ func extractTo(pkg *os.File, destDir string) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("pkg: chmod %q: %w", entrypoint, err)
 	}
 	return manifest, nil
+}
+
+// decompressed returns a reader over r's tar bytes, gzip-decompressing first
+// when r starts with the gzip magic number.
+func decompressed(r io.Reader) (io.Reader, error) {
+	br := bufio.NewReader(r)
+	if magic, err := br.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
+		gz, err := gzip.NewReader(br)
+		if err != nil {
+			return nil, fmt.Errorf("pkg: %w: %w", ErrBadArchive, err)
+		}
+		return gz, nil
+	}
+	return br, nil
 }
 
 // extractEntries writes every regular file and directory entry from tr into
@@ -433,6 +450,54 @@ func writeEntry(path string, r io.Reader, mode os.FileMode) (err error) {
 	return nil
 }
 
+// ReadManifest reads and validates the manifest.json inside the package at
+// pkgPath, without extracting the package. When the archive holds more than
+// one, the last wins, as it does in Extract.
+func ReadManifest(pkgPath string) (Manifest, error) {
+	f, err := os.Open(pkgPath) //nolint:gosec // pkgPath names a caller-chosen plugin package, the whole point
+	if err != nil {
+		return Manifest{}, fmt.Errorf("pkg: open %q: %w", pkgPath, err)
+	}
+	defer f.Close() //nolint:errcheck // read-only handle, nothing to flush
+
+	m, err := ReadManifestFrom(f)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("pkg: %q: %w", pkgPath, err)
+	}
+	return m, nil
+}
+
+// ReadManifestFrom reads and validates the last manifest.json in a package
+// stream, without extracting it. r may contain a plain or gzip-compressed
+// tar archive. It is consumed through the end of the tar.
+func ReadManifestFrom(r io.Reader) (Manifest, error) {
+	r, err := decompressed(r)
+	if err != nil {
+		return Manifest{}, err
+	}
+	var data []byte
+	tr := tar.NewReader(r)
+	for {
+		hdr, nextErr := tr.Next()
+		if errors.Is(nextErr, io.EOF) {
+			break
+		}
+		if nextErr != nil {
+			return Manifest{}, fmt.Errorf("pkg: %w: %w", ErrBadArchive, nextErr)
+		}
+		if hdr.Typeflag != tar.TypeReg || path.Clean(hdr.Name) != ManifestFile {
+			continue
+		}
+		if data, err = io.ReadAll(tr); err != nil { // a manifest is a few hundred bytes
+			return Manifest{}, fmt.Errorf("pkg: %w: %w", ErrBadArchive, err)
+		}
+	}
+	if data == nil {
+		return Manifest{}, ErrManifestMissing
+	}
+	return decodeManifest(data)
+}
+
 // readManifest reads and validates dir's manifest.json.
 func readManifest(dir string) (Manifest, error) {
 	data, err := os.ReadFile(filepath.Join(dir, ManifestFile)) //nolint:gosec // dir is a kevin-managed workspace path, not user input
@@ -442,7 +507,11 @@ func readManifest(dir string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, fmt.Errorf("pkg: read manifest: %w", err)
 	}
+	return decodeManifest(data)
+}
 
+// decodeManifest decodes and validates a manifest.json's content.
+func decodeManifest(data []byte) (Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return Manifest{}, fmt.Errorf("pkg: %w: %w", ErrManifestInvalid, err)
@@ -453,7 +522,7 @@ func readManifest(dir string) (Manifest, error) {
 	if m.Name == "" || m.Version == "" {
 		return Manifest{}, fmt.Errorf("pkg: manifest name and version are required: %w", ErrManifestInvalid)
 	}
-	if _, err := safeJoin(dir, m.Entrypoint); err != nil {
+	if !filepath.IsLocal(m.Entrypoint) {
 		return Manifest{}, fmt.Errorf("pkg: manifest entrypoint: %w", ErrManifestInvalid)
 	}
 	return m, nil
@@ -461,9 +530,10 @@ func readManifest(dir string) (Manifest, error) {
 
 func resultFrom(m Manifest, destDir string) Result {
 	return Result{
-		Name:    m.Name,
-		Version: m.Version,
-		Cmd:     filepath.Join(destDir, m.Entrypoint),
-		Args:    m.Args,
+		Name:     m.Name,
+		Version:  m.Version,
+		Cmd:      filepath.Join(destDir, m.Entrypoint),
+		Args:     m.Args,
+		Platform: m.Platform,
 	}
 }

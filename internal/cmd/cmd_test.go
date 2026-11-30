@@ -529,6 +529,55 @@ func pushRegistry(t *testing.T) string {
 	return strings.TrimPrefix(srv.URL, "https://")
 }
 
+func TestPluginPack(t *testing.T) {
+	t.Run("records --platform", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			platform []string
+			want     pkg.Platform
+			wantOut  string
+		}{
+			{name: "declared", platform: []string{"--platform", "linux/arm64"}, want: pkg.Platform{OS: "linux", Arch: "arm64"}, wantOut: "acme 1.0.0 (linux/arm64) -> "},
+			{name: "omitted", wantOut: "acme 1.0.0 -> "},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				srcDir := t.TempDir()
+				require.NoError(t, os.WriteFile(srcDir+"/acme", []byte("x"), 0o755))
+				outPath := t.TempDir() + "/acme.tar.gz"
+
+				var runErr error
+				out := captureStdout(t, func() {
+					runErr = cmd.Run(t.Context(), append([]string{
+						"plugin", "pack", srcDir, "-o", outPath,
+						"--name", "acme", "--version", "1.0.0", "--entrypoint", "acme",
+					}, tt.platform...))
+				})
+				require.NoError(t, runErr)
+				assert.Contains(t, out, tt.wantOut)
+
+				manifest, err := pkg.ReadManifest(outPath)
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, manifest.Platform)
+			})
+		}
+	})
+
+	t.Run("rejects an unsupported --platform", func(t *testing.T) {
+		srcDir := t.TempDir()
+		require.NoError(t, os.WriteFile(srcDir+"/acme", []byte("x"), 0o755))
+		outPath := filepath.Join(t.TempDir(), "acme.tar.gz")
+
+		err := cmd.Run(t.Context(), []string{
+			"plugin", "pack", srcDir, "-o", outPath,
+			"--name", "acme", "--version", "1.0.0", "--entrypoint", "acme", "--platform", "windows/amd64",
+		})
+
+		require.ErrorIs(t, err, pkg.ErrPlatformInvalid)
+		assert.NoFileExists(t, outPath)
+	})
+}
+
 func TestPluginPush(t *testing.T) {
 	digestLine := regexp.MustCompile(`(?m)^\S+/acme/plugin:v1@sha256:[0-9a-f]{64}$`)
 

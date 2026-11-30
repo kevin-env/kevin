@@ -462,6 +462,7 @@ func pluginPackCommand(opts *options) *cobra.Command {
 		out         string
 		overlay     pkg.Manifest
 		manifestArg []string
+		platform    string
 	)
 
 	cmd := &cobra.Command{
@@ -469,18 +470,30 @@ func pluginPackCommand(opts *options) *cobra.Command {
 		Short: "Build a plugin package (tar.gz) from a directory",
 		Long: "pack builds a plugin package from dir: a manifest.json plus the entrypoint " +
 			"binary and any files it needs alongside it. dir may already hold a " +
-			"manifest.json; --name, --version, --author, --description, --entrypoint, and " +
-			"--args override or fill in its fields, and must fully supply the manifest when " +
-			"dir has none.",
+			"manifest.json; --name, --version, --author, --description, --entrypoint, " +
+			"--platform, and --args override or fill in its fields, and must fully supply the " +
+			"manifest when dir has none. --platform records the os/arch the entrypoint is " +
+			"built for.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.ran = true
 			overlay.Args = manifestArg
+			if platform != "" {
+				parsed, err := pkg.ParsePlatform(platform)
+				if err != nil {
+					return fmt.Errorf("cmd: pack: --platform: %w", err)
+				}
+				overlay.Platform = parsed
+			}
 			manifest, err := pkg.Pack(args[0], out, overlay)
 			if err != nil {
 				return err
 			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s -> %s\n", manifest.Name, manifest.Version, out); err != nil {
+			label := manifest.Name + " " + manifest.Version
+			if !manifest.Platform.IsZero() {
+				label += " (" + manifest.Platform.String() + ")"
+			}
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s -> %s\n", label, out); err != nil {
 				return fmt.Errorf("cmd: pack: %w", err)
 			}
 			return nil
@@ -494,6 +507,7 @@ func pluginPackCommand(opts *options) *cobra.Command {
 	flags.StringVar(&overlay.Description, "description", "", "plugin description (overrides manifest.json)")
 	flags.StringVar(&overlay.Entrypoint, "entrypoint", "", "entrypoint path, relative to dir (overrides manifest.json)")
 	flags.StringSliceVar(&manifestArg, "args", nil, "default arguments for the entrypoint (overrides manifest.json)")
+	flags.StringVar(&platform, "platform", "", "os/arch the entrypoint is built for: linux/amd64, linux/arm64, darwin/amd64 or darwin/arm64 (overrides manifest.json)")
 	_ = cmd.MarkFlagRequired("output") // static flag name, cannot fail
 	return cmd
 }
