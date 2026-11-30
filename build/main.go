@@ -145,9 +145,10 @@ var Build = GnobMakeTarget{
 }
 
 // EchoPluginStageDir holds the staged kevin-plugin-echo entrypoint that
-// PackagePlugin and PublishEchoPlugin both pack. kevin plugin pack tars its
-// whole source directory, so the entrypoint is staged alone rather than
-// packing bin/ itself, which holds every built binary.
+// PackagePlugin packs. kevin plugin pack tars its whole source directory, so
+// the entrypoint is staged alone rather than packing bin/ itself, which
+// holds every built binary. PublishEchoPlugin stages each platform's build
+// the same way, under bin/echo.
 const EchoPluginStageDir = "bin/pkg/echo"
 
 var PackagePlugin = GnobMakeTarget{
@@ -183,18 +184,29 @@ var echoPluginIndexVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(
 // plugin to.
 const EchoPluginOCIRepo = "ghcr.io/kevin-env/kevin/plugin-echo"
 
+// echoPluginPlatforms are the GOOS/GOARCH pairs PublishEchoPlugin builds the
+// echo plugin for: the same ones .goreleaser.yaml builds kevin for.
+var echoPluginPlatforms = [][2]string{
+	{"linux", "amd64"},
+	{"linux", "arm64"},
+	{"darwin", "amd64"},
+	{"darwin", "arm64"},
+}
+
 var PublishEchoPlugin = GnobMakeTarget{
 	Name: "publish-echo-plugin",
 	Desc: "publish a new echo plugin version to the local plugin index",
-	LongDesc: "Usage: `./build/gnob publish-echo-plugin X.Y.Z`. Packages\n" +
-		"bin/kevin-plugin-echo, signs the package with minisign (prompts for\n" +
-		"the key password on stdin), pushes it to " + EchoPluginOCIRepo + ":X.Y.Z\n" +
-		"(reusing docker login ghcr.io credentials, same as kevin plugin\n" +
-		"push), and appends plugins/echo/versions/X.Y.Z.yaml to the index\n" +
-		"repo at $KEVIN_PLUGIN_INDEX_DIR, committing it there. Requires the\n" +
-		"minisign binary on PATH and KEVIN_PLUGIN_INDEX_DIR set to a local\n" +
-		"clone of the index repo with plugins/echo/plugin.yaml already in\n" +
-		"it. Pushing either repo to its remote stays a manual step.",
+	LongDesc: "Usage: `./build/gnob publish-echo-plugin X.Y.Z`. Builds\n" +
+		"kevin-plugin-echo vX.Y.Z for linux and darwin on amd64 and arm64.\n" +
+		"Packs each build and signs all packages with one minisign call,\n" +
+		"prompting for the key password once. Pushes each package to\n" +
+		EchoPluginOCIRepo + ":X.Y.Z-<os>-<arch> using credentials from\n" +
+		"docker login ghcr.io. Publishes the combined X.Y.Z tag with\n" +
+		"kevin plugin manifest create. Adds and commits\n" +
+		"plugins/echo/versions/X.Y.Z.yaml in $KEVIN_PLUGIN_INDEX_DIR.\n" +
+		"Requires minisign on PATH and KEVIN_PLUGIN_INDEX_DIR set to a\n" +
+		"local clone of the index repo with plugins/echo/plugin.yaml\n" +
+		"already in it. Pushing either repo to its remote stays manual.",
 	Body: func(ctx context.Context, mf *GnobMakefile) error {
 		args := mf.TargetArgs()
 		if len(args) != 1 || !echoPluginIndexVersionPattern.MatchString(args[0]) {
@@ -218,27 +230,30 @@ var PublishEchoPlugin = GnobMakeTarget{
 		if err := mf.Depend(ctx, "build"); err != nil {
 			return err
 		}
-		if err := stageFile("bin/kevin-plugin-echo", filepath.Join(EchoPluginStageDir, "kevin-plugin-echo")); err != nil {
-			return err
+
+		tarPaths := make([]string, 0, len(echoPluginPlatforms))
+		for _, p := range echoPluginPlatforms {
+			tarPath, err := packEchoPlugin(ctx, version, p[0], p[1])
+			if err != nil {
+				return err
+			}
+			tarPaths = append(tarPaths, tarPath)
 		}
 
-		tarPath := filepath.Join("bin", "kevin-plugin-echo-"+version+".tar.gz")
-		if err := run(ctx, nil, "bin/kevin", "plugin", "pack", EchoPluginStageDir,
-			"-o", tarPath,
-			"--name", "echo",
-			"--version", version,
-			"--description", "Example Plugin 'echo'",
-			"--entrypoint", "kevin-plugin-echo",
-		); err != nil {
-			return err
-		}
-
-		if err := run(ctx, cmd.WithStdin(os.Stdin), "minisign", "-Sm", tarPath); err != nil {
-			return fmt.Errorf("publish-echo-plugin: sign %s: %w", tarPath, err)
+		if err := run(ctx, cmd.WithStdin(os.Stdin), "minisign", append([]string{"-Sm"}, tarPaths...)...); err != nil {
+			return fmt.Errorf("publish-echo-plugin: sign %s: %w", strings.Join(tarPaths, " "), err)
 		}
 
 		ociRef := EchoPluginOCIRepo + ":" + version
-		if err := run(ctx, nil, "bin/kevin", "plugin", "push", tarPath, ociRef); err != nil {
+		sources := make([]string, 0, len(echoPluginPlatforms))
+		for i, p := range echoPluginPlatforms {
+			source := ociRef + "-" + p[0] + "-" + p[1]
+			if err := run(ctx, nil, "bin/kevin", "plugin", "push", tarPaths[i], source); err != nil {
+				return err
+			}
+			sources = append(sources, source)
+		}
+		if err := run(ctx, nil, "bin/kevin", append([]string{"plugin", "manifest", "create", ociRef}, sources...)...); err != nil {
 			return err
 		}
 
@@ -259,6 +274,55 @@ var PublishEchoPlugin = GnobMakeTarget{
 			"oci", ociRef, "index", indexDir)
 		return nil
 	},
+}
+
+// packEchoPlugin cross-compiles kevin-plugin-echo for goos/goarch into its
+// own staging directory under bin/echo, packs it as an echo package for
+// that platform, and returns the package's path. Any signature left beside
+// a package of the same name by an earlier run is removed, since push would
+// publish it.
+func packEchoPlugin(ctx context.Context, version, goos, goarch string) (string, error) {
+	stageDir := filepath.Join("bin", "echo", goos+"_"+goarch)
+	if err := os.RemoveAll(stageDir); err != nil {
+		return "", fmt.Errorf("publish-echo-plugin: clear %s: %w", stageDir, err)
+	}
+	if err := os.MkdirAll(stageDir, 0o750); err != nil {
+		return "", fmt.Errorf("publish-echo-plugin: create %s: %w", stageDir, err)
+	}
+	if err := crossCompile(ctx, goos, goarch, filepath.Join(stageDir, "kevin-plugin-echo"), "./cmd/kevin-plugin-echo",
+		"-trimpath", "-ldflags", "-X main.version=v"+version); err != nil {
+		return "", err
+	}
+
+	tarPath := filepath.Join("bin", "kevin-plugin-echo-"+version+"-"+goos+"_"+goarch+".tar.gz")
+	for _, sibling := range []string{tarPath + ".minisig", tarPath + ".sigstore.json"} {
+		if err := os.Remove(sibling); err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("publish-echo-plugin: remove %s: %w", sibling, err)
+		}
+	}
+	if err := run(ctx, nil, "bin/kevin", "plugin", "pack", stageDir,
+		"-o", tarPath,
+		"--name", "echo",
+		"--version", version,
+		"--description", "Example Plugin 'echo'",
+		"--entrypoint", "kevin-plugin-echo",
+		"--platform", goos+"/"+goarch,
+	); err != nil {
+		return "", err
+	}
+	return tarPath, nil
+}
+
+// crossCompile builds the Go package pkg for goos/goarch, with cgo off, into
+// out. flags go to go build before the package.
+func crossCompile(ctx context.Context, goos, goarch, out, pkg string, flags ...string) error {
+	env := cmd.WithEnvVars(map[string]string{
+		"GOOS":        goos,
+		"GOARCH":      goarch,
+		"CGO_ENABLED": "0",
+	})
+	args := append(append([]string{"build", "-o", out}, flags...), pkg)
+	return run(ctx, env, "go", args...)
 }
 
 // stageFile copies src to dst, creating dst's parent directory as needed and
@@ -310,12 +374,7 @@ var RelayImage = GnobMakeTarget{
 		if err = os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
 			return err
 		}
-		buildEnv := cmd.WithEnvVars(map[string]string{
-			"GOOS":        "linux",
-			"GOARCH":      runtime.GOARCH,
-			"CGO_ENABLED": "0",
-		})
-		if err = run(ctx, buildEnv, "go", "build", "-o", bin, "./cmd/kevin-relay"); err != nil {
+		if err = crossCompile(ctx, "linux", runtime.GOARCH, bin, "./cmd/kevin-relay"); err != nil {
 			return err
 		}
 
