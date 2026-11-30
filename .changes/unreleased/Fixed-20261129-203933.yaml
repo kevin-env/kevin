@@ -1,3 +1,0 @@
-kind: Fixed
-body: Reusing a stopped Kubernetes cluster reports the stopped nodes and how to recover. Before, reuse failed later with an unclear error.
-time: 2026-11-29T20:39:33.922043791-05:00

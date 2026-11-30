@@ -1,3 +1,0 @@
-kind: Fixed
-body: A minikube cluster downloads the Kubernetes files it needs on the host, through the proxy that the kevin process uses. A Kubernetes version that is not cached used to fail on a host that reaches the internet only through a proxy. Clusters that start at the same time used to corrupt the shared minikube cache.
-time: 2026-11-24T10:00:00.000000-08:00

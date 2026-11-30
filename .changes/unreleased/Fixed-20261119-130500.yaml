@@ -1,3 +1,0 @@
-kind: Fixed
-body: 'A k3d cluster starts on rootless Podman. Before, the k3d tools container failed to start with `mkdir /var/run/docker.sock: permission denied`.'
-time: 2026-11-19T13:05:00.000000-08:00

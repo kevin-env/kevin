@@ -1,3 +1,0 @@
-kind: Fixed
-body: 'On Linux with Docker Engine, containers and cluster nodes reach the kevin proxy through the relay. Before, intercepted routes failed with an unexpected EOF and cluster nodes could not pull images because the relay could not reach the proxy.'
-time: 2026-11-13T12:00:00.000000-08:00

@@ -1,3 +1,0 @@
-kind: Fixed
-body: 'A minikube cluster without workers starts on rootless Podman and pulls images through the kevin proxy. Before, startup failed with `PROVIDER_PODMAN_NOT_RUNNING` or the nodes could not reach the proxy.'
-time: 2026-11-23T12:02:00.000000-08:00

@@ -1,3 +1,0 @@
-kind: Fixed
-body: 'A minikube cluster retries creation when a worker is labelled before it registers, and startup checks that every requested node exists. Before, startup could fail or report success with workers missing.'
-time: 2026-11-23T12:03:00.000000-08:00

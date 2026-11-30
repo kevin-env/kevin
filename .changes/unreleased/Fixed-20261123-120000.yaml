@@ -1,3 +1,0 @@
-kind: Fixed
-body: Deleting a minikube cluster removes all its nodes on rootless Podman, and loading an image into a cluster reaches its nodes. If a node is left behind, the delete fails and lists the nodes that remain. A minikube or k3d delete also fails when the cluster's network is still in use. Before, minikube skipped the rootless Podman containers and kevin said the delete had worked, so a failed start left a node, its volume and its network behind.
-time: 2026-11-23T12:00:00.000000-08:00

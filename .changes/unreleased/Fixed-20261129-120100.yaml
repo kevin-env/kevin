@@ -1,3 +1,0 @@
-kind: Fixed
-body: A variable with an open type, such as `[...string]` or a struct that ends in `...`, accepts its default and its `--var` values. Before, kevin rejected a value that added a list element or a field.
-time: 2026-11-29T12:01:00.000000-08:00

@@ -1,3 +1,0 @@
-kind: Fixed
-body: Two kevin processes that start at the same time on a new machine use the same root CA. Before, both could write a root and leave its files incomplete, or a certificate and a key that do not match. If the key of the root does not match its certificate, kevin stops with an error that shows the paths of both files. It does not replace the root, because you may have trusted it. A project CA whose key does not match is replaced.
-time: 2026-11-29T10:00:00.000000-08:00

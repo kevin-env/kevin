@@ -1,3 +1,0 @@
-kind: Fixed
-body: On a host whose only way out is an HTTP proxy, the kevin proxy sends its outbound connections through the proxy that `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` name in the environment of the `kevin` command. Before, it dialed the internet directly. The nodes of a `builtin:kubernetes` cluster could not pull images through it.
-time: 2026-11-19T13:00:00.000000-08:00

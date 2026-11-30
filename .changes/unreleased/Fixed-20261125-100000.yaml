@@ -1,3 +1,0 @@
-kind: Fixed
-body: Two minikube mistakes now fail early with a clear error. A persistent cluster with a different number of nodes than the environment file asks for is not reused as it is, and kevin tells you to tear it down and run again. A cluster with workers on rootless Podman fails before kevin creates anything, and not after a long start in which a worker cannot join.
-time: 2026-11-25T10:00:00.000000-08:00

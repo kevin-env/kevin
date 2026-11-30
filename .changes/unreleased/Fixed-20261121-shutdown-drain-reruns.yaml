@@ -1,3 +1,0 @@
-kind: Fixed
-body: When kevin shuts down, it refuses new reruns and waits for running ones to finish before it removes anything. If the shutdown time runs out first, kevin says that cleanup is incomplete and leaves the resources in place. Before, a rerun could still be creating resources while kevin removed them.
-time: 2026-11-21T11:00:00Z

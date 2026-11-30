@@ -1,3 +1,0 @@
-kind: Added
-body: The console has a Graph tab. It draws each step as a box below the steps it needs, with an arrow from each step to the steps that need it. A step group is one box until you click it. Click a step to open its details.
-time: 2026-11-19T12:01:00.000000-08:00

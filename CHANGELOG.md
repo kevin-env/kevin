@@ -4,7 +4,45 @@ All notable changes to kevin are listed here, newest first. kevin is
 pre-1.0, so any release may contain breaking changes; they are marked
 under Breaking.
 
-## v0.1.1 (2026-10-29)
+## v0.2.0 (2026-11-30)
+
+### Added
+
+- The console has a Graph tab. It draws each step as a box below the steps it needs, with an arrow from each step to the steps that need it. A step group is one box until you click it. Click a step to open its details.
+- kevin supports container engines without IPv6. If creating a dual-stack project network fails, kevin logs a warning and creates an IPv4-only one. `--ipv6 off` or `KEVIN_IPV6=off` skips the IPv6 attempt.
+- Plugin authors can publish one tag for Linux and macOS on amd64 and arm64. Platforms can be built and pushed separately, then combined with `kevin plugin manifest create`. kevin downloads the matching package and rejects a package built for another platform with an error naming both platforms. Before, `kevin plugin push` published only one platform at a time.
+
+### Changed
+
+- The relay container runs with `apparmor=unconfined` so it can capture traffic from privileged cluster nodes. Before, Docker's default AppArmor profile blocked access to the nodes' network namespaces.
+- The console sidebar shows each step as one row with a state dot, a kind icon, its name, and its state. A progress bar, a message, or a failed step's rerun button goes on a second line. A ready step's rerun controls show when you hover over or focus its row. Dependency arrows are on the Graph tab instead of the sidebar.
+
+### Fixed
+
+- On Linux with Docker Engine, containers and cluster nodes reach the kevin proxy through the relay. Before, intercepted routes failed with an unexpected EOF and cluster nodes could not pull images because the relay could not reach the proxy.
+- The `cpus` setting of a `builtin:kubernetes` step with the minikube driver limits every node. Before, minikube skipped the limit on some hosts, such as Debian 13, and only printed a warning.
+- A kubernetes step waits up to three minutes for CoreDNS to roll out, so a cluster on a busy host no longer fails while CoreDNS is still starting.
+- The k3d driver starts a cluster on rootless Docker or Podman. Before, the nodes failed with `open /dev/kmsg: operation not permitted`, so the cluster never became ready. A cluster on a rootful engine is unchanged.
+- On a host whose only way out is an HTTP proxy, the kevin proxy sends its outbound connections through the proxy that `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` name in the environment of the `kevin` command. Before, it dialed the internet directly. The nodes of a `builtin:kubernetes` cluster could not pull images through it.
+- A k3d cluster starts on rootless Podman. Before, the k3d tools container failed to start with `mkdir /var/run/docker.sock: permission denied`.
+- On a host whose only way out is an HTTP proxy, a `builtin:kubernetes` cluster with the minikube driver starts. Before, the nodes could not reach the kevin proxy while minikube waited for the pod network image, and the start timed out. The kevin relay now joins the network of the cluster, at the last usable address of its subnet, before minikube starts.
+- `kubectl` inside a minikube node ignores the `HTTP_PROXY` and `HTTPS_PROXY` variables that a container engine sets in the node. Before, `kubectl` sent its request to the API server through that proxy, which refused it.
+- A `builtin:kubernetes` cluster can pull its startup images through the proxy from the hosts in its own `with.egress` list. Before, kevin allowed those hosts only after the step came up, so the pulls were denied. Plugin authors: the plugin protocol is version 2. A step reports its egress hosts through `Prepare` instead of its `Up` result, so update your plugin to match.
+- When kevin shuts down, it refuses new reruns and waits for running ones to finish before it removes anything. If the shutdown time runs out first, kevin says that cleanup is incomplete and leaves the resources in place. Before, a rerun could still be creating resources while kevin removed them.
+- When a `kind` command fails, the error shows the end of its stderr. Before, a `kind` command that streamed its output showed only the exit status, so a cluster that did not start gave no reason.
+- Deleting a minikube cluster removes all its nodes on rootless Podman, and loading an image into a cluster reaches its nodes. If a node is left behind, the delete fails and lists the nodes that remain. A minikube or k3d delete also fails when the cluster's network is still in use. Before, minikube skipped the rootless Podman containers and kevin said the delete had worked, so a failed start left a node, its volume and its network behind.
+- A minikube cluster without workers starts on rootless Podman and pulls images through the kevin proxy. Before, startup failed with `PROVIDER_PODMAN_NOT_RUNNING` or the nodes could not reach the proxy.
+- A minikube cluster retries creation when a worker is labelled before it registers, and startup checks that every requested node exists. Before, startup could fail or report success with workers missing.
+- A minikube cluster downloads the Kubernetes files it needs on the host, through the proxy that the kevin process uses. A Kubernetes version that is not cached used to fail on a host that reaches the internet only through a proxy. Clusters that start at the same time used to corrupt the shared minikube cache.
+- Two minikube mistakes now fail early with a clear error. A persistent cluster with a different number of nodes than the environment file asks for is not reused as it is, and kevin tells you to tear it down and run again. A cluster with workers on rootless Podman fails before kevin creates anything, and not after a long start in which a worker cannot join.
+- A container whose ports the engine picks can fail to start when another process takes one of those ports at that moment. kevin now removes the failed container and starts it again, up to three attempts in all. A host port that you set yourself is still an error.
+- Two kevin processes that start at the same time on a new machine use the same root CA. Before, both could write a root and leave its files incomplete, or a certificate and a key that do not match. If the key of the root does not match its certificate, kevin stops with an error that shows the paths of both files. It does not replace the root, because you may have trusted it. A project CA whose key does not match is replaced.
+- `kevin teardown` reports skipped steps and still removes other resources when it cannot read a dependency output. It exits with a nonzero status if any steps are skipped. Before, a missing dependency output stopped teardown with a template error.
+- A variable with an open type, such as `[...string]` or a struct that ends in `...`, accepts its default and its `--var` values. Before, kevin rejected a value that added a list element or a field.
+- The relay starts on Podman when `KEVIN_RELAY_UDP_HOST_PORTS` is set. Before, Podman refused the relay's ports with `host and container port ranges have different lengths`.
+- `kevin plugin index install` keeps the file mode of `kevin.cue`. Before, it set the mode to 0600.
+- A struct or list element in a step's `with` block or a plugin's `config` block is checked against the plugin schema when the environment loads, even if every field in it is a `${...}` marker. Before, kevin reported a missing required field or an unknown field in it later, at run time, or not at all.
+- Reusing a stopped Kubernetes cluster reports the stopped nodes and how to recover. Before, reuse failed later with an unclear error.## v0.1.1 (2026-10-29)
 
 ### Added
 

@@ -1,3 +1,0 @@
-kind: Fixed
-body: On a host whose only way out is an HTTP proxy, a `builtin:kubernetes` cluster with the minikube driver starts. Before, the nodes could not reach the kevin proxy while minikube waited for the pod network image, and the start timed out. The kevin relay now joins the network of the cluster, at the last usable address of its subnet, before minikube starts.
-time: 2026-11-20T11:00:00.000000-08:00

@@ -1,3 +1,0 @@
-kind: Fixed
-body: A struct or list element in a step's `with` block or a plugin's `config` block is checked against the plugin schema when the environment loads, even if every field in it is a `${...}` marker. Before, kevin reported a missing required field or an unknown field in it later, at run time, or not at all.
-time: 2026-11-29T14:00:00.000000-08:00

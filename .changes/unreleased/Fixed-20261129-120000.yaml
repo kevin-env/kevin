@@ -1,3 +1,0 @@
-kind: Fixed
-body: '`kevin teardown` reports skipped steps and still removes other resources when it cannot read a dependency output. It exits with a nonzero status if any steps are skipped. Before, a missing dependency output stopped teardown with a template error.'
-time: 2026-11-29T12:00:00.000000-08:00

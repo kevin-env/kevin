@@ -1,3 +1,0 @@
-kind: Changed
-body: 'The relay container runs with `apparmor=unconfined` so it can capture traffic from privileged cluster nodes. Before, Docker''s default AppArmor profile blocked access to the nodes'' network namespaces.'
-time: 2026-11-13T12:01:00.000000-08:00

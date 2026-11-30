@@ -1,3 +1,0 @@
-kind: Added
-body: 'Plugin authors can publish one tag for Linux and macOS on amd64 and arm64. Platforms can be built and pushed separately, then combined with `kevin plugin manifest create`. kevin downloads the matching package and rejects a package built for another platform with an error naming both platforms. Before, `kevin plugin push` published only one platform at a time.'
-time: 2026-11-29T23:00:00.000000-05:00

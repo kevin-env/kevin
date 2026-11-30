@@ -1,3 +1,0 @@
-kind: Fixed
-body: When a `kind` command fails, the error shows the end of its stderr. Before, a `kind` command that streamed its output showed only the exit status, so a cluster that did not start gave no reason.
-time: 2026-11-21T12:00:00Z
