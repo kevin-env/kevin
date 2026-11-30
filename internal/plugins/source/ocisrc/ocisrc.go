@@ -1,6 +1,6 @@
 // Package ocisrc fetches a kevin plugin package from an OCI registry into a
 // local, content-addressed cache, ready for pkg.Extract, and
-// pushes one built by internal/pkg.Pack to a registry.
+// pushes packages built by internal/pkg.Pack to a registry.
 package ocisrc
 
 import (
@@ -24,6 +24,7 @@ import (
 	specs "github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
+	"github.com/kevin-env/kevin/internal/plugins/pkg"
 	"github.com/kevin-env/kevin/internal/plugins/source/cache"
 	"github.com/kevin-env/kevin/internal/plugins/source/transport"
 )
@@ -71,8 +72,8 @@ type PushResult struct {
 	// Digest is the digest of the package manifest ("sha256:<hex>").
 	Digest string
 
-	// Signatures holds the digest of each signature manifest that was
-	// published, in the order of the sibling files pushed.
+	// Signatures holds the digest of each signature manifest published,
+	// in sibling file order.
 	Signatures []string
 }
 
@@ -90,26 +91,22 @@ var signatureSiblings = []signatureSibling{
 	{suffix: ".sigstore.json", mediaType: SigstoreSignatureMediaType},
 }
 
-// PushPackage builds a single-layer OCI manifest around tarPath's content -
-// the same tar (optionally gzip) format pkg.Extract expects - and
-// pushes it to ref (e.g. "ghcr.io/acme/plugin:v1"), tagged. It then
-// publishes whichever of tarPath+".minisig" and tarPath+".sigstore.json"
-// exist as the package's detached signature. The fallback tag both schemes
-// publish to holds one manifest per digest, so pushing both for the same
-// package leaves only the last one live. Signing is opt-in: with no sibling
-// file the result has no Signatures.
+// PushPackage publishes tarPath as a single-layer OCI artifact at ref,
+// which must name a tag. Its manifest.json is validated before any upload.
+// When the package declares a platform, the OCI config records its OS and
+// architecture so [CreateManifest] can discover it without downloading the
+// package. A package without a platform can still be pushed and fetched.
 //
-// PushPackage returns what it published before a failure along with the
-// error.
+// Any tarPath+".minisig" or tarPath+".sigstore.json" sibling is published as
+// the package's detached signature, keyed by the tar layer's digest. Both
+// schemes share one fallback tag, so if both exist only the last remains.
+// Signing stays opt-in. The result reports what was published before an
+// error, including a package whose signature upload failed.
 func PushPackage(ctx context.Context, ref, tarPath string) (PushResult, error) {
-	r, err := ociref.Parse(ref)
+	r, err := taggedReference(ref)
 	if err != nil {
-		return PushResult{}, fmt.Errorf("ocisrc: %q: %w: %w", ref, ErrBadReference, err)
+		return PushResult{}, err
 	}
-	if r.Tag == "" {
-		return PushResult{}, fmt.Errorf("ocisrc: %q: %w: needs a tag", ref, ErrBadReference)
-	}
-
 	reg, err := newRegistry(r.Host, ErrPush)
 	if err != nil {
 		return PushResult{}, err
@@ -117,25 +114,78 @@ func PushPackage(ctx context.Context, ref, tarPath string) (PushResult, error) {
 	return pushPackage(ctx, reg, r, tarPath)
 }
 
+// taggedReference parses a destination that must be a tag, not a digest.
+func taggedReference(ref string) (ociref.Reference, error) {
+	r, err := ociref.Parse(ref)
+	if err != nil {
+		return ociref.Reference{}, fmt.Errorf("ocisrc: %q: %w: %w", ref, ErrBadReference, err)
+	}
+	if r.Tag == "" || r.Digest != "" {
+		return ociref.Reference{}, fmt.Errorf("ocisrc: %q: %w: needs a tag without a digest", ref, ErrBadReference)
+	}
+	return r, nil
+}
+
 // pushPackage does the push work against reg.
 func pushPackage(ctx context.Context, reg ociregistry.Interface, r ociref.Reference, tarPath string) (PushResult, error) {
+	f, err := os.Open(tarPath) //nolint:gosec // caller-chosen package to publish
+	if err != nil {
+		return PushResult{}, fmt.Errorf("ocisrc: open %q: %w", tarPath, err)
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	// Keep the same handle for metadata and upload: replacing the pathname
+	// during config upload must not substitute another platform's tar.
+	manifest, err := pkg.ReadManifestFrom(f)
+	if err != nil {
+		return PushResult{}, fmt.Errorf("ocisrc: read package manifest: %w", err)
+	}
 	siblings, err := foundSignatureSiblings(tarPath)
 	if err != nil {
 		return PushResult{}, err
 	}
-	digest, err := push(ctx, reg, r, tarPath)
+	config, err := pushPlatformConfig(ctx, reg, r.Repository, manifest.Platform)
 	if err != nil {
 		return PushResult{}, err
 	}
-	result := PushResult{Digest: digest}
+	layer, err := pushFileLayer(ctx, reg, r.Repository, f, MediaType)
+	if err != nil {
+		return PushResult{}, err
+	}
+	desc, err := pushArtifactManifest(ctx, reg, r.Repository, r.Tag, layer, config, MediaType)
+	if err != nil {
+		return PushResult{}, err
+	}
+	result := PushResult{Digest: desc.Digest.String()}
 	for _, sib := range siblings {
-		sigDigest, err := pushSignature(ctx, reg, r, tarPath+sib.suffix, sib.mediaType)
+		sig, err := pushSignature(ctx, reg, r.Repository, layer.Digest, tarPath+sib.suffix, sib.mediaType)
 		if err != nil {
 			return result, err
 		}
-		result.Signatures = append(result.Signatures, sigDigest)
+		result.Signatures = append(result.Signatures, sig.Digest.String())
 	}
 	return result, nil
+}
+
+// pushPlatformConfig records the package platform using the OCI image
+// config's standard OS and architecture fields. Untyped packages retain
+// the empty-config convention used for signature artifacts.
+func pushPlatformConfig(ctx context.Context, reg ociregistry.Interface, repo string, platform pkg.Platform) (ocispec.Descriptor, error) {
+	if platform.IsZero() {
+		return ocispec.DescriptorEmptyJSON, nil
+	}
+	config := ocispec.Image{
+		Platform: ocispec.Platform{OS: platform.OS, Architecture: platform.Arch},
+		RootFS:   ocispec.RootFS{Type: "layers", DiffIDs: []digest.Digest{}},
+	}
+	data, err := json.Marshal(config)
+	if err != nil {
+		return ocispec.Descriptor{}, fmt.Errorf("ocisrc: encode platform config: %w", err)
+	}
+	desc := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageConfig, Digest: digest.FromBytes(data), Size: int64(len(data))}
+	if _, err = reg.PushBlob(ctx, repo, desc, bytes.NewReader(data)); err != nil {
+		return ocispec.Descriptor{}, fmt.Errorf("ocisrc: push platform config: %w: %w", ErrPush, err)
+	}
+	return desc, nil
 }
 
 // foundSignatureSiblings reports which of signatureSiblings has a file
@@ -154,40 +204,37 @@ func foundSignatureSiblings(tarPath string) ([]signatureSibling, error) {
 	return found, nil
 }
 
-// push does the hash/push-blob/push-manifest work against reg.
-func push(ctx context.Context, reg ociregistry.Interface, r ociref.Reference, tarPath string) (string, error) {
-	layer, err := pushBlobLayer(ctx, reg, r.Repository, tarPath, MediaType)
-	if err != nil {
-		return "", err
-	}
-	return pushArtifactManifest(ctx, reg, r.Repository, r.Tag, layer, MediaType)
-}
-
-// pushArtifactManifest pushes a single-layer OCI artifact manifest - no real
-// config, the spec's own empty-config convention, since a kevin plugin
-// package or signature has nothing to put there - tagged tag, and returns
-// the pushed manifest's digest.
-func pushArtifactManifest(ctx context.Context, reg ociregistry.Interface, repo, tag string, layer ocispec.Descriptor, artifactType string) (string, error) {
-	if _, err := reg.PushBlob(ctx, repo, ocispec.DescriptorEmptyJSON, bytes.NewReader(ocispec.DescriptorEmptyJSON.Data)); err != nil {
-		return "", fmt.Errorf("ocisrc: push config: %w: %w", ErrPush, err)
+// pushArtifactManifest pushes a single-layer OCI artifact manifest with
+// config, tagged tag, and returns its descriptor. An empty config is
+// uploaded here; any other config must already exist in repo.
+func pushArtifactManifest(ctx context.Context, reg ociregistry.Interface, repo, tag string, layer, config ocispec.Descriptor, artifactType string) (ocispec.Descriptor, error) {
+	if config.Digest == ocispec.DescriptorEmptyJSON.Digest {
+		if _, err := reg.PushBlob(ctx, repo, config, bytes.NewReader(config.Data)); err != nil {
+			return ocispec.Descriptor{}, fmt.Errorf("ocisrc: push config: %w: %w", ErrPush, err)
+		}
 	}
 
 	m := ocispec.Manifest{
 		Versioned:    specs.Versioned{SchemaVersion: 2},
 		MediaType:    ocispec.MediaTypeImageManifest,
 		ArtifactType: artifactType,
-		Config:       ocispec.DescriptorEmptyJSON,
+		Config:       config,
 		Layers:       []ocispec.Descriptor{layer},
 	}
 	data, err := json.Marshal(m)
 	if err != nil {
-		return "", fmt.Errorf("ocisrc: encode manifest: %w", err)
+		return ocispec.Descriptor{}, fmt.Errorf("ocisrc: encode manifest: %w", err)
 	}
 	desc, err := reg.PushManifest(ctx, repo, tag, data, ocispec.MediaTypeImageManifest)
 	if err != nil {
-		return "", fmt.Errorf("ocisrc: push manifest: %w: %w", ErrPush, err)
+		return ocispec.Descriptor{}, fmt.Errorf("ocisrc: push manifest: %w: %w", ErrPush, err)
 	}
-	return desc.Digest.String(), nil
+	return ocispec.Descriptor{
+		MediaType:    ocispec.MediaTypeImageManifest,
+		ArtifactType: artifactType,
+		Digest:       desc.Digest,
+		Size:         int64(len(data)),
+	}, nil
 }
 
 // pushBlobLayer pushes path's content as a layer blob with mediaType and
@@ -199,13 +246,22 @@ func pushBlobLayer(ctx context.Context, reg ociregistry.Interface, repo, path, m
 	}
 	defer f.Close() //nolint:errcheck // read-only handle, nothing to flush
 
+	return pushFileLayer(ctx, reg, repo, f, mediaType)
+}
+
+// pushFileLayer hashes and uploads f from its beginning. The caller retains
+// ownership of f.
+func pushFileLayer(ctx context.Context, reg ociregistry.Interface, repo string, f *os.File, mediaType string) (ocispec.Descriptor, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return ocispec.Descriptor{}, fmt.Errorf("ocisrc: seek %q: %w", f.Name(), err)
+	}
 	h := sha256.New()
 	size, err := io.Copy(h, f)
 	if err != nil {
-		return ocispec.Descriptor{}, fmt.Errorf("ocisrc: hash %q: %w", path, err)
+		return ocispec.Descriptor{}, fmt.Errorf("ocisrc: hash %q: %w", f.Name(), err)
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
-		return ocispec.Descriptor{}, fmt.Errorf("ocisrc: seek %q: %w", path, err)
+		return ocispec.Descriptor{}, fmt.Errorf("ocisrc: seek %q: %w", f.Name(), err)
 	}
 
 	desc := ocispec.Descriptor{
@@ -302,26 +358,17 @@ func signatureLayer(m ocispec.Manifest, mediaType string) (ocispec.Descriptor, e
 	return m.Layers[0], nil
 }
 
-// pushSignature does the resolve/hash/push-blob/push-manifest work against
-// reg.
-func pushSignature(ctx context.Context, reg ociregistry.Interface, r ociref.Reference, sigPath, mediaType string) (string, error) {
-	// The fallback tag must carry the same digest Fetch resolves and
-	// reports - the package layer's digest, not the manifest's - so
-	// resolve the package exactly as Fetch does.
-	manifest, err := resolveManifest(ctx, reg, r)
+// pushSignature pushes sigPath as the detached signature of the package
+// layer pkgDigest, at the fallback tag FetchSignature resolves. pkgDigest is
+// the layer digest Fetch reports, not the manifest's.
+func pushSignature(ctx context.Context, reg ociregistry.Interface, repo string, pkgDigest digest.Digest, sigPath, mediaType string) (ocispec.Descriptor, error) {
+	// The digest comes from the upload itself: resolving the destination
+	// tag would pick this host's entry out of an index.
+	layer, err := pushBlobLayer(ctx, reg, repo, sigPath, mediaType)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrPush, err)
+		return ocispec.Descriptor{}, err
 	}
-	pkgLayer, err := packageLayer(manifest)
-	if err != nil {
-		return "", err
-	}
-
-	layer, err := pushBlobLayer(ctx, reg, r.Repository, sigPath, mediaType)
-	if err != nil {
-		return "", err
-	}
-	return pushArtifactManifest(ctx, reg, r.Repository, signatureTag(pkgLayer.Digest), layer, mediaType)
+	return pushArtifactManifest(ctx, reg, repo, signatureTag(pkgDigest), layer, ocispec.DescriptorEmptyJSON, mediaType)
 }
 
 // newRegistry builds an authenticated client for host, reusing whatever

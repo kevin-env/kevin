@@ -92,8 +92,7 @@ func TestOCISourceSignature(t *testing.T) {
 			require.NoError(t, os.WriteFile(caPath, caPEM, 0o600))
 			t.Setenv("KEVIN_PLUGIN_CA_FILE", caPath)
 
-			path := filepath.Join(t.TempDir(), "pkg.tar")
-			require.NoError(t, os.WriteFile(path, []byte("package bytes"), 0o600))
+			path := writePackage(t, t.TempDir(), nil)
 			require.NoError(t, os.WriteFile(path+tt.suffix, []byte(tt.data), 0o600))
 			ref := strings.TrimPrefix(srv.URL, "https://") + "/acme/plugin:v1"
 			_, err := ocisrc.PushPackage(t.Context(), ref, path)

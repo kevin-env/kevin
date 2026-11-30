@@ -13,6 +13,8 @@ Packages, publishes, finds, and trusts plugins. See [Third-party plugins]({{< re
 
 Creates a plugin package (`.tar.gz`) from the files in `dir`, and writes its `manifest.json`. If `dir` has a `manifest.json`, the flags replace its fields. If it has none, the flags must supply every field.
 
+`--platform` records the platform that the entrypoint is built for: `linux/amd64`, `linux/arm64`, `darwin/amd64` or `darwin/arm64`. It is optional. kevin refuses to start a package built for a platform other than the host's.
+
 ```sh
 kevin plugin pack ./my-plugin -o my-plugin.tar.gz
 ```
@@ -21,10 +23,24 @@ kevin plugin pack ./my-plugin -o my-plugin.tar.gz
 
 ## `kevin plugin push <tar.gz> <oci-ref>`
 
-Uploads a plugin package to an OCI registry, with the credentials from `docker login`. If `<tar.gz>.minisig` or `<tar.gz>.sigstore.json` exists, `push` uploads it too. The registry keeps one signature for each package, so push only one of them.
+Uploads one plugin package to a tagged OCI reference, with the credentials from `docker login`. If `<tar.gz>.minisig` or `<tar.gz>.sigstore.json` exists, `push` uploads it too. The registry keeps one signature for each package, so if both exist, only the one pushed last remains.
+
+A platform declared by `pack --platform` is also recorded in the OCI config. Packages without a platform can be pushed and fetched, but cannot be used by `manifest create`.
 
 ```sh
-kevin plugin push my-plugin.tar.gz ghcr.io/acme/plugin:v1
+kevin plugin push my-plugin-linux_amd64.tar.gz ghcr.io/acme/plugin:v1-linux-amd64
+```
+
+## `kevin plugin manifest create <oci-ref> <source-ref>...`
+
+Publishes a multi-platform OCI image index directly to the `<oci-ref>` tag. It creates no local manifest state. Each source must be an already-pushed package tag or digest in the same registry and repository as `<oci-ref>`, not another index. Sources must have distinct supported platforms in their OCI configs, as written by `plugin push` for packages packed with `--platform`.
+
+Source tags are resolved to digests, and platforms are read from the OCI configs without downloading the packages. All sources are checked before the destination tag changes. Signatures remain keyed to each package's tar digest. kevin fetches the package for its own platform through the index.
+
+```sh
+kevin plugin manifest create ghcr.io/acme/plugin:v1 \
+  ghcr.io/acme/plugin:v1-linux-amd64 \
+  ghcr.io/acme/plugin:v1-darwin-arm64
 ```
 
 ## `kevin plugin trust`

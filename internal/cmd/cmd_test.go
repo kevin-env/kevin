@@ -583,8 +583,7 @@ func TestPluginPush(t *testing.T) {
 
 	t.Run("prints the digest and how to sign a package that has no signature", func(t *testing.T) {
 		ref := pushRegistry(t) + "/acme/plugin:v1"
-		tarPath := filepath.Join(t.TempDir(), "pkg.tar")
-		require.NoError(t, os.WriteFile(tarPath, []byte("package bytes"), 0o600))
+		tarPath := platformPackage(t, "linux/amd64")
 
 		var runErr error
 		out := captureStdout(t, func() {
@@ -599,8 +598,7 @@ func TestPluginPush(t *testing.T) {
 
 	t.Run("prints the digest of each signature that sits beside the package", func(t *testing.T) {
 		ref := pushRegistry(t) + "/acme/plugin:v1"
-		tarPath := filepath.Join(t.TempDir(), "pkg.tar")
-		require.NoError(t, os.WriteFile(tarPath, []byte("package bytes"), 0o600))
+		tarPath := platformPackage(t, "linux/amd64")
 		require.NoError(t, os.WriteFile(tarPath+".minisig", []byte("minisign signature"), 0o600))
 
 		var runErr error
@@ -613,6 +611,26 @@ func TestPluginPush(t *testing.T) {
 		assert.Regexp(t, `(?m)^\S+@sha256:[0-9a-f]{64} \(signature\)$`, out)
 		assert.NotContains(t, out, "no signature found")
 	})
+
+	t.Run("rejects several tar arguments", func(t *testing.T) {
+		err := cmd.Run(t.Context(), []string{"plugin", "push", "one.tar", "two.tar", "registry.example.com/acme/plugin:v1"})
+		var cmdErr *cmd.CommandError
+		require.ErrorAs(t, err, &cmdErr)
+	})
+}
+
+// platformPackage packs a package built for platform ("<os>/<arch>") and
+// returns its path.
+func platformPackage(t *testing.T, platform string) string {
+	t.Helper()
+	p, err := pkg.ParsePlatform(platform)
+	require.NoError(t, err)
+	srcDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "acme"), []byte("acme for "+platform), 0o755))
+	outPath := filepath.Join(t.TempDir(), "acme.tar.gz")
+	_, err = pkg.Pack(srcDir, outPath, pkg.Manifest{Name: "acme", Version: "1.0.0", Entrypoint: "acme", Platform: p})
+	require.NoError(t, err)
+	return outPath
 }
 
 func TestRunCommand(t *testing.T) {

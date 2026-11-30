@@ -10,7 +10,7 @@ A plugin is a program that kevin runs on your machine. kevin has three ways to d
 
 ## Checksums and digests
 
-A `checksum` on a `file` or `http` entry, or a digest in an `oci` reference, pins the exact bytes of one package. Nothing else can match. The cost is that every new release needs an edit to `kevin.cue`.
+A `checksum` on a `file` or `http` entry pins the exact bytes of one package. An `oci` digest pins either one package manifest or a multi-platform image index. An index digest fixes the set of packages while preserving host-platform selection, so different hosts can fetch different packages from the same pinned index. Every new release needs an edit to `kevin.cue`.
 
 ## Signatures
 

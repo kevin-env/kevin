@@ -103,7 +103,7 @@ Do this when an `oci:` or `http:` source uses a certificate that your system doe
    export KEVIN_PLUGIN_CA_FILE=$PWD/registry-ca.pem
    ```
 
-kevin trusts the certificates in the file in addition to your system roots. This applies to `kevin run`, `kevin plugin push`, and any other command that fetches a package. It does not apply to `cosign` when it verifies a sigstore signature.
+kevin trusts the certificates in the file in addition to your system roots. This applies to `kevin run`, `kevin plugin push`, `kevin plugin manifest create`, and any other command that fetches a package. It does not apply to `cosign` when it verifies a sigstore signature.
 
 ## Use the plugin
 

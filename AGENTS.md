@@ -395,8 +395,14 @@ verify-blob` (`internal/command/cosign`, see ADR-0007), gated by a second
 local trust store (`~/.kevin/trusted-identities`, `kevin plugin trust
 add-identity`/`remove-identity`) since an inline `identity`/`issuer` in
 `kevin.cue` alone isn't a trust boundary. `kevin plugin pack` builds a
-package from a directory and `kevin plugin push` publishes one (plus its
-`.minisig`/`.sigstore.json` sibling, if present) to an OCI registry. Every
+package from a directory (`--platform` records its `os/arch` in
+`manifest.json`, and `load` refuses one built for a platform other than
+the host's). `kevin plugin push` publishes one package plus its signature
+sibling to an OCI registry, recording its platform in the OCI config.
+`kevin plugin manifest create` composes already-pushed tags or digests
+from that same repository into one OCI image index. It discovers platforms
+from configs, pins child digests and writes the index only after checking
+all sources, with no local manifest state or package downloads. Every
 plugin fetch and signature verification - both schemes - runs in
 `load.Load` before `startProxy` (`internal/engine`'s `Run`),
 so it's unproxied host traffic, out of scope for `proxy: egress: deny`. An

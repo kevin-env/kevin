@@ -65,6 +65,66 @@ kevin plugin push ./dist/kevin-plugin-echo.tar.gz ghcr.io/acme/kevin-plugin-echo
 
 To publish over HTTP, put the signature file at the archive's URL with the signature suffix added, for example `https://example.com/echo.tar.gz` and `https://example.com/echo.tar.gz.minisig`.
 
+## Publish for several platforms
+
+To serve several platforms from one OCI reference, push one package for each platform, then publish an index over those tags.
+
+1. Build the binary for each platform, each into its own directory:
+
+   ```sh
+   for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+     GOOS=${p%/*} GOARCH=${p#*/} CGO_ENABLED=0 \
+       go build -o ./dist/${p%/*}_${p#*/}/kevin-plugin-echo .
+   done
+   ```
+
+2. Pack each build with `--platform`, set to its `<GOOS>/<GOARCH>` pair. kevin runs on `linux/amd64`, `linux/arm64`, `darwin/amd64` and `darwin/arm64`, so those are the platforms a package can name:
+
+   ```sh
+   for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+     d=${p%/*}_${p#*/}
+     kevin plugin pack ./dist/$d \
+       -o ./dist/kevin-plugin-echo-$d.tar.gz \
+       --name echo --version 1.0.0 --entrypoint kevin-plugin-echo \
+       --platform $p
+   done
+   ```
+
+3. Sign every package. `minisign` signs several files in one call:
+
+   ```sh
+   minisign -Sm ./dist/kevin-plugin-echo-*.tar.gz
+   ```
+
+   For sigstore, run `cosign sign-blob` for each package, as in [Sign the package](#sign-the-package).
+
+4. Push each package to its own tag in the same OCI repository:
+
+   ```sh
+   for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+     d=${p%/*}_${p#*/}
+     tag=${p%/*}-${p#*/}
+     kevin plugin push ./dist/kevin-plugin-echo-$d.tar.gz \
+       ghcr.io/acme/kevin-plugin-echo:v1-$tag
+   done
+   ```
+
+   You can run each platform's build, pack, sign and push in a separate CI job. Wait for every job to succeed before the next step.
+
+5. Publish one multi-platform tag from the pushed tags:
+
+   ```sh
+   kevin plugin manifest create ghcr.io/acme/kevin-plugin-echo:v1 \
+     ghcr.io/acme/kevin-plugin-echo:v1-linux-amd64 \
+     ghcr.io/acme/kevin-plugin-echo:v1-linux-arm64 \
+     ghcr.io/acme/kevin-plugin-echo:v1-darwin-amd64 \
+     ghcr.io/acme/kevin-plugin-echo:v1-darwin-arm64
+   ```
+
+   The command publishes the index directly and prints its digest on a line marked `(index)`. It leaves no local manifest to push later. You can also give source digests instead of tags. Every source must be in the destination repository and name a different platform.
+
+   Use the combined tag in your plugin's index entry. kevin fetches the package for the host's platform and verifies that package's signature. On a host with no matching package, the fetch fails and lists the platforms that the reference has.
+
 ## List the plugin in an index
 
 1. In the index repository, add `plugins/<name>/plugin.yaml` if the plugin is new:

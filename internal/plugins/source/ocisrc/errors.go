@@ -30,4 +30,8 @@ const (
 	// ErrPush reports that the registry refused, or could not be reached
 	// for, a blob or manifest push.
 	ErrPush = Error("ocisrc: could not push to the registry")
+
+	// ErrManifestSources reports sources that cannot form a plugin image
+	// index: none, a different repository, or missing or duplicate platforms.
+	ErrManifestSources = Error("ocisrc: invalid sources for plugin manifest")
 )

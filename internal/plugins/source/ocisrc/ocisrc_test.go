@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kevin-env/kevin/internal/plugins/pkg"
 	"github.com/kevin-env/kevin/internal/plugins/source/cache"
 )
 
@@ -226,66 +227,6 @@ func TestFetch(t *testing.T) {
 	})
 }
 
-func TestPush(t *testing.T) {
-	t.Run("pushes a layer, config and manifest that Fetch can then resolve", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		reg := ocimem.New()
-
-		dir := t.TempDir()
-		content := []byte("plugin package bytes")
-		tarPath := filepath.Join(dir, "pkg.tar.gz")
-		require.NoError(t, os.WriteFile(tarPath, content, 0o600))
-
-		manifestDigest, err := push(t.Context(), reg, ociref.Reference{Repository: testRepo, Tag: "v1"}, tarPath)
-		require.NoError(t, err)
-		assert.NotEmpty(t, manifestDigest)
-
-		entry, err := fetch(t.Context(), reg, ociref.Reference{Repository: testRepo, Tag: "v1"})
-		pkgPath, fetchedDigest := entry.Path, entry.Digest
-		require.NoError(t, err)
-		assert.Equal(t, digest.FromBytes(content).String(), fetchedDigest, "Fetch must resolve the same layer bytes Push uploaded")
-		data, err := os.ReadFile(pkgPath)
-		require.NoError(t, err)
-		assert.Equal(t, "plugin package bytes", string(data))
-	})
-
-	t.Run("rejects a reference with no tag", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		dir := t.TempDir()
-		tarPath := filepath.Join(dir, "pkg.tar.gz")
-		require.NoError(t, os.WriteFile(tarPath, []byte("x"), 0o600))
-
-		_, err := PushPackage(t.Context(), "registry.example.com/acme/plugin", tarPath)
-		require.ErrorIs(t, err, ErrBadReference)
-	})
-
-	t.Run("rejects a bad reference", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		_, err := PushPackage(t.Context(), "not a valid ref!!", "irrelevant")
-		require.ErrorIs(t, err, ErrBadReference)
-	})
-
-	t.Run("reports a registry that refuses the layer push", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		dir := t.TempDir()
-		tarPath := filepath.Join(dir, "pkg.tar.gz")
-		require.NoError(t, os.WriteFile(tarPath, []byte("x"), 0o600))
-
-		_, err := push(t.Context(), refusingBlobRegistry{ocimem.New()}, ociref.Reference{Repository: testRepo, Tag: "v1"}, tarPath)
-		require.ErrorIs(t, err, ErrPush)
-	})
-
-	t.Run("reports a registry that refuses the manifest push", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
-		dir := t.TempDir()
-		tarPath := filepath.Join(dir, "pkg.tar.gz")
-		require.NoError(t, os.WriteFile(tarPath, []byte("x"), 0o600))
-
-		_, err := push(t.Context(), refusingManifestRegistry{ocimem.New()}, ociref.Reference{Repository: testRepo, Tag: "v1"}, tarPath)
-		require.ErrorIs(t, err, ErrPush)
-	})
-}
-
 func TestFetchSignature(t *testing.T) {
 	t.Run("fetches the signature published at the fallback tag", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
@@ -343,14 +284,13 @@ func TestPushSignature(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		reg := ocimem.New()
 		pkgLayer := pushLayer(t, reg, []byte("plugin package bytes"))
-		pushManifest(t, reg, "v1", pkgLayer)
 
 		dir := t.TempDir()
 		sigContent := []byte("untrusted comment: test\nsignature bytes\n")
 		sigPath := filepath.Join(dir, "pkg.tar.gz.minisig")
 		require.NoError(t, os.WriteFile(sigPath, sigContent, 0o600))
 
-		_, err := pushSignature(t.Context(), reg, ociref.Reference{Repository: testRepo, Tag: "v1"}, sigPath, SignatureMediaType)
+		_, err := pushSignature(t.Context(), reg, testRepo, pkgLayer.Digest, sigPath, SignatureMediaType)
 		require.NoError(t, err)
 
 		got, err := fetchSignature(t.Context(), reg, ociref.Reference{Repository: testRepo}, pkgLayer.Digest, SignatureMediaType)
@@ -358,13 +298,13 @@ func TestPushSignature(t *testing.T) {
 		assert.Equal(t, sigContent, got)
 	})
 
-	t.Run("reports a package tag the registry cannot resolve", func(t *testing.T) {
+	t.Run("reports a registry that refuses the signature push", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		dir := t.TempDir()
 		sigPath := filepath.Join(dir, "pkg.tar.gz.minisig")
 		require.NoError(t, os.WriteFile(sigPath, []byte("x"), 0o600))
 
-		_, err := pushSignature(t.Context(), ocimem.New(), ociref.Reference{Repository: testRepo, Tag: "v1"}, sigPath, SignatureMediaType)
+		_, err := pushSignature(t.Context(), refusingManifestRegistry{ocimem.New()}, testRepo, digest.FromBytes([]byte("pkg")), sigPath, SignatureMediaType)
 		require.ErrorIs(t, err, ErrPush)
 	})
 }
@@ -435,12 +375,11 @@ func TestPublicAPIAgainstALocalRegistry(t *testing.T) {
 	host := strings.TrimPrefix(srv.URL, "https://")
 	ref := host + "/" + testRepo + ":v1"
 
-	dir := t.TempDir()
-	content := []byte("plugin package bytes")
-	tarPath := filepath.Join(dir, "pkg.tar.gz")
-	require.NoError(t, os.WriteFile(tarPath, content, 0o600))
+	tarPath := platformPackage(t, pkg.Platform{}, "")
+	content, err := os.ReadFile(tarPath)
+	require.NoError(t, err)
 	sigContent := []byte("untrusted comment: test\nsignature bytes\n")
-	sigPath := filepath.Join(dir, "pkg.tar.gz.minisig")
+	sigPath := tarPath + ".minisig"
 	require.NoError(t, os.WriteFile(sigPath, sigContent, 0o600))
 
 	pushed, err := PushPackage(t.Context(), ref, tarPath)
@@ -462,43 +401,124 @@ func TestPublicAPIAgainstALocalRegistry(t *testing.T) {
 
 func TestPushPackage(t *testing.T) {
 	ref := ociref.Reference{Repository: testRepo, Tag: "v1"}
-	writeTar := func(t *testing.T) string {
-		t.Helper()
-		tarPath := filepath.Join(t.TempDir(), "pkg.tar.gz")
-		require.NoError(t, os.WriteFile(tarPath, []byte("plugin package bytes"), 0o600))
-		return tarPath
-	}
-
-	t.Run("pushes the package alone when no signature file exists", func(t *testing.T) {
-		got, err := pushPackage(t.Context(), ocimem.New(), ref, writeTar(t))
-
+	t.Run("untyped package round trips without an index", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		reg := ocimem.New()
+		tarPath := platformPackage(t, pkg.Platform{}, "")
+		got, err := pushPackage(t.Context(), reg, ref, tarPath)
 		require.NoError(t, err)
 		assert.NotEmpty(t, got.Digest)
 		assert.Empty(t, got.Signatures)
+		entry, err := fetch(t.Context(), reg, ref)
+		require.NoError(t, err)
+		content, err := os.ReadFile(tarPath)
+		require.NoError(t, err)
+		assert.Equal(t, digest.FromBytes(content).String(), entry.Digest)
 	})
 
-	t.Run("publishes each sibling signature after the package", func(t *testing.T) {
-		tarPath := writeTar(t)
-		require.NoError(t, os.WriteFile(tarPath+".minisig", []byte("sig"), 0o600))
+	t.Run("publishes both signature siblings", func(t *testing.T) {
+		tarPath := platformPackage(t, pkg.Platform{}, "sig")
 		require.NoError(t, os.WriteFile(tarPath+".sigstore.json", []byte("{}"), 0o600))
-
 		got, err := pushPackage(t.Context(), ocimem.New(), ref, tarPath)
-
 		require.NoError(t, err)
 		assert.Len(t, got.Signatures, 2)
 	})
 
-	t.Run("reports the package it pushed when a signature fails", func(t *testing.T) {
-		tarPath := writeTar(t)
-		// A directory where the signature file should be fails the read after
-		// the package push has succeeded.
+	t.Run("reports the package when a signature fails", func(t *testing.T) {
+		tarPath := platformPackage(t, pkg.Platform{}, "")
 		require.NoError(t, os.Mkdir(tarPath+".minisig", 0o750))
-
 		got, err := pushPackage(t.Context(), ocimem.New(), ref, tarPath)
-
 		require.Error(t, err)
 		assert.NotEmpty(t, got.Digest)
 	})
+
+	t.Run("rejects bad destinations", func(t *testing.T) {
+		for _, ref := range []string{"not a valid ref!!", "registry.example.com/acme/plugin"} {
+			_, err := PushPackage(t.Context(), ref, "irrelevant")
+			require.ErrorIs(t, err, ErrBadReference)
+		}
+	})
+
+	t.Run("reports registry failures", func(t *testing.T) {
+		tests := []struct {
+			name string
+			reg  ociregistry.Interface
+		}{
+			{name: "config", reg: refusingBlobRegistry{ocimem.New()}},
+			{name: "manifest", reg: refusingManifestRegistry{ocimem.New()}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				_, err := pushPackage(t.Context(), tt.reg, ref, platformPackage(t, pkg.HostPlatform(), ""))
+				require.ErrorIs(t, err, ErrPush)
+			})
+		}
+	})
+
+	t.Run("keeps package bytes consistent when the pathname is replaced", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		tarPath := platformPackage(t, pkg.HostPlatform(), "")
+		original, err := os.ReadFile(tarPath)
+		require.NoError(t, err)
+		replacement := platformPackage(t, otherPlatform(), "")
+		reg := replacingPackageRegistry{Interface: ocimem.New(), path: tarPath, replacement: replacement}
+		_, err = pushPackage(t.Context(), reg, ref, tarPath)
+		require.NoError(t, err)
+
+		desc, err := manifestDescriptor(t.Context(), reg, ref)
+		require.NoError(t, err)
+		assert.Equal(t, pkg.HostPlatform().OS, desc.Platform.OS)
+		assert.Equal(t, pkg.HostPlatform().Arch, desc.Platform.Architecture)
+		entry, err := fetch(t.Context(), reg, ref)
+		require.NoError(t, err)
+		data, err := os.ReadFile(entry.Path)
+		require.NoError(t, err)
+		assert.Equal(t, original, data, "the uploaded bytes must come from the original handle")
+	})
+
+	t.Run("layer upload failure leaves the old tag", func(t *testing.T) {
+		mem := ocimem.New()
+		before := pushManifest(t, mem, "v1", pushLayer(t, mem, []byte("previous package")))
+		got, err := pushPackage(t.Context(), refusingLayerRegistry{mem}, ref, platformPackage(t, pkg.HostPlatform(), ""))
+		require.ErrorIs(t, err, ErrPush)
+		assert.Empty(t, got.Digest)
+		after, err := mem.ResolveTag(t.Context(), testRepo, "v1")
+		require.NoError(t, err)
+		assert.Equal(t, before.Digest, after.Digest)
+	})
+
+	t.Run("validates before any upload", func(t *testing.T) {
+		tarPath := filepath.Join(t.TempDir(), "bad.tar")
+		require.NoError(t, os.WriteFile(tarPath, []byte("not a tar"), 0o600))
+		reg := &recordingRegistry{Interface: ocimem.New()}
+		_, err := pushPackage(t.Context(), reg, ref, tarPath)
+		require.Error(t, err)
+		assert.Empty(t, reg.writes)
+	})
+}
+
+// replacingPackageRegistry atomically replaces the tar pathname during
+// config upload, after package metadata has been read.
+type replacingPackageRegistry struct {
+	ociregistry.Interface
+
+	path        string
+	replacement string
+}
+
+func (r replacingPackageRegistry) PushBlob(ctx context.Context, repo string, desc ociregistry.Descriptor, rd io.Reader) (ociregistry.Descriptor, error) {
+	if desc.MediaType == ocispec.MediaTypeImageConfig {
+		if err := os.Rename(r.replacement, r.path); err != nil {
+			return ociregistry.Descriptor{}, err
+		}
+	}
+	return r.Interface.PushBlob(ctx, repo, desc, rd)
+}
+
+type refusingLayerRegistry struct{ ociregistry.Interface }
+
+func (refusingLayerRegistry) PushBlobChunked(context.Context, string, int) (ociregistry.BlobWriter, error) { //nolint:ireturn // implementing ociregistry.Interface's fixed method signature
+	return nil, errors.New("layer push refused")
 }
 
 func TestFoundSignatureSiblings(t *testing.T) {

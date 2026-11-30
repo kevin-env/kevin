@@ -6,12 +6,16 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"cuelabs.dev/go/oci/ociregistry/ocimem"
+	"cuelabs.dev/go/oci/ociregistry/ociserver"
 	"github.com/jedisct1/go-minisign"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -390,6 +394,7 @@ func TestResolveSpec(t *testing.T) {
 	t.Run("signed via a local file", testResolveSpecSignedFile)
 	t.Run("signed via HTTP", testResolveSpecSignedHTTP)
 	t.Run("sigstore-signed via a local file", testResolveSpecSigstoreFile)
+	t.Run("signed via an OCI image index", testResolveSpecSignedOCIIndex)
 }
 
 func testResolveSpecSignedFile(t *testing.T) {
@@ -586,4 +591,35 @@ func testResolveSpecSignedHTTP(t *testing.T) {
 		_, err = resolveSpec(t.Context(), "acme", t.TempDir(), specs, command.Default)
 		require.ErrorIs(t, err, cosign.ErrCosignNotFound)
 	})
+}
+
+func testResolveSpecSignedOCIIndex(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	srv := httptest.NewTLSServer(ociserver.New(ocimem.New(), nil))
+	t.Cleanup(srv.Close)
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	require.NoError(t, os.WriteFile(caPath, caPEM, 0o600))
+	t.Setenv("KEVIN_PLUGIN_CA_FILE", caPath)
+	ref := strings.TrimPrefix(srv.URL, "https://") + "/acme/plugin:v1"
+
+	k := newSigningKey(t)
+	k.trust(t)
+	hostTar := writePackage(t, t.TempDir(), func(m *pkg.Manifest) { m.Platform = pkg.HostPlatform() })
+	otherTar := writePackage(t, t.TempDir(), func(m *pkg.Manifest) { m.Platform = otherPlatform() })
+	k.signFile(t, hostTar)
+	k.signFile(t, otherTar)
+	_, err := ocisrc.PushPackage(t.Context(), ref+"-other", otherTar)
+	require.NoError(t, err)
+	_, err = ocisrc.PushPackage(t.Context(), ref+"-host", hostTar)
+	require.NoError(t, err)
+	_, err = ocisrc.CreateManifest(t.Context(), ref, []string{ref + "-other", ref + "-host"})
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	specs := map[string]config.PluginSpec{"acme": {OCI: ref, Signing: &config.SigningSpec{Scheme: config.SigningSchemeMinisign}}}
+	spec, err := resolveSpec(t.Context(), "acme", dir, specs, command.Default)
+	require.NoError(t, err, "the host's package and its own signature must verify through the index")
+	assert.Equal(t, filepath.Join(dir, statedir.WorkspaceDir, pluginPkgDir, "acme", "acme-plugin"), spec.Cmd)
 }

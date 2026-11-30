@@ -429,7 +429,7 @@ func pluginCommand(opts *options) *cobra.Command {
 		Use:   "plugin",
 		Short: "Work with the plugins that ship inside kevin",
 	}
-	cmd.AddCommand(pluginRunCommand(opts), pluginListCommand(opts), pluginPackCommand(opts), pluginPushCommand(opts), pluginTrustCommand(opts),
+	cmd.AddCommand(pluginRunCommand(opts), pluginListCommand(opts), pluginPackCommand(opts), pluginPushCommand(opts), pluginManifestCommand(opts), pluginTrustCommand(opts),
 		pluginIndexCommand(opts), pluginSearchCommand(opts))
 	return cmd
 }
@@ -469,11 +469,11 @@ func pluginPackCommand(opts *options) *cobra.Command {
 		Use:   "pack <dir>",
 		Short: "Build a plugin package (tar.gz) from a directory",
 		Long: "pack builds a plugin package from dir: a manifest.json plus the entrypoint " +
-			"binary and any files it needs alongside it. dir may already hold a " +
-			"manifest.json; --name, --version, --author, --description, --entrypoint, " +
-			"--platform, and --args override or fill in its fields, and must fully supply the " +
-			"manifest when dir has none. --platform records the os/arch the entrypoint is " +
-			"built for, and kevin refuses to launch the package on any other platform.",
+			"binary and any files it needs alongside it. dir may already contain manifest.json. " +
+			"The --name, --version, --author, --description, --entrypoint, --platform, and --args " +
+			"flags replace or fill in its fields. If dir has no manifest.json, supply all required " +
+			"fields with flags. --platform records the os/arch the entrypoint is built for. " +
+			"kevin refuses to start the package on any other platform.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.ran = true
@@ -512,22 +512,20 @@ func pluginPackCommand(opts *options) *cobra.Command {
 	return cmd
 }
 
-// pluginPushCommand pushes a plugin package built by pack to an OCI
-// registry, for distribution via a kevin.cue plugins: entry's oci: source.
+// pluginPushCommand pushes a plugin package built by pack to an OCI registry.
 func pluginPushCommand(opts *options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "push <tar.gz> <oci-ref>",
 		Short: "Push a plugin package to an OCI registry",
-		Long: "push uploads the plugin package at tar.gz to oci-ref (e.g. " +
-			"ghcr.io/acme/plugin:v1), reusing whatever credentials docker login already wrote. " +
-			"If tar.gz.minisig or tar.gz.sigstore.json exists, push uploads whichever it finds too, " +
-			"for consumers with a matching signing: scheme and the signer trusted " +
-			"(see kevin plugin trust). The fallback tag holds one signature per digest, so " +
-			"pushing both schemes for the same package leaves only the one pushed last.",
+		Long: "push uploads a plugin package to a tagged OCI reference, reusing credentials " +
+			"from docker login. A declared --platform is recorded in the OCI config so " +
+			"plugin manifest create can compose independently pushed packages. " +
+			"If tar.gz.minisig or tar.gz.sigstore.json exists, push uploads it too. " +
+			"Both schemes share one signature tag, so if both exist only the last remains.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.ran = true
-			ref, tarPath := args[1], args[0]
+			tarPath, ref := args[0], args[1]
 			result, err := ocisrc.PushPackage(cmd.Context(), ref, tarPath)
 			w := cmd.OutOrStdout()
 			if result.Digest != "" {
@@ -535,8 +533,8 @@ func pluginPushCommand(opts *options) *cobra.Command {
 					return fmt.Errorf("cmd: push: %w", werr)
 				}
 			}
-			for _, sigDigest := range result.Signatures {
-				if _, werr := fmt.Fprintf(w, "%s@%s (signature)\n", ref, sigDigest); werr != nil {
+			for _, sig := range result.Signatures {
+				if _, werr := fmt.Fprintf(w, "%s@%s (signature)\n", ref, sig); werr != nil {
 					return fmt.Errorf("cmd: push: %w", werr)
 				}
 			}
