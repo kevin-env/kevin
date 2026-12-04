@@ -5,14 +5,17 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kevin-env/kevin/internal/run/session"
 )
 
 // Graph tab geometry, in SVG user units (CSS pixels at 1x).
 const (
-	graphNodeW  = 150 // a step's box width
-	graphNodeH  = 40  // a step's box height
+	graphNodeW  = 180 // every box's width, unless some step's text needs more
+	graphNodeH  = 54  // a step's box height: two label lines above the state
+	graphLines  = 2   // the most lines a box's label takes
+	graphLineH  = 14  // the distance between two label lines
 	graphDummyW = 12  // the slot a long edge takes as it passes through a row
 	graphColGap = 20  // horizontal space between two boxes in one row
 	graphRowGap = 48  // vertical space between rows, where edges turn
@@ -21,7 +24,7 @@ const (
 	graphInset  = 12  // left inset of a box's text and icons, clear of its stripe
 	graphIconW  = 18  // the room an icon before a box's label takes, gap included
 	graphCharW  = 7.2 // the advance of one character of a box's 12px monospace label
-	graphSubN   = 13  // characters of the second line that fit beside the state
+	graphSubN   = 17  // characters that fit beside the state at graphNodeW
 	graphSweeps = 4   // ordering passes, alternating down and up
 )
 
@@ -37,13 +40,16 @@ type graphLayout struct {
 }
 
 // graphNode is one box: a step, or a collapsed group standing in for its
-// members. X and Y are its top-left corner.
+// members. X and Y are its top-left corner, W its width.
 type graphNode struct {
 	Step session.Step
-	// Sub is the box's second line, beside the state: a collapsed group's
-	// ready count, an expanded member's group, or "".
+	// Lines is the step's label, wrapped to fit the box.
+	Lines []string
+	// Sub is the text beside the state: a collapsed group's ready count, an
+	// expanded member's group, or "".
 	Sub  string
 	X, Y int
+	W    int
 }
 
 // graphEdge is one dependency: From must be ready before To starts. Path
@@ -88,6 +94,7 @@ type graphBuilder struct {
 	byName  map[string]session.Step
 	members map[string][]session.Step // group name -> its members, in order
 	open    map[string]bool
+	nodeW   int // every box's width
 
 	ids   []string // visible node ids, real nodes first, then dummies
 	dummy map[string]bool
@@ -120,7 +127,10 @@ func newGraphBuilder(steps []session.Step, open map[string]bool) *graphBuilder {
 			g.members[s.Group] = append(g.members[s.Group], s)
 		}
 	}
+	// Every step counts, drawn or not, so expanding a group does not resize
+	// the boxes.
 	for _, s := range steps {
+		g.nodeW = max(g.nodeW, boxWidth(s, g.sub(s)))
 		if g.visible(s) {
 			g.ids = append(g.ids, s.Name)
 		}
@@ -377,7 +387,7 @@ func (g *graphBuilder) width(id string) float64 {
 	if g.dummy[id] {
 		return graphDummyW
 	}
-	return graphNodeW
+	return float64(g.nodeW)
 }
 
 // alignLayer moves each box in row r toward the mean center of its
@@ -432,7 +442,10 @@ func (g *graphBuilder) result() graphLayout {
 			continue
 		}
 		s := g.byName[id]
-		out.Nodes = append(out.Nodes, graphNode{Step: s, Sub: g.sub(s), X: int(g.x[id]), Y: int(g.y(id))})
+		out.Nodes = append(out.Nodes, graphNode{
+			Step: s, Lines: wrapLabel(s.Label, labelChars(s, g.nodeW)), Sub: g.sub(s),
+			X: int(g.x[id]), Y: int(g.y(id)), W: g.nodeW,
+		})
 	}
 	for _, e := range g.edges {
 		out.Edges = append(out.Edges, graphEdge{
@@ -448,9 +461,9 @@ func (g *graphBuilder) y(id string) float64 {
 	return float64(graphPad + g.ranks[id]*(graphNodeH+graphRowGap))
 }
 
-// sub is a box's second line: a collapsed group's ready count, the label
-// of an expanded member's group, or else nothing - the kind icon beside
-// the name already says what the step is.
+// sub is the text beside a box's state: a collapsed group's ready count,
+// the label of an expanded member's group, or else nothing - the kind icon
+// beside the name already says what the step is.
 func (g *graphBuilder) sub(s session.Step) string {
 	if grp, ok := g.byName[s.Group]; ok && s.Group != "" {
 		return "in " + grp.Label
@@ -475,8 +488,8 @@ func hasPluginIcon(s session.Step) bool {
 }
 
 // graphNameX is where a box's label starts: after whichever of its kind
-// icon and plugin icon it shows, in the sidebar's order. The plugin icon,
-// when shown, sits in the slot just before it.
+// icon and plugin icon it shows, in that order. The plugin icon, when
+// shown, sits in the slot just before it.
 func graphNameX(s session.Step) int {
 	x := graphInset
 	if hasKindIcon(s.Kind) {
@@ -488,10 +501,45 @@ func graphNameX(s session.Step) int {
 	return x
 }
 
-// graphName is a box's label, shortened to fit between its icons and the
-// box's right edge.
-func graphName(s session.Step) string {
-	return graphText(s.Label, int(float64(graphNodeW-8-graphNameX(s))/graphCharW))
+// boxWidth is the width s's box needs: graphNodeW, widened until sub fits
+// beside the state and the label fits on graphLines lines.
+func boxWidth(s session.Step, sub string) int {
+	extra := float64(utf8.RuneCountInString(sub)-graphSubN) * graphCharW
+	w := max(graphNodeW, graphNodeW+int(math.Ceil(extra)))
+	for len(wrapLabel(s.Label, labelChars(s, w))) > graphLines {
+		w += int(math.Ceil(graphCharW))
+	}
+	return w
+}
+
+// labelChars is how many characters of s's label fit on one line of a box
+// of width w.
+func labelChars(s session.Step, w int) int {
+	return int(float64(w-graphNameX(s)-8) / graphCharW)
+}
+
+// wrapLabel breaks label into lines of at most n characters, after a space
+// or a separator where one leaves a remainder that fits the next line, and
+// mid-word where none does.
+func wrapLabel(label string, n int) []string {
+	var lines []string
+	r := []rune(strings.TrimSpace(label))
+	for len(r) > n {
+		cut, next := n, n
+		for i := n; i > 0; i-- {
+			if r[i] == ' ' && len(r)-i-1 <= n {
+				cut, next = i, i+1
+				break
+			}
+			if strings.ContainsRune("-_./", r[i-1]) && len(r)-i <= n {
+				cut, next = i, i
+				break
+			}
+		}
+		lines = append(lines, string(r[:cut]))
+		r = r[next:]
+	}
+	return append(lines, string(r))
 }
 
 // hasKindIcon reports whether kind has an icon of its own, which then
@@ -560,14 +608,4 @@ func toward(c, t [2]float64, d float64) [2]float64 {
 		return c
 	}
 	return [2]float64{c[0] + (t[0]-c[0])*d/l, c[1] + (t[1]-c[1])*d/l}
-}
-
-// graphText shortens s to at most n characters, ending in an ellipsis when
-// it cuts, so a line fits its box.
-func graphText(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
 }

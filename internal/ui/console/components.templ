@@ -664,7 +664,7 @@ templ GraphView(g graphLayout) {
 
 // graphNodeView is one box in the Graph tab: a stripe and state word in
 // the step's state color; its kind icon, plugin icon (none for builtin),
-// and label, in the sidebar's order; and a second line for a group's ready
+// and label on up to two lines; and, beside the state, a group's ready
 // count or an expanded member's group. A group's box has a dashed border
 // and expands on click.
 templ graphNodeView(n graphNode) {
@@ -685,7 +685,7 @@ templ graphNodeView(n graphNode) {
 		} else {
 			<title>{ n.Step.Label } ({ string(n.Step.State) })</title>
 		}
-		<rect class="graph-box" width={ strconv.Itoa(graphNodeW) } height={ strconv.Itoa(graphNodeH) } rx="6"></rect>
+		<rect class="graph-box" width={ strconv.Itoa(n.W) } height={ strconv.Itoa(graphNodeH) } rx="6"></rect>
 		<rect class="graph-stripe" width="3" height={ strconv.Itoa(graphNodeH) } rx="1.5"></rect>
 		if hasKindIcon(n.Step.Kind) {
 			<!-- A nested <svg> ignores a CSS width, so this outer one sizes the
@@ -706,9 +706,11 @@ templ graphNodeView(n graphNode) {
 				</svg>
 			}
 		}
-		<text class="graph-name" x={ strconv.Itoa(graphNameX(n.Step)) } y="17">{ graphName(n.Step) }</text>
-		<text class="graph-sub" x={ strconv.Itoa(graphInset) } y="31">{ graphText(n.Sub, graphSubN) }</text>
-		<text class="graph-state" x={ strconv.Itoa(graphNodeW - 8) } y="31" text-anchor="end">{ string(n.Step.State) }</text>
+		for i, line := range n.Lines {
+			<text class="graph-name" x={ strconv.Itoa(graphNameX(n.Step)) } y={ strconv.Itoa(17 + i*graphLineH) }>{ line }</text>
+		}
+		<text class="graph-sub" x={ strconv.Itoa(graphInset) } y={ strconv.Itoa(graphNodeH - 9) }>{ n.Sub }</text>
+		<text class="graph-state" x={ strconv.Itoa(n.W - 8) } y={ strconv.Itoa(graphNodeH - 9) } text-anchor="end">{ string(n.Step.State) }</text>
 	</g>
 }
 

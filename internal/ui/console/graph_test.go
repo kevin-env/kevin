@@ -32,7 +32,7 @@ func TestLayoutGraph(t *testing.T) {
 				if a.Y != b.Y {
 					continue
 				}
-				gap := max(a.X-b.X, b.X-a.X) - graphNodeW
+				gap := max(a.X-(b.X+b.W), b.X-(a.X+a.W))
 				assert.GreaterOrEqual(t, gap, graphColGap, "%s and %s", a.Step.Name, b.Step.Name)
 			}
 		}
@@ -43,7 +43,7 @@ func TestLayoutGraph(t *testing.T) {
 
 		for _, n := range g.Nodes {
 			assert.GreaterOrEqual(t, n.X, graphPad)
-			assert.LessOrEqual(t, n.X+graphNodeW+graphPad, g.Width)
+			assert.LessOrEqual(t, n.X+n.W+graphPad, g.Width)
 			assert.LessOrEqual(t, n.Y+graphNodeH+graphPad, g.Height)
 		}
 		for _, e := range g.Edges {
@@ -60,7 +60,7 @@ func TestLayoutGraph(t *testing.T) {
 		b, c := node(t, g, "b"), node(t, g, "c")
 		for _, p := range pathPoints(t, edge(t, g, "a", "e").Path) {
 			for _, n := range []graphNode{b, c, node(t, g, "d")} {
-				inside := p[0] > float64(n.X) && p[0] < float64(n.X+graphNodeW) &&
+				inside := p[0] > float64(n.X) && p[0] < float64(n.X+n.W) &&
 					p[1] > float64(n.Y) && p[1] < float64(n.Y+graphNodeH)
 				assert.False(t, inside, "a -> e passes through %s at %v", n.Step.Name, p)
 			}
@@ -72,8 +72,11 @@ func TestLayoutGraph(t *testing.T) {
 
 		a, b := node(t, g, "a"), node(t, g, "b")
 		pts := pathPoints(t, edge(t, g, "a", "b").Path)
-		assert.Equal(t, [2]float64{float64(a.X + graphNodeW/2), float64(a.Y + graphNodeH)}, pts[0])
-		assert.Equal(t, [2]float64{float64(b.X + graphNodeW/2), float64(b.Y)}, pts[len(pts)-1])
+		assert.Greater(t, a.W, graphNodeW, "b's long label widens every box")
+		assert.Equal(t, a.W, b.W)
+		assert.Len(t, b.Lines, graphLines)
+		assert.Equal(t, [2]float64{float64(a.X) + float64(a.W)/2, float64(a.Y + graphNodeH)}, pts[0])
+		assert.Equal(t, [2]float64{float64(b.X) + float64(b.W)/2, float64(b.Y)}, pts[len(pts)-1])
 	})
 
 	t.Run("a collapsed group stands in for its members", func(t *testing.T) {
@@ -131,7 +134,7 @@ func TestLayoutGraph(t *testing.T) {
 func diamond() []session.Step {
 	return []session.Step{
 		{Name: "a", Label: "a"},
-		{Name: "b", Label: "b", Needs: []config.Need{{Step: "a"}}},
+		{Name: "b", Label: strings.Repeat("b", 80), Needs: []config.Need{{Step: "a"}}},
 		{Name: "c", Label: "c", Needs: []config.Need{{Step: "a"}}},
 		{Name: "d", Label: "d", Needs: []config.Need{{Step: "b"}, {Step: "c"}}},
 		{Name: "e", Label: "e", Needs: []config.Need{{Step: "a"}, {Step: "d"}}},
@@ -235,36 +238,59 @@ func TestRoundedPath(t *testing.T) {
 	})
 }
 
-func TestGraphName(t *testing.T) {
-	long := "abcdefghijklmnopqrstuvwxyz"
+func TestBoxWidth(t *testing.T) {
+	long := strings.Repeat("n", 60)
 	tests := []struct {
-		name       string
-		step       session.Step
-		wantIcon   bool
-		wantX      int
-		wantLength int
+		name     string
+		step     session.Step
+		sub      string
+		wantIcon bool
+		wantX    int
+		want     int
 	}{
-		{name: "builtin, no kind", step: session.Step{Label: long, Provider: "builtin"}, wantX: 12, wantLength: 18},
-		{name: "builtin with a kind", step: session.Step{Label: long, Provider: "builtin", Kind: "probe"}, wantX: 30, wantLength: 15},
-		{name: "plugin with an icon", step: session.Step{Label: long, Provider: "acme", Icon: []byte("png")}, wantIcon: true, wantX: 30, wantLength: 15},
-		{name: "plugin without an icon gets the default", step: session.Step{Label: long, Provider: "acme"}, wantIcon: true, wantX: 30, wantLength: 15},
-		{name: "plugin with a kind", step: session.Step{Label: long, Provider: "acme", Kind: "resource"}, wantIcon: true, wantX: 48, wantLength: 13},
-		{name: "group", step: session.Step{Label: long, IsGroup: true}, wantX: 12, wantLength: 18},
+		{name: "short label", step: session.Step{Label: "db", Provider: "builtin"}, wantX: 12, want: graphNodeW},
+		{name: "builtin, no kind", step: session.Step{Label: long, Provider: "builtin"}, wantX: 12, want: 236},
+		{name: "builtin with a kind", step: session.Step{Label: long, Provider: "builtin", Kind: "probe"}, wantX: 30, want: 260},
+		{name: "plugin with an icon", step: session.Step{Label: long, Provider: "acme", Icon: []byte("png")}, wantIcon: true, wantX: 30, want: 260},
+		{name: "plugin without an icon gets the default", step: session.Step{Label: long, Provider: "acme"}, wantIcon: true, wantX: 30, want: 260},
+		{name: "plugin with a kind", step: session.Step{Label: long, Provider: "acme", Kind: "resource"}, wantIcon: true, wantX: 48, want: 276},
+		{name: "group", step: session.Step{Label: long, IsGroup: true}, wantX: 12, want: 236},
+		{name: "long text beside the state", step: session.Step{Label: "db", IsGroup: true}, sub: strings.Repeat("s", 26), wantX: 12, want: 245},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.wantIcon, hasPluginIcon(tt.step))
 			assert.Equal(t, tt.wantX, graphNameX(tt.step))
-			got := []rune(graphName(tt.step))
-			assert.Len(t, got, tt.wantLength)
-			assert.LessOrEqual(t, float64(graphNameX(tt.step))+float64(len(got))*graphCharW, float64(graphNodeW),
-				"the label must end inside the box")
+			assert.Equal(t, tt.want, boxWidth(tt.step, tt.sub))
 		})
 	}
 }
 
-func TestGraphText(t *testing.T) {
-	assert.Equal(t, "short", graphText("short", 6))
-	assert.Equal(t, "abcde", graphText("abcde", 5))
-	assert.Equal(t, "abcd…", graphText("abcdef", 5))
+func TestBoxWidthIsStable(t *testing.T) {
+	steps := grouped()
+	steps[2].Label = strings.Repeat("p", 80)
+
+	closed, open := layoutGraph(steps, nil), layoutGraph(steps, map[string]bool{"db": true})
+
+	assert.Equal(t, node(t, open, "net").W, node(t, closed, "net").W, "expanding a group must not resize the boxes")
+}
+
+func TestWrapLabel(t *testing.T) {
+	tests := []struct {
+		name  string
+		label string
+		want  []string
+	}{
+		{name: "fits", label: "database", want: []string{"database"}},
+		{name: "breaks at a space and drops it", label: "seeded database", want: []string{"seeded", "database"}},
+		{name: "breaks after a separator and keeps it", label: "payments-gateway", want: []string{"payments-", "gateway"}},
+		{name: "breaks mid-word with nowhere better", label: "abcdefghijklm", want: []string{"abcdefghij", "klm"}},
+		{name: "skips a separator that would force a third line", label: "db xxxxxxxxxxxxxxx", want: []string{"db xxxxxxx", "xxxxxxxx"}},
+		{name: "more than two lines", label: "abcdefghijklmnopqrstuvwxy", want: []string{"abcdefghij", "klmnopqrst", "uvwxy"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, wrapLabel(tt.label, 10))
+		})
+	}
 }

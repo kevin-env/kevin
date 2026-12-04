@@ -2758,7 +2758,7 @@ func GraphView(g graphLayout) templ.Component {
 
 // graphNodeView is one box in the Graph tab: a stripe and state word in
 // the step's state color; its kind icon, plugin icon (none for builtin),
-// and label, in the sidebar's order; and a second line for a group's ready
+// and label on up to two lines; and, beside the state, a group's ready
 // count or an expanded member's group. A group's box has a dashed border
 // and expands on click.
 func graphNodeView(n graphNode) templ.Component {
@@ -2939,9 +2939,9 @@ func graphNodeView(n graphNode) templ.Component {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var132 string
-		templ_7745c5c3_Var132, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(graphNodeW))
+		templ_7745c5c3_Var132, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(n.W))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 688, Col: 58}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 688, Col: 51}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var132)
 		if templ_7745c5c3_Err != nil {
@@ -2954,7 +2954,7 @@ func graphNodeView(n graphNode) templ.Component {
 		var templ_7745c5c3_Var133 string
 		templ_7745c5c3_Var133, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(graphNodeH))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 688, Col: 94}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 688, Col: 87}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var133)
 		if templ_7745c5c3_Err != nil {
@@ -3112,85 +3112,130 @@ func graphNodeView(n graphNode) templ.Component {
 				}
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 235, "<text class=\"graph-name\" x=\"")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
+		for i, line := range n.Lines {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 235, "<text class=\"graph-name\" x=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var143 string
+			templ_7745c5c3_Var143, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(graphNameX(n.Step)))
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 710, Col: 64}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var143)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 236, "\" y=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var144 string
+			templ_7745c5c3_Var144, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(17 + i*graphLineH))
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 710, Col: 102}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var144)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 237, "\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var145 string
+			templ_7745c5c3_Var145, templ_7745c5c3_Err = templ.JoinStringErrs(line)
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 710, Col: 111}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var145))
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 238, "</text> ")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
 		}
-		var templ_7745c5c3_Var143 string
-		templ_7745c5c3_Var143, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(graphNameX(n.Step)))
-		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 709, Col: 63}
-		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var143)
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 236, "\" y=\"17\">")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		var templ_7745c5c3_Var144 string
-		templ_7745c5c3_Var144, templ_7745c5c3_Err = templ.JoinStringErrs(graphName(n.Step))
-		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 709, Col: 92}
-		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var144))
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 237, "</text> <text class=\"graph-sub\" x=\"")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		var templ_7745c5c3_Var145 string
-		templ_7745c5c3_Var145, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(graphInset))
-		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 710, Col: 54}
-		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var145)
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 238, "\" y=\"31\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 239, "<text class=\"graph-sub\" x=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var146 string
-		templ_7745c5c3_Var146, templ_7745c5c3_Err = templ.JoinStringErrs(graphText(n.Sub, graphSubN))
+		templ_7745c5c3_Var146, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(graphInset))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 710, Col: 93}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 712, Col: 54}
 		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var146))
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var146)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 239, "</text> <text class=\"graph-state\" x=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 240, "\" y=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var147 string
-		templ_7745c5c3_Var147, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(graphNodeW - 8))
+		templ_7745c5c3_Var147, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(graphNodeH - 9))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 711, Col: 60}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 712, Col: 89}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var147)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 240, "\" y=\"31\" text-anchor=\"end\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 241, "\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var148 string
-		templ_7745c5c3_Var148, templ_7745c5c3_Err = templ.JoinStringErrs(string(n.Step.State))
+		templ_7745c5c3_Var148, templ_7745c5c3_Err = templ.JoinStringErrs(n.Sub)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 711, Col: 110}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 712, Col: 99}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var148))
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 241, "</text></g>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 242, "</text> <text class=\"graph-state\" x=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var149 string
+		templ_7745c5c3_Var149, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(n.W - 8))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 713, Col: 53}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var149)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 243, "\" y=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var150 string
+		templ_7745c5c3_Var150, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.Itoa(graphNodeH - 9))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 713, Col: 88}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var150)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 244, "\" text-anchor=\"end\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var151 string
+		templ_7745c5c3_Var151, templ_7745c5c3_Err = templ.JoinStringErrs(string(n.Step.State))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 713, Col: 131}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var151))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 245, "</text></g>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3215,56 +3260,56 @@ func LogLine(l session.Line) templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var149 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var149 == nil {
-			templ_7745c5c3_Var149 = templ.NopComponent
+		templ_7745c5c3_Var152 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var152 == nil {
+			templ_7745c5c3_Var152 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		var templ_7745c5c3_Var150 = []any{"line", "stream-" + l.Stream}
-		templ_7745c5c3_Err = templ.RenderCSSItems(ctx, templ_7745c5c3_Buffer, templ_7745c5c3_Var150...)
+		var templ_7745c5c3_Var153 = []any{"line", "stream-" + l.Stream}
+		templ_7745c5c3_Err = templ.RenderCSSItems(ctx, templ_7745c5c3_Buffer, templ_7745c5c3_Var153...)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 242, "<div class=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 246, "<div class=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var151 string
-		templ_7745c5c3_Var151, templ_7745c5c3_Err = templ.ResolveAttributeValue(templ.CSSClasses(templ_7745c5c3_Var150).String())
+		var templ_7745c5c3_Var154 string
+		templ_7745c5c3_Var154, templ_7745c5c3_Err = templ.ResolveAttributeValue(templ.CSSClasses(templ_7745c5c3_Var153).String())
 		if templ_7745c5c3_Err != nil {
 			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 1, Col: 0}
 		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var151)
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var154)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 243, "\"><span class=\"step\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 247, "\"><span class=\"step\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var152 string
-		templ_7745c5c3_Var152, templ_7745c5c3_Err = templ.JoinStringErrs(l.Step)
+		var templ_7745c5c3_Var155 string
+		templ_7745c5c3_Var155, templ_7745c5c3_Err = templ.JoinStringErrs(l.Step)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 718, Col: 29}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 720, Col: 29}
 		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var152))
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 244, "</span> <span class=\"text\">")
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var155))
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var153 string
-		templ_7745c5c3_Var153, templ_7745c5c3_Err = templ.JoinStringErrs(l.Text)
-		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 719, Col: 29}
-		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var153))
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 248, "</span> <span class=\"text\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 245, "</span></div>")
+		var templ_7745c5c3_Var156 string
+		templ_7745c5c3_Var156, templ_7745c5c3_Err = templ.JoinStringErrs(l.Text)
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 721, Col: 29}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var156))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 249, "</span></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3289,107 +3334,107 @@ func TrafficRow(r session.Request) templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var154 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var154 == nil {
-			templ_7745c5c3_Var154 = templ.NopComponent
+		templ_7745c5c3_Var157 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var157 == nil {
+			templ_7745c5c3_Var157 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		var templ_7745c5c3_Var155 = []any{statusClass(r.Status), routedClass(r.Routed), templ.KV("denied", r.Denied)}
-		templ_7745c5c3_Err = templ.RenderCSSItems(ctx, templ_7745c5c3_Buffer, templ_7745c5c3_Var155...)
+		var templ_7745c5c3_Var158 = []any{statusClass(r.Status), routedClass(r.Routed), templ.KV("denied", r.Denied)}
+		templ_7745c5c3_Err = templ.RenderCSSItems(ctx, templ_7745c5c3_Buffer, templ_7745c5c3_Var158...)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 246, "<tr class=\"")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		var templ_7745c5c3_Var156 string
-		templ_7745c5c3_Var156, templ_7745c5c3_Err = templ.ResolveAttributeValue(templ.CSSClasses(templ_7745c5c3_Var155).String())
-		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 1, Col: 0}
-		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var156)
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 247, "\"><td>")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		if r.Status > 0 {
-			var templ_7745c5c3_Var157 string
-			templ_7745c5c3_Var157, templ_7745c5c3_Err = templ.JoinStringErrs(strconv.Itoa(r.Status))
-			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 728, Col: 28}
-			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var157))
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-		} else {
-			var templ_7745c5c3_Var158 string
-			templ_7745c5c3_Var158, templ_7745c5c3_Err = templ.JoinStringErrs("-")
-			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 730, Col: 9}
-			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var158))
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 248, "</td><td>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 250, "<tr class=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var159 string
-		templ_7745c5c3_Var159, templ_7745c5c3_Err = templ.JoinStringErrs(r.Method)
+		templ_7745c5c3_Var159, templ_7745c5c3_Err = templ.ResolveAttributeValue(templ.CSSClasses(templ_7745c5c3_Var158).String())
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 733, Col: 16}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 1, Col: 0}
 		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var159))
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 249, "</td><td>")
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var159)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var160 string
-		templ_7745c5c3_Var160, templ_7745c5c3_Err = templ.JoinStringErrs(r.Host)
-		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 734, Col: 14}
-		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var160))
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 251, "\"><td>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 250, "</td><td class=\"path\">")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
+		if r.Status > 0 {
+			var templ_7745c5c3_Var160 string
+			templ_7745c5c3_Var160, templ_7745c5c3_Err = templ.JoinStringErrs(strconv.Itoa(r.Status))
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 730, Col: 28}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var160))
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		} else {
+			var templ_7745c5c3_Var161 string
+			templ_7745c5c3_Var161, templ_7745c5c3_Err = templ.JoinStringErrs("-")
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 732, Col: 9}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var161))
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
 		}
-		var templ_7745c5c3_Var161 string
-		templ_7745c5c3_Var161, templ_7745c5c3_Err = templ.JoinStringErrs(r.Path)
-		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 735, Col: 27}
-		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var161))
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 251, "</td><td>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 252, "</td><td>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var162 string
-		templ_7745c5c3_Var162, templ_7745c5c3_Err = templ.JoinStringErrs(strconv.FormatInt(r.Millis, 10))
+		templ_7745c5c3_Var162, templ_7745c5c3_Err = templ.JoinStringErrs(r.Method)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 736, Col: 39}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 735, Col: 16}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var162))
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 252, "</td></tr>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 253, "</td><td>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var163 string
+		templ_7745c5c3_Var163, templ_7745c5c3_Err = templ.JoinStringErrs(r.Host)
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 736, Col: 14}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var163))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 254, "</td><td class=\"path\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var164 string
+		templ_7745c5c3_Var164, templ_7745c5c3_Err = templ.JoinStringErrs(r.Path)
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 737, Col: 27}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var164))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 255, "</td><td>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var165 string
+		templ_7745c5c3_Var165, templ_7745c5c3_Err = templ.JoinStringErrs(strconv.FormatInt(r.Millis, 10))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 738, Col: 39}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var165))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 256, "</td></tr>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3414,12 +3459,12 @@ func oobLog(l session.Line) templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var163 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var163 == nil {
-			templ_7745c5c3_Var163 = templ.NopComponent
+		templ_7745c5c3_Var166 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var166 == nil {
+			templ_7745c5c3_Var166 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 253, "<hx-partial hx-target=\"#log-all\" hx-swap=\"beforeend\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 257, "<hx-partial hx-target=\"#log-all\" hx-swap=\"beforeend\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3427,7 +3472,7 @@ func oobLog(l session.Line) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 254, "</hx-partial>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 258, "</hx-partial>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3452,25 +3497,25 @@ func oobStepLog(l session.Line) templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var164 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var164 == nil {
-			templ_7745c5c3_Var164 = templ.NopComponent
+		templ_7745c5c3_Var167 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var167 == nil {
+			templ_7745c5c3_Var167 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 255, "<hx-partial hx-target=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 259, "<hx-partial hx-target=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var165 string
-		templ_7745c5c3_Var165, templ_7745c5c3_Err = templ.ResolveAttributeValue("#log-" + l.Step)
+		var templ_7745c5c3_Var168 string
+		templ_7745c5c3_Var168, templ_7745c5c3_Err = templ.ResolveAttributeValue("#log-" + l.Step)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 749, Col: 41}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 751, Col: 41}
 		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var165)
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var168)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 256, "\" hx-swap=\"beforeend\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 260, "\" hx-swap=\"beforeend\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3478,7 +3523,7 @@ func oobStepLog(l session.Line) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 257, "</hx-partial>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 261, "</hx-partial>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3503,12 +3548,12 @@ func oobTraffic(r session.Request) templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var166 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var166 == nil {
-			templ_7745c5c3_Var166 = templ.NopComponent
+		templ_7745c5c3_Var169 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var169 == nil {
+			templ_7745c5c3_Var169 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 258, "<hx-partial hx-target=\"#traffic\" hx-swap=\"afterbegin\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 262, "<hx-partial hx-target=\"#traffic\" hx-swap=\"afterbegin\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3516,7 +3561,7 @@ func oobTraffic(r session.Request) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 259, "</hx-partial>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 263, "</hx-partial>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3540,12 +3585,12 @@ func styles() templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var167 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var167 == nil {
-			templ_7745c5c3_Var167 = templ.NopComponent
+		templ_7745c5c3_Var170 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var170 == nil {
+			templ_7745c5c3_Var170 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 260, "<style>\n\t\t:root {\n\t\t\tcolor-scheme: light dark;\n\t\t\t--bg: #fff; --fg: #111; --muted: #666; --line: #e3e3e3; --pill: #eee; --bar: #f6f8fa;\n\t\t\t--ok: #1a7f37; --warn: #9a6700; --err: #cf222e; --run: #0969da;\n\t\t\t--k-resource: #6639ba; --k-probe: #0f7b6c;\n\t\t\t/* The logo's orange: focus rings only. State colors stay --ok,\n\t\t\t   --warn, --err and --run, so orange never reads as a state. */\n\t\t\t--brand: #e8613f;\n\t\t\t--font-sans: system-ui, -apple-system, \"Segoe UI\", sans-serif;\n\t\t\t/* Spacing scale for repeated margin/padding/gap values. A\n\t\t\t   one-off size (a fixed icon box, a card's max-width) stays\n\t\t\t   a literal - no reuse to name. */\n\t\t\t--sp-1: .15rem; --sp-2: .2rem; --sp-3: .3rem; --sp-4: .4rem;\n\t\t\t--sp-5: .5rem; --sp-6: .6rem; --sp-7: .75rem; --sp-8: 1rem; --sp-9: 1.5rem;\n\t\t\t/* Type scale: same idea for font-size. */\n\t\t\t--text-2xs: .7rem; --text-xs: .75rem; --text-sm: .8rem; --text-md: .85rem;\n\t\t}\n\t\t@media (prefers-color-scheme: dark) {\n\t\t\t:root {\n\t\t\t\t--bg: #0d1117; --fg: #e6edf3; --muted: #8b949e; --line: #30363d; --pill: #21262d; --bar: #161b22;\n\t\t\t\t--ok: #3fb950; --warn: #d29922; --err: #f85149; --run: #58a6ff;\n\t\t\t\t--k-resource: #a371f7; --k-probe: #39c5bf;\n\t\t\t}\n\t\t}\n\t\t* { box-sizing: border-box; }\n\t\t:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }\n\t\t.empty, .empty-inline, .hint, .conn-banner { font-family: var(--font-sans); }\n\t\tbody {\n\t\t\tmargin: 0; padding: var(--sp-9);\n\t\t\tbackground: var(--bg); color: var(--fg);\n\t\t\tfont: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;\n\t\t}\n\t\t/* The negative margin cancels the body padding so the band runs full width. */\n\t\tbody > header {\n\t\t\tdisplay: flex; flex-direction: column; gap: var(--sp-5);\n\t\t\tmargin: calc(-1 * var(--sp-9)) calc(-1 * var(--sp-9)) 0;\n\t\t\tpadding: var(--sp-7) var(--sp-9);\n\t\t\tbackground: var(--bar); border-bottom: 1px solid var(--line);\n\t\t}\n\t\t.brand { display: flex; align-items: center; gap: var(--sp-7); }\n\t\t.logo { display: flex; }\n\t\th1 { font-size: 1.3rem; margin: 0; letter-spacing: .02em; }\n\t\t.header-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4) var(--sp-7); }\n\t\t.header-meta .proj { font-weight: 600; }\n\t\tbody { min-height: 100vh; display: flex; flex-direction: column; }\n\t\tbody > footer {\n\t\t\tmargin-top: auto; padding-top: var(--sp-9);\n\t\t\tcolor: var(--muted); font-size: var(--text-2xs); text-align: right;\n\t\t}\n\t\th2 { font-size: var(--text-sm); text-transform: uppercase; letter-spacing: .08em;\n\t\t     color: var(--muted); margin: 0 0 var(--sp-7); font-weight: 600; }\n\t\t.header-chips { display: flex; gap: var(--sp-4); flex-wrap: wrap; }\n\t\t.header-chips .chip {\n\t\t\tdisplay: inline-flex; align-items: center; gap: var(--sp-2);\n\t\t\tborder: 1px solid var(--line); border-radius: 999px; padding: var(--sp-1) var(--sp-4);\n\t\t\tfont-size: var(--text-2xs); color: var(--muted);\n\t\t}\n\t\t.header-chips .chip b { color: var(--fg); font-weight: 600; }\n\t\t.conn-banner {\n\t\t\tbackground: var(--err); color: #fff; font-weight: 600;\n\t\t\tpadding: var(--sp-5) var(--sp-8); border-radius: 6px; margin: var(--sp-9) 0;\n\t\t}\n\t\ttable { width: 100%; border-collapse: collapse; }\n\t\tth { text-align: left; font-weight: 600; color: var(--muted);\n\t\t     font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .06em; }\n\t\tth, td { padding: var(--sp-3) var(--sp-6) var(--sp-3) 0; border-bottom: 1px solid var(--line); }\n\t\ttd.path { color: var(--muted); }\n\t\t.pill { padding: .05rem var(--sp-5); border-radius: 999px; background: var(--pill); }\n\t\t.bar { height: 4px; background: var(--pill); border-radius: 2px; margin: var(--sp-3) 0; overflow: hidden; }\n\t\t.bar-hidden { display: none; }\n\t\t.bar-fill { height: 100%; background: var(--run); transition: width .3s linear; }\n\t\t.state-running .pill, .state-running .status-text { color: var(--run); }\n\t\t.state-ready .pill, .state-ready .status-text { color: var(--ok); }\n\t\t.state-failed .pill, .state-failed .status-text { color: var(--err); }\n\t\t.state-removing .pill, .state-removing .status-text,\n\t\t.state-removed .pill, .state-removed .status-text { color: var(--muted); }\n\t\t.state-skipped .pill, .state-skipped .status-text { color: var(--warn); }\n\t\t/* A ready row's rerun controls sit over its state text, hidden\n\t\t   until the row is hovered or holds focus. opacity, not display: a\n\t\t   hidden control must stay reachable by Tab, and pointer-events:\n\t\t   none keeps a click on the state text from rerunning by accident.\n\t\t   .row-actions (not .split-controls) is the menu's positioning\n\t\t   parent, since .split-controls clips its button pair with\n\t\t   \"overflow: hidden\". */\n\t\t.row-actions {\n\t\t\tposition: absolute; right: 0; top: 50%; transform: translateY(-50%);\n\t\t\tdisplay: inline-flex; background: var(--bar); opacity: 0; pointer-events: none;\n\t\t}\n\t\t#sidebar li.row:hover .row-actions, #sidebar li.row:focus-within .row-actions,\n\t\t#sidebar li.row:has(.rerun-menu-toggle:checked) .row-actions { opacity: 1; pointer-events: auto; z-index: 1; }\n\t\t/* No hover on a touch screen: show the controls in place of the\n\t\t   state word instead. */\n\t\t@media (hover: none) {\n\t\t\t.row-actions { position: static; transform: none; opacity: 1; pointer-events: auto; }\n\t\t\t#sidebar li.state-ready .row-end .status-text { display: none; }\n\t\t}\n\t\t.split-controls { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }\n\t\t.split-btn {\n\t\t\tborder: none; background: none; color: var(--muted); cursor: pointer; font: inherit;\n\t\t\tfont-size: var(--text-2xs); padding: var(--sp-1) var(--sp-3); white-space: nowrap;\n\t\t}\n\t\t.split-btn:hover { color: var(--run); background: var(--pill); }\n\t\t.rerun-failed {\n\t\t\tjustify-self: start; margin-top: var(--sp-2); cursor: pointer; font: inherit; font-size: var(--text-2xs);\n\t\t\tborder: 1px solid var(--line); border-radius: 6px; background: none; color: var(--err);\n\t\t\tpadding: var(--sp-1) var(--sp-4); white-space: nowrap;\n\t\t}\n\t\t.rerun-failed:hover { background: var(--pill); }\n\t\t.split-caret {\n\t\t\tborder-left: 1px solid var(--line); color: var(--muted); cursor: pointer;\n\t\t\tdisplay: flex; align-items: center; padding: var(--sp-1) var(--sp-3);\n\t\t}\n\t\t.split-caret:hover { color: var(--fg); background: var(--pill); }\n\t\t.rerun-menu-toggle { position: absolute; opacity: 0; pointer-events: none; }\n\t\t.rerun-menu {\n\t\t\tdisplay: none; position: absolute; top: 100%; right: 0; margin-top: var(--sp-1); z-index: 1;\n\t\t\tflex-direction: column; min-width: 9rem; background: var(--bg); color: var(--fg);\n\t\t\tborder: 1px solid var(--line); border-radius: 6px; padding: var(--sp-2);\n\t\t}\n\t\t.rerun-menu-toggle:checked ~ .rerun-menu { display: flex; }\n\t\t.row-actions:has(.rerun-menu-toggle:focus-visible) .split-caret { outline: 2px solid var(--brand); outline-offset: -2px; }\n\t\t.rerun-menu button {\n\t\t\tborder: none; background: none; color: var(--fg); text-align: left; cursor: pointer; font: inherit;\n\t\t\tfont-size: var(--text-2xs); padding: var(--sp-2) var(--sp-3); border-radius: 4px;\n\t\t}\n\t\t.rerun-menu button:hover { background: var(--pill); }\n\t\t.rerun-menu button.cascade { color: var(--warn); }\n\t\t.kind-resource { color: var(--k-resource); }\n\t\t.kind-action { color: var(--warn); }\n\t\t.kind-probe { color: var(--k-probe); }\n\t\t.badge-idempotent { color: var(--ok); font-size: var(--text-md); margin: 0 var(--sp-3); cursor: default; }\n\t\t.badge-cross-scope { color: var(--muted); font-size: var(--text-md); cursor: default; }\n\t\t.scroll { max-height: 22rem; overflow-y: auto; border: 1px solid var(--line);\n\t\t          border-radius: 6px; padding: var(--sp-5); }\n\t\t.line { display: flex; gap: var(--sp-7); white-space: pre-wrap; word-break: break-word; }\n\t\t.line .step { color: var(--muted); min-width: 6rem; }\n\t\t/* Only \"All\" mixes steps, so only there does the name earn its\n\t\t   column - a single step's own log panel would repeat the same\n\t\t   name on every line, for width the panel needs more now that\n\t\t   .log-steps sits beside it. */\n\t\t.logpanel:not(#log-all) .line .step { display: none; }\n\t\t.stream-stderr .text { color: var(--warn); }\n\t\t.status-2 td:first-child { color: var(--ok); }\n\t\t.status-4 td:first-child, .status-5 td:first-child { color: var(--err); }\n\t\t.direct td { opacity: .65; }\n\t\t.denied td { color: var(--err); opacity: 1; }\n\t\ta { color: var(--run); }\n\n\t\t/* Layout: a sidebar of steps beside a tabbed main area. */\n\t\t.layout { display: flex; align-items: flex-start; gap: var(--sp-9); margin-top: var(--sp-9); }\n\t\t#sidebar { flex: 0 0 18rem; min-width: 0; }\n\t\t#sidebar ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }\n\t\t/* A row: state dot, kind icon, plugin icon, then the name and its end\n\t\t   (badges, state, rerun controls). The end shares the name's line\n\t\t   when both fit, else it goes under it, against the right edge. A\n\t\t   bar, message, or failed rerun button goes below. Each icon gets its\n\t\t   own column, empty when a step has none, so every name starts at the\n\t\t   same x; the plugin column exists only when some step has a plugin\n\t\t   icon. The dot and icons line up with the name's first line. */\n\t\t#sidebar li.row {\n\t\t\tdisplay: grid; grid-template-columns: .9rem 1rem minmax(0, 1fr); align-items: start;\n\t\t\tcolumn-gap: var(--sp-4); padding: var(--sp-2) var(--sp-4); border-radius: 4px;\n\t\t}\n\t\t#sidebar li.row:hover, #sidebar li.row:focus-within { background: var(--bar); }\n\t\t#sidebar li.row > .bar, #sidebar li.row > .msg, #sidebar li.row > .rerun-failed { grid-column: -2 / -1; }\n\t\t.plugin-slot { display: none; justify-content: center; align-items: center; height: 21px; }\n\t\t.plugin-slot .plugin-icon { margin: 0; }\n\t\t#sidebar:has(.plugin-icon) li.row { grid-template-columns: .9rem 1rem 1rem minmax(0, 1fr); }\n\t\t#sidebar:has(.plugin-icon) .plugin-slot { display: flex; }\n\t\t.row-body { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--sp-4); min-width: 0; }\n\t\t#sidebar .name { min-width: 0; overflow-wrap: anywhere; }\n\t\t.row-end { position: relative; display: flex; align-items: center; gap: var(--sp-2); margin-left: auto; font-size: var(--text-xs); line-height: 1.3; }\n\t\t/* 21px is one line of the name's text. */\n\t\t.kind-mark { display: inline-flex; justify-self: center; align-items: center; height: 21px; font-size: var(--text-xs); }\n\t\t#sidebar li.row > .state-dot { margin-top: calc((21px - .55rem) / 2); }\n\t\t/* State reads off the dot's color and the state word beside it -\n\t\t   the color is a bonus cue, never the only carrier. */\n\t\t.state-dot { width: .55rem; height: .55rem; border-radius: 50%; justify-self: center; background: var(--muted); }\n\t\t.state-pending .state-dot { background: none; border: 1.5px solid var(--muted); }\n\t\t.state-ready .state-dot { background: var(--ok); }\n\t\t.state-running .state-dot { background: var(--run); }\n\t\t.state-failed .state-dot { background: var(--err); }\n\t\t.state-skipped .state-dot { background: var(--warn); }\n\t\t/* A running step's outputs aren't there yet - the pulse marks which\n\t\t   row to watch. */\n\t\t@keyframes step-pulse { 50% { opacity: .3; } }\n\t\t.state-running .state-dot { animation: step-pulse 1.4s ease-in-out infinite; }\n\t\t@media (prefers-reduced-motion: reduce) {\n\t\t\t.state-running .state-dot { animation: none; }\n\t\t}\n\t\t/* Compact: a gate step (probe, route) reads muted. */\n\t\t#sidebar li.compact .name { color: var(--muted); font-size: .9em; }\n\t\t/* Step group: a checkbox+label toggle, collapsed by default, no JS\n\t\t   needed for the show/hide itself. */\n\t\t.group-toggle { position: absolute; opacity: 0; pointer-events: none; }\n\t\t.group-header {\n\t\t\tdisplay: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-4);\n\t\t\tcursor: pointer; padding: var(--sp-2) var(--sp-4); border-radius: 4px;\n\t\t}\n\t\t.group-header:hover { background: var(--bar); }\n\t\t.group-header-content { display: contents; }\n\t\t.group-header .disclosure { width: .9rem; text-align: center; }\n\t\t/* The margin skips the rows' icon columns, so a group's name lines\n\t\t   up with its siblings' names. */\n\t\t.group-header .name { flex: 1 1 0; min-width: 0; font-weight: 700; margin-left: calc(1rem + var(--sp-4)); }\n\t\t#sidebar:has(.plugin-icon) .group-header .name { margin-left: calc(2rem + 2 * var(--sp-4)); }\n\t\t#sidebar:has(.plugin-icon) .group-header .msg { padding-left: calc(.9rem + 2rem + 3 * var(--sp-4)); }\n\t\t.group-header .badge-cross-scope { order: 1; }\n\t\t.group-header .status-text { order: 2; font-size: var(--text-xs); }\n\t\t.group-header .msg { order: 3; flex-basis: 100%; padding-left: calc(.9rem + 1rem + 2 * var(--sp-4)); }\n\t\t.disclosure { display: inline-block; color: var(--muted); transition: transform .15s; }\n\t\t.group-toggle:checked ~ .group-header .disclosure { transform: rotate(90deg); }\n\t\t#sidebar ul.group-members { display: none; padding-left: var(--sp-6); }\n\t\t#sidebar .group-toggle:checked ~ ul.group-members { display: flex; }\n\t\t.plugin-icon { width: 16px; height: 16px; vertical-align: middle; margin-right: var(--sp-3); border-radius: 3px; }\n\t\t.plugin-icon-default { display: inline-block; font-size: var(--text-sm); line-height: 16px; }\n\t\t#sidebar .msg { color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }\n\t\tmain { flex: 1 1 auto; min-width: 0; }\n\n\t\t/* CSS-only tabs: a hidden radio immediately followed by its panel.\n\t\t   Works for a dynamic, per-step set of panels with no per-name rule\n\t\t   and no JS, since the selector never names an id. A label isn't a\n\t\t   sibling of its own input though (grouped together for layout\n\t\t   instead), so \":checked\" can't reach it to mark it active - syncActiveLabels\n\t\t   in scripts() toggles .active on change instead. */\n\t\t.tabbar { display: flex; gap: var(--sp-8); border-bottom: 1px solid var(--line); margin-bottom: var(--sp-5); flex-wrap: wrap; }\n\t\t.tabbar label {\n\t\t\tcursor: pointer; padding: var(--sp-3) 0; margin-bottom: -1px;\n\t\t\tcolor: var(--muted); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .06em;\n\t\t\tborder-bottom: 2px solid transparent;\n\t\t}\n\t\t.tabbar label.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--run); }\n\t\t.tabinput, .logtabinput { position: absolute; opacity: 0; pointer-events: none; }\n\t\t.panel, .logpanel { display: none; }\n\t\t.tabinput:checked + .panel, .logtabinput:checked + .logpanel { display: block; }\n\n\t\t/* Logs: a scrollable step list beside the log content, instead of a\n\t\t   tab row that wraps once there are more steps than fit on one line. */\n\t\t.logs-layout { display: flex; gap: var(--sp-5); }\n\t\t.log-steps {\n\t\t\tflex: 0 0 auto; width: max-content; min-width: 6rem; max-width: 18rem;\n\t\t\tdisplay: flex; flex-direction: column; gap: 1px;\n\t\t\tmax-height: 22rem; overflow-y: auto; border-right: 1px solid var(--line); padding-right: var(--sp-4);\n\t\t}\n\t\t.log-steps label {\n\t\t\tcursor: pointer; padding: var(--sp-2) var(--sp-3); border-radius: 4px; color: var(--muted);\n\t\t\tfont-size: var(--text-xs); display: flex; align-items: center;\n\t\t\toverflow-wrap: anywhere;\n\t\t}\n\t\t.log-steps label.active { background: var(--pill); color: var(--fg); font-weight: 600; }\n\t\t.log-live-dot { width: .4rem; height: .4rem; border-radius: 999px; background: var(--run); flex: none; margin-right: var(--sp-2); }\n\t\t.log-panels { flex: 1 1 auto; min-width: 0; }\n\n\t\t/* Graph: a box per step, in rows by DAG depth. */\n\t\t.graph-open { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-bottom: var(--sp-5); }\n\t\t.graph-collapse {\n\t\t\tdisplay: inline-flex; align-items: center; gap: var(--sp-2); cursor: pointer; font: inherit;\n\t\t\tfont-size: var(--text-2xs); color: var(--fg); background: none;\n\t\t\tborder: 1px solid var(--line); border-radius: 6px; padding: var(--sp-1) var(--sp-4);\n\t\t}\n\t\t.graph-collapse:hover { background: var(--pill); }\n\t\t.graph-scroll { overflow: auto; border: 1px solid var(--line); border-radius: 6px; }\n\t\tsvg.graph { display: block; margin: 0 auto; }\n\t\t.graph-node { cursor: pointer; }\n\t\t.graph-node:focus { outline: none; }\n\t\t.graph-box { fill: var(--bg); stroke: var(--line); }\n\t\t.graph-node:hover .graph-box { stroke: var(--fg); }\n\t\t.graph-node:focus-visible .graph-box { stroke: var(--brand); stroke-width: 2; }\n\t\t.graph-group .graph-box { stroke: var(--muted); stroke-dasharray: 4 3; }\n\t\t.graph-stripe { fill: var(--muted); }\n\t\t.graph-name { fill: var(--fg); font-size: 12px; font-weight: 600; }\n\t\t.graph-kind .icon, .graph-plugin .icon { width: 100%; height: 100%; }\n\t\tsvg.graph-plugin { color: var(--muted); }\n\t\t.graph-sub, .graph-state { fill: var(--muted); font-size: 10px; }\n\t\t.state-ready .graph-stripe, .state-ready .graph-state { fill: var(--ok); }\n\t\t.state-running .graph-stripe, .state-running .graph-state { fill: var(--run); }\n\t\t.state-failed .graph-stripe, .state-failed .graph-state { fill: var(--err); }\n\t\t.state-skipped .graph-stripe, .state-skipped .graph-state { fill: var(--warn); }\n\t\t.graph-edge { fill: none; stroke: var(--muted); stroke-width: 1.5; opacity: .6; }\n\t\t/* A running step's outputs are on the way: the dashes flow from it\n\t\t   toward the steps waiting on it. */\n\t\t@keyframes graph-flow { to { stroke-dashoffset: -8; } }\n\t\t.graph-edge-running { stroke: var(--run); opacity: 1; stroke-dasharray: 4 4; animation: graph-flow .6s linear infinite; }\n\t\t.graph-edge-blocked { stroke: var(--err); stroke-dasharray: 2 3; }\n\t\t@media (prefers-reduced-motion: reduce) {\n\t\t\t.graph-edge-running { animation: none; }\n\t\t}\n\n\t\t/* Services: a card per step, hidden until it has a route. */\n\t\t.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: var(--sp-7); }\n\t\t.cards .empty { display: none; grid-column: 1 / -1; color: var(--muted); font-size: var(--text-sm); }\n\t\t.cards:not(:has(.card.exposed)) .empty { display: block; }\n\t\t.card { display: none; border: 1px solid var(--line); border-radius: 8px; padding: var(--sp-7); }\n\t\t.card.exposed { display: block; }\n\t\t.card h3 { margin: 0 0 var(--sp-4); font-size: .95rem; cursor: pointer; }\n\t\t.dialog-head strong { font-size: .95rem; }\n\t\t/* .detail rows: shared by a step's card and its detail dialog's tabs. */\n\t\t.detail { margin-top: var(--sp-5); color: var(--muted); }\n\t\t.detail-label {\n\t\t\tdisplay: block; text-transform: uppercase; font-size: var(--text-2xs);\n\t\t\tletter-spacing: .04em; margin-bottom: var(--sp-1);\n\t\t}\n\t\t.detail-value { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }\n\t\t.detail-value > a, .detail-value > code {\n\t\t\tflex: 1 1 auto; min-width: 0; overflow: hidden;\n\t\t\twhite-space: nowrap; text-overflow: ellipsis;\n\t\t}\n\t\t.empty-inline { color: var(--muted); font-size: var(--text-sm); margin: var(--sp-5) 0 0; }\n\t\t.copy-btn {\n\t\t\tborder: none; background: none; color: var(--muted); cursor: pointer;\n\t\t\tfont-size: var(--text-md); line-height: 1; padding: 0 var(--sp-2); flex: none;\n\t\t}\n\t\t.copy-btn:hover { color: var(--fg); }\n\t\t.copy-btn.copied { color: var(--ok); cursor: default; }\n\t\t.sr-only {\n\t\t\tposition: absolute; width: 1px; height: 1px; overflow: hidden;\n\t\t\tclip-path: inset(50%); white-space: nowrap;\n\t\t}\n\t\t.copy-btn svg { width: 1em; height: 1em; display: block; }\n\t\t.copy-btn .icon-check, .copy-btn.copied .icon-copy { display: none; }\n\t\t.copy-btn.copied .icon-check { display: block; }\n\t\t.icon-warn, .icon { width: 1em; height: 1em; vertical-align: -.125em; }\n\t\t.split-btn, .rerun-failed, .rerun-menu button, .badge-cross-scope { display: inline-flex; align-items: center; gap: var(--sp-2); }\n\t\t.split-caret .icon, .dialog-close .icon { display: block; }\n\t\t.dialog-close .icon { width: 1rem; height: 1rem; }\n\t\t.plugin-icon-default .icon { display: block; width: 16px; height: 16px; }\n\n\t\t/* A step's detail dialog: opened by clicking its name/card header. */\n\t\t#sidebar .name[data-step] { cursor: pointer; }\n\t\t.detail-dialog {\n\t\t\tbackground: var(--bg); color: var(--fg); border: 1px solid var(--line);\n\t\t\tborder-radius: 8px; padding: var(--sp-8); width: min(32rem, 90vw);\n\t\t}\n\t\t.detail-dialog::backdrop { background: rgb(0 0 0 / 40%); }\n\t\t.dialog-head { display: flex; align-items: center; gap: var(--sp-5); margin-bottom: var(--sp-6); }\n\t\t.dialog-close {\n\t\t\tmargin-left: auto; border: none; background: none; color: var(--muted);\n\t\t\tcursor: pointer; font-size: 1rem; line-height: 1;\n\t\t}\n\t\t.dialog-close:hover { color: var(--fg); }\n\t\t.dialog-body .panel { padding-top: var(--sp-5); }\n\t</style>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 264, "<style>\n\t\t:root {\n\t\t\tcolor-scheme: light dark;\n\t\t\t--bg: #fff; --fg: #111; --muted: #666; --line: #e3e3e3; --pill: #eee; --bar: #f6f8fa;\n\t\t\t--ok: #1a7f37; --warn: #9a6700; --err: #cf222e; --run: #0969da;\n\t\t\t--k-resource: #6639ba; --k-probe: #0f7b6c;\n\t\t\t/* The logo's orange: focus rings only. State colors stay --ok,\n\t\t\t   --warn, --err and --run, so orange never reads as a state. */\n\t\t\t--brand: #e8613f;\n\t\t\t--font-sans: system-ui, -apple-system, \"Segoe UI\", sans-serif;\n\t\t\t/* Spacing scale for repeated margin/padding/gap values. A\n\t\t\t   one-off size (a fixed icon box, a card's max-width) stays\n\t\t\t   a literal - no reuse to name. */\n\t\t\t--sp-1: .15rem; --sp-2: .2rem; --sp-3: .3rem; --sp-4: .4rem;\n\t\t\t--sp-5: .5rem; --sp-6: .6rem; --sp-7: .75rem; --sp-8: 1rem; --sp-9: 1.5rem;\n\t\t\t/* Type scale: same idea for font-size. */\n\t\t\t--text-2xs: .7rem; --text-xs: .75rem; --text-sm: .8rem; --text-md: .85rem;\n\t\t}\n\t\t@media (prefers-color-scheme: dark) {\n\t\t\t:root {\n\t\t\t\t--bg: #0d1117; --fg: #e6edf3; --muted: #8b949e; --line: #30363d; --pill: #21262d; --bar: #161b22;\n\t\t\t\t--ok: #3fb950; --warn: #d29922; --err: #f85149; --run: #58a6ff;\n\t\t\t\t--k-resource: #a371f7; --k-probe: #39c5bf;\n\t\t\t}\n\t\t}\n\t\t* { box-sizing: border-box; }\n\t\t:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }\n\t\t.empty, .empty-inline, .hint, .conn-banner { font-family: var(--font-sans); }\n\t\tbody {\n\t\t\tmargin: 0; padding: var(--sp-9);\n\t\t\tbackground: var(--bg); color: var(--fg);\n\t\t\tfont: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;\n\t\t}\n\t\t/* The negative margin cancels the body padding so the band runs full width. */\n\t\tbody > header {\n\t\t\tdisplay: flex; flex-direction: column; gap: var(--sp-5);\n\t\t\tmargin: calc(-1 * var(--sp-9)) calc(-1 * var(--sp-9)) 0;\n\t\t\tpadding: var(--sp-7) var(--sp-9);\n\t\t\tbackground: var(--bar); border-bottom: 1px solid var(--line);\n\t\t}\n\t\t.brand { display: flex; align-items: center; gap: var(--sp-7); }\n\t\t.logo { display: flex; }\n\t\th1 { font-size: 1.3rem; margin: 0; letter-spacing: .02em; }\n\t\t.header-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4) var(--sp-7); }\n\t\t.header-meta .proj { font-weight: 600; }\n\t\tbody { min-height: 100vh; display: flex; flex-direction: column; }\n\t\tbody > footer {\n\t\t\tmargin-top: auto; padding-top: var(--sp-9);\n\t\t\tcolor: var(--muted); font-size: var(--text-2xs); text-align: right;\n\t\t}\n\t\th2 { font-size: var(--text-sm); text-transform: uppercase; letter-spacing: .08em;\n\t\t     color: var(--muted); margin: 0 0 var(--sp-7); font-weight: 600; }\n\t\t.header-chips { display: flex; gap: var(--sp-4); flex-wrap: wrap; }\n\t\t.header-chips .chip {\n\t\t\tdisplay: inline-flex; align-items: center; gap: var(--sp-2);\n\t\t\tborder: 1px solid var(--line); border-radius: 999px; padding: var(--sp-1) var(--sp-4);\n\t\t\tfont-size: var(--text-2xs); color: var(--muted);\n\t\t}\n\t\t.header-chips .chip b { color: var(--fg); font-weight: 600; }\n\t\t.conn-banner {\n\t\t\tbackground: var(--err); color: #fff; font-weight: 600;\n\t\t\tpadding: var(--sp-5) var(--sp-8); border-radius: 6px; margin: var(--sp-9) 0;\n\t\t}\n\t\ttable { width: 100%; border-collapse: collapse; }\n\t\tth { text-align: left; font-weight: 600; color: var(--muted);\n\t\t     font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .06em; }\n\t\tth, td { padding: var(--sp-3) var(--sp-6) var(--sp-3) 0; border-bottom: 1px solid var(--line); }\n\t\ttd.path { color: var(--muted); }\n\t\t.pill { padding: .05rem var(--sp-5); border-radius: 999px; background: var(--pill); }\n\t\t.bar { height: 4px; background: var(--pill); border-radius: 2px; margin: var(--sp-3) 0; overflow: hidden; }\n\t\t.bar-hidden { display: none; }\n\t\t.bar-fill { height: 100%; background: var(--run); transition: width .3s linear; }\n\t\t.state-running .pill, .state-running .status-text { color: var(--run); }\n\t\t.state-ready .pill, .state-ready .status-text { color: var(--ok); }\n\t\t.state-failed .pill, .state-failed .status-text { color: var(--err); }\n\t\t.state-removing .pill, .state-removing .status-text,\n\t\t.state-removed .pill, .state-removed .status-text { color: var(--muted); }\n\t\t.state-skipped .pill, .state-skipped .status-text { color: var(--warn); }\n\t\t/* A ready row's rerun controls sit over its state text, hidden\n\t\t   until the row is hovered or holds focus. opacity, not display: a\n\t\t   hidden control must stay reachable by Tab, and pointer-events:\n\t\t   none keeps a click on the state text from rerunning by accident.\n\t\t   .row-actions (not .split-controls) is the menu's positioning\n\t\t   parent, since .split-controls clips its button pair with\n\t\t   \"overflow: hidden\". */\n\t\t.row-actions {\n\t\t\tposition: absolute; right: 0; top: 50%; transform: translateY(-50%);\n\t\t\tdisplay: inline-flex; background: var(--bar); opacity: 0; pointer-events: none;\n\t\t}\n\t\t#sidebar li.row:hover .row-actions, #sidebar li.row:focus-within .row-actions,\n\t\t#sidebar li.row:has(.rerun-menu-toggle:checked) .row-actions { opacity: 1; pointer-events: auto; z-index: 1; }\n\t\t/* No hover on a touch screen: show the controls in place of the\n\t\t   state word instead. */\n\t\t@media (hover: none) {\n\t\t\t.row-actions { position: static; transform: none; opacity: 1; pointer-events: auto; }\n\t\t\t#sidebar li.state-ready .row-end .status-text { display: none; }\n\t\t}\n\t\t.split-controls { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }\n\t\t.split-btn {\n\t\t\tborder: none; background: none; color: var(--muted); cursor: pointer; font: inherit;\n\t\t\tfont-size: var(--text-2xs); padding: var(--sp-1) var(--sp-3); white-space: nowrap;\n\t\t}\n\t\t.split-btn:hover { color: var(--run); background: var(--pill); }\n\t\t.rerun-failed {\n\t\t\tjustify-self: start; margin-top: var(--sp-2); cursor: pointer; font: inherit; font-size: var(--text-2xs);\n\t\t\tborder: 1px solid var(--line); border-radius: 6px; background: none; color: var(--err);\n\t\t\tpadding: var(--sp-1) var(--sp-4); white-space: nowrap;\n\t\t}\n\t\t.rerun-failed:hover { background: var(--pill); }\n\t\t.split-caret {\n\t\t\tborder-left: 1px solid var(--line); color: var(--muted); cursor: pointer;\n\t\t\tdisplay: flex; align-items: center; padding: var(--sp-1) var(--sp-3);\n\t\t}\n\t\t.split-caret:hover { color: var(--fg); background: var(--pill); }\n\t\t.rerun-menu-toggle { position: absolute; opacity: 0; pointer-events: none; }\n\t\t.rerun-menu {\n\t\t\tdisplay: none; position: absolute; top: 100%; right: 0; margin-top: var(--sp-1); z-index: 1;\n\t\t\tflex-direction: column; min-width: 9rem; background: var(--bg); color: var(--fg);\n\t\t\tborder: 1px solid var(--line); border-radius: 6px; padding: var(--sp-2);\n\t\t}\n\t\t.rerun-menu-toggle:checked ~ .rerun-menu { display: flex; }\n\t\t.row-actions:has(.rerun-menu-toggle:focus-visible) .split-caret { outline: 2px solid var(--brand); outline-offset: -2px; }\n\t\t.rerun-menu button {\n\t\t\tborder: none; background: none; color: var(--fg); text-align: left; cursor: pointer; font: inherit;\n\t\t\tfont-size: var(--text-2xs); padding: var(--sp-2) var(--sp-3); border-radius: 4px;\n\t\t}\n\t\t.rerun-menu button:hover { background: var(--pill); }\n\t\t.rerun-menu button.cascade { color: var(--warn); }\n\t\t.kind-resource { color: var(--k-resource); }\n\t\t.kind-action { color: var(--warn); }\n\t\t.kind-probe { color: var(--k-probe); }\n\t\t.badge-idempotent { color: var(--ok); font-size: var(--text-md); margin: 0 var(--sp-3); cursor: default; }\n\t\t.badge-cross-scope { color: var(--muted); font-size: var(--text-md); cursor: default; }\n\t\t.scroll { max-height: 22rem; overflow-y: auto; border: 1px solid var(--line);\n\t\t          border-radius: 6px; padding: var(--sp-5); }\n\t\t.line { display: flex; gap: var(--sp-7); white-space: pre-wrap; word-break: break-word; }\n\t\t.line .step { color: var(--muted); min-width: 6rem; }\n\t\t/* Only \"All\" mixes steps, so only there does the name earn its\n\t\t   column - a single step's own log panel would repeat the same\n\t\t   name on every line, for width the panel needs more now that\n\t\t   .log-steps sits beside it. */\n\t\t.logpanel:not(#log-all) .line .step { display: none; }\n\t\t.stream-stderr .text { color: var(--warn); }\n\t\t.status-2 td:first-child { color: var(--ok); }\n\t\t.status-4 td:first-child, .status-5 td:first-child { color: var(--err); }\n\t\t.direct td { opacity: .65; }\n\t\t.denied td { color: var(--err); opacity: 1; }\n\t\ta { color: var(--run); }\n\n\t\t/* Layout: a sidebar of steps beside a tabbed main area. */\n\t\t.layout { display: flex; align-items: flex-start; gap: var(--sp-9); margin-top: var(--sp-9); }\n\t\t#sidebar { flex: 0 0 18rem; min-width: 0; }\n\t\t#sidebar ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }\n\t\t/* A row: state dot, kind icon, plugin icon, then the name and its end\n\t\t   (badges, state, rerun controls). The end shares the name's line\n\t\t   when both fit, else it goes under it, against the right edge. A\n\t\t   bar, message, or failed rerun button goes below. Each icon gets its\n\t\t   own column, empty when a step has none, so every name starts at the\n\t\t   same x; the plugin column exists only when some step has a plugin\n\t\t   icon. The dot and icons line up with the name's first line. */\n\t\t#sidebar li.row {\n\t\t\tdisplay: grid; grid-template-columns: .9rem 1rem minmax(0, 1fr); align-items: start;\n\t\t\tcolumn-gap: var(--sp-4); padding: var(--sp-2) var(--sp-4); border-radius: 4px;\n\t\t}\n\t\t#sidebar li.row:hover, #sidebar li.row:focus-within { background: var(--bar); }\n\t\t#sidebar li.row > .bar, #sidebar li.row > .msg, #sidebar li.row > .rerun-failed { grid-column: -2 / -1; }\n\t\t.plugin-slot { display: none; justify-content: center; align-items: center; height: 21px; }\n\t\t.plugin-slot .plugin-icon { margin: 0; }\n\t\t#sidebar:has(.plugin-icon) li.row { grid-template-columns: .9rem 1rem 1rem minmax(0, 1fr); }\n\t\t#sidebar:has(.plugin-icon) .plugin-slot { display: flex; }\n\t\t.row-body { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--sp-4); min-width: 0; }\n\t\t#sidebar .name { min-width: 0; overflow-wrap: anywhere; }\n\t\t.row-end { position: relative; display: flex; align-items: center; gap: var(--sp-2); margin-left: auto; font-size: var(--text-xs); line-height: 1.3; }\n\t\t/* 21px is one line of the name's text. */\n\t\t.kind-mark { display: inline-flex; justify-self: center; align-items: center; height: 21px; font-size: var(--text-xs); }\n\t\t#sidebar li.row > .state-dot { margin-top: calc((21px - .55rem) / 2); }\n\t\t/* State reads off the dot's color and the state word beside it -\n\t\t   the color is a bonus cue, never the only carrier. */\n\t\t.state-dot { width: .55rem; height: .55rem; border-radius: 50%; justify-self: center; background: var(--muted); }\n\t\t.state-pending .state-dot { background: none; border: 1.5px solid var(--muted); }\n\t\t.state-ready .state-dot { background: var(--ok); }\n\t\t.state-running .state-dot { background: var(--run); }\n\t\t.state-failed .state-dot { background: var(--err); }\n\t\t.state-skipped .state-dot { background: var(--warn); }\n\t\t/* A running step's outputs aren't there yet - the pulse marks which\n\t\t   row to watch. */\n\t\t@keyframes step-pulse { 50% { opacity: .3; } }\n\t\t.state-running .state-dot { animation: step-pulse 1.4s ease-in-out infinite; }\n\t\t@media (prefers-reduced-motion: reduce) {\n\t\t\t.state-running .state-dot { animation: none; }\n\t\t}\n\t\t/* Compact: a gate step (probe, route) reads muted. */\n\t\t#sidebar li.compact .name { color: var(--muted); font-size: .9em; }\n\t\t/* Step group: a checkbox+label toggle, collapsed by default, no JS\n\t\t   needed for the show/hide itself. */\n\t\t.group-toggle { position: absolute; opacity: 0; pointer-events: none; }\n\t\t.group-header {\n\t\t\tdisplay: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-4);\n\t\t\tcursor: pointer; padding: var(--sp-2) var(--sp-4); border-radius: 4px;\n\t\t}\n\t\t.group-header:hover { background: var(--bar); }\n\t\t.group-header-content { display: contents; }\n\t\t.group-header .disclosure { width: .9rem; text-align: center; }\n\t\t/* The margin skips the rows' icon columns, so a group's name lines\n\t\t   up with its siblings' names. */\n\t\t.group-header .name { flex: 1 1 0; min-width: 0; font-weight: 700; margin-left: calc(1rem + var(--sp-4)); }\n\t\t#sidebar:has(.plugin-icon) .group-header .name { margin-left: calc(2rem + 2 * var(--sp-4)); }\n\t\t#sidebar:has(.plugin-icon) .group-header .msg { padding-left: calc(.9rem + 2rem + 3 * var(--sp-4)); }\n\t\t.group-header .badge-cross-scope { order: 1; }\n\t\t.group-header .status-text { order: 2; font-size: var(--text-xs); }\n\t\t.group-header .msg { order: 3; flex-basis: 100%; padding-left: calc(.9rem + 1rem + 2 * var(--sp-4)); }\n\t\t.disclosure { display: inline-block; color: var(--muted); transition: transform .15s; }\n\t\t.group-toggle:checked ~ .group-header .disclosure { transform: rotate(90deg); }\n\t\t#sidebar ul.group-members { display: none; padding-left: var(--sp-6); }\n\t\t#sidebar .group-toggle:checked ~ ul.group-members { display: flex; }\n\t\t.plugin-icon { width: 16px; height: 16px; vertical-align: middle; margin-right: var(--sp-3); border-radius: 3px; }\n\t\t.plugin-icon-default { display: inline-block; font-size: var(--text-sm); line-height: 16px; }\n\t\t#sidebar .msg { color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }\n\t\tmain { flex: 1 1 auto; min-width: 0; }\n\n\t\t/* CSS-only tabs: a hidden radio immediately followed by its panel.\n\t\t   Works for a dynamic, per-step set of panels with no per-name rule\n\t\t   and no JS, since the selector never names an id. A label isn't a\n\t\t   sibling of its own input though (grouped together for layout\n\t\t   instead), so \":checked\" can't reach it to mark it active - syncActiveLabels\n\t\t   in scripts() toggles .active on change instead. */\n\t\t.tabbar { display: flex; gap: var(--sp-8); border-bottom: 1px solid var(--line); margin-bottom: var(--sp-5); flex-wrap: wrap; }\n\t\t.tabbar label {\n\t\t\tcursor: pointer; padding: var(--sp-3) 0; margin-bottom: -1px;\n\t\t\tcolor: var(--muted); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .06em;\n\t\t\tborder-bottom: 2px solid transparent;\n\t\t}\n\t\t.tabbar label.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--run); }\n\t\t.tabinput, .logtabinput { position: absolute; opacity: 0; pointer-events: none; }\n\t\t.panel, .logpanel { display: none; }\n\t\t.tabinput:checked + .panel, .logtabinput:checked + .logpanel { display: block; }\n\n\t\t/* Logs: a scrollable step list beside the log content, instead of a\n\t\t   tab row that wraps once there are more steps than fit on one line. */\n\t\t.logs-layout { display: flex; gap: var(--sp-5); }\n\t\t.log-steps {\n\t\t\tflex: 0 0 auto; width: max-content; min-width: 6rem; max-width: 18rem;\n\t\t\tdisplay: flex; flex-direction: column; gap: 1px;\n\t\t\tmax-height: 22rem; overflow-y: auto; border-right: 1px solid var(--line); padding-right: var(--sp-4);\n\t\t}\n\t\t.log-steps label {\n\t\t\tcursor: pointer; padding: var(--sp-2) var(--sp-3); border-radius: 4px; color: var(--muted);\n\t\t\tfont-size: var(--text-xs); display: flex; align-items: center;\n\t\t\toverflow-wrap: anywhere;\n\t\t}\n\t\t.log-steps label.active { background: var(--pill); color: var(--fg); font-weight: 600; }\n\t\t.log-live-dot { width: .4rem; height: .4rem; border-radius: 999px; background: var(--run); flex: none; margin-right: var(--sp-2); }\n\t\t.log-panels { flex: 1 1 auto; min-width: 0; }\n\n\t\t/* Graph: a box per step, in rows by DAG depth. */\n\t\t.graph-open { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-bottom: var(--sp-5); }\n\t\t.graph-collapse {\n\t\t\tdisplay: inline-flex; align-items: center; gap: var(--sp-2); cursor: pointer; font: inherit;\n\t\t\tfont-size: var(--text-2xs); color: var(--fg); background: none;\n\t\t\tborder: 1px solid var(--line); border-radius: 6px; padding: var(--sp-1) var(--sp-4);\n\t\t}\n\t\t.graph-collapse:hover { background: var(--pill); }\n\t\t.graph-scroll { overflow: auto; border: 1px solid var(--line); border-radius: 6px; }\n\t\tsvg.graph { display: block; margin: 0 auto; }\n\t\t.graph-node { cursor: pointer; }\n\t\t.graph-node:focus { outline: none; }\n\t\t.graph-box { fill: var(--bg); stroke: var(--line); }\n\t\t.graph-node:hover .graph-box { stroke: var(--fg); }\n\t\t.graph-node:focus-visible .graph-box { stroke: var(--brand); stroke-width: 2; }\n\t\t.graph-group .graph-box { stroke: var(--muted); stroke-dasharray: 4 3; }\n\t\t.graph-stripe { fill: var(--muted); }\n\t\t.graph-name { fill: var(--fg); font-size: 12px; font-weight: 600; }\n\t\t.graph-kind .icon, .graph-plugin .icon { width: 100%; height: 100%; }\n\t\tsvg.graph-plugin { color: var(--muted); }\n\t\t.graph-sub, .graph-state { fill: var(--muted); font-size: 10px; }\n\t\t.state-ready .graph-stripe, .state-ready .graph-state { fill: var(--ok); }\n\t\t.state-running .graph-stripe, .state-running .graph-state { fill: var(--run); }\n\t\t.state-failed .graph-stripe, .state-failed .graph-state { fill: var(--err); }\n\t\t.state-skipped .graph-stripe, .state-skipped .graph-state { fill: var(--warn); }\n\t\t.graph-edge { fill: none; stroke: var(--muted); stroke-width: 1.5; opacity: .6; }\n\t\t/* A running step's outputs are on the way: the dashes flow from it\n\t\t   toward the steps waiting on it. */\n\t\t@keyframes graph-flow { to { stroke-dashoffset: -8; } }\n\t\t.graph-edge-running { stroke: var(--run); opacity: 1; stroke-dasharray: 4 4; animation: graph-flow .6s linear infinite; }\n\t\t.graph-edge-blocked { stroke: var(--err); stroke-dasharray: 2 3; }\n\t\t@media (prefers-reduced-motion: reduce) {\n\t\t\t.graph-edge-running { animation: none; }\n\t\t}\n\n\t\t/* Services: a card per step, hidden until it has a route. */\n\t\t.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: var(--sp-7); }\n\t\t.cards .empty { display: none; grid-column: 1 / -1; color: var(--muted); font-size: var(--text-sm); }\n\t\t.cards:not(:has(.card.exposed)) .empty { display: block; }\n\t\t.card { display: none; border: 1px solid var(--line); border-radius: 8px; padding: var(--sp-7); }\n\t\t.card.exposed { display: block; }\n\t\t.card h3 { margin: 0 0 var(--sp-4); font-size: .95rem; cursor: pointer; }\n\t\t.dialog-head strong { font-size: .95rem; }\n\t\t/* .detail rows: shared by a step's card and its detail dialog's tabs. */\n\t\t.detail { margin-top: var(--sp-5); color: var(--muted); }\n\t\t.detail-label {\n\t\t\tdisplay: block; text-transform: uppercase; font-size: var(--text-2xs);\n\t\t\tletter-spacing: .04em; margin-bottom: var(--sp-1);\n\t\t}\n\t\t.detail-value { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }\n\t\t.detail-value > a, .detail-value > code {\n\t\t\tflex: 1 1 auto; min-width: 0; overflow: hidden;\n\t\t\twhite-space: nowrap; text-overflow: ellipsis;\n\t\t}\n\t\t.empty-inline { color: var(--muted); font-size: var(--text-sm); margin: var(--sp-5) 0 0; }\n\t\t.copy-btn {\n\t\t\tborder: none; background: none; color: var(--muted); cursor: pointer;\n\t\t\tfont-size: var(--text-md); line-height: 1; padding: 0 var(--sp-2); flex: none;\n\t\t}\n\t\t.copy-btn:hover { color: var(--fg); }\n\t\t.copy-btn.copied { color: var(--ok); cursor: default; }\n\t\t.sr-only {\n\t\t\tposition: absolute; width: 1px; height: 1px; overflow: hidden;\n\t\t\tclip-path: inset(50%); white-space: nowrap;\n\t\t}\n\t\t.copy-btn svg { width: 1em; height: 1em; display: block; }\n\t\t.copy-btn .icon-check, .copy-btn.copied .icon-copy { display: none; }\n\t\t.copy-btn.copied .icon-check { display: block; }\n\t\t.icon-warn, .icon { width: 1em; height: 1em; vertical-align: -.125em; }\n\t\t.split-btn, .rerun-failed, .rerun-menu button, .badge-cross-scope { display: inline-flex; align-items: center; gap: var(--sp-2); }\n\t\t.split-caret .icon, .dialog-close .icon { display: block; }\n\t\t.dialog-close .icon { width: 1rem; height: 1rem; }\n\t\t.plugin-icon-default .icon { display: block; width: 16px; height: 16px; }\n\n\t\t/* A step's detail dialog: opened by clicking its name/card header. */\n\t\t#sidebar .name[data-step] { cursor: pointer; }\n\t\t.detail-dialog {\n\t\t\tbackground: var(--bg); color: var(--fg); border: 1px solid var(--line);\n\t\t\tborder-radius: 8px; padding: var(--sp-8); width: min(32rem, 90vw);\n\t\t}\n\t\t.detail-dialog::backdrop { background: rgb(0 0 0 / 40%); }\n\t\t.dialog-head { display: flex; align-items: center; gap: var(--sp-5); margin-bottom: var(--sp-6); }\n\t\t.dialog-close {\n\t\t\tmargin-left: auto; border: none; background: none; color: var(--muted);\n\t\t\tcursor: pointer; font-size: 1rem; line-height: 1;\n\t\t}\n\t\t.dialog-close:hover { color: var(--fg); }\n\t\t.dialog-body .panel { padding-top: var(--sp-5); }\n\t</style>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3571,12 +3616,12 @@ func scripts() templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var168 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var168 == nil {
-			templ_7745c5c3_Var168 = templ.NopComponent
+		templ_7745c5c3_Var171 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var171 == nil {
+			templ_7745c5c3_Var171 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 261, "<script>\n\t\tfunction copyAddr(btn) {\n\t\t\tif (btn.classList.contains('copied')) return;\n\t\t\tvar val = btn.getAttribute('data-copy');\n\t\t\tvar status = btn.nextElementSibling;\n\t\t\tnavigator.clipboard.writeText(val).then(function() {\n\t\t\t\tbtn.classList.add('copied');\n\t\t\t\tstatus.textContent = 'copied';\n\t\t\t\tsetTimeout(function() {\n\t\t\t\t\tbtn.classList.remove('copied');\n\t\t\t\t\tstatus.textContent = '';\n\t\t\t\t}, 1000);\n\t\t\t}, function() {\n\t\t\t\tstatus.textContent = 'copy failed';\n\t\t\t\tsetTimeout(function() { status.textContent = ''; }, 1000);\n\t\t\t});\n\t\t}\n\n\t\t// openDetail shows el's step's detail dialog - el carries the step\n\t\t// name in data-step (the sidebar row's name span, the card's h3, or\n\t\t// a Graph tab box).\n\t\tfunction openDetail(el) {\n\t\t\tvar dlg = document.getElementById('detail-' + el.getAttribute('data-step'));\n\t\t\tif (dlg) dlg.showModal();\n\t\t}\n\n\t\t// refreshGraph fetches the Graph tab again with the groups in open\n\t\t// (comma-separated) expanded, or the ones already expanded when\n\t\t// open is omitted. The server lays the graph out, so a state change\n\t\t// re-renders all of it. While another tab is showing, it only marks\n\t\t// the graph stale, and selecting the Graph tab fetches it then.\n\t\t// graphOpen is the expanded groups, kept here rather than read back\n\t\t// from the DOM, so a refresh sent before a click's own response\n\t\t// lands still asks for the groups the click opened. graphSeq drops\n\t\t// any response older than the latest request.\n\t\tvar graphStale = false, graphTimer, graphOpen = [], graphSeq = 0;\n\t\tfunction refreshGraph() {\n\t\t\tvar tab = document.getElementById('tab-graph');\n\t\t\tif (tab && !tab.checked) { graphStale = true; return; }\n\t\t\tgraphStale = false;\n\t\t\tvar seq = ++graphSeq;\n\t\t\tfetch('/graph?open=' + encodeURIComponent(graphOpen.join(','))).then(function (r) {\n\t\t\t\treturn r.ok ? r.text() : null;\n\t\t\t}).then(function (html) {\n\t\t\t\tvar cur = document.getElementById('graph');\n\t\t\t\tif (html === null || !cur || seq !== graphSeq) return;\n\t\t\t\t// The swap replaces every box, so put keyboard focus back\n\t\t\t\t// on the box that had it.\n\t\t\t\tvar f = document.activeElement;\n\t\t\t\tvar key = f && cur.contains(f) && (f.getAttribute('data-step') ? '[data-step=\"' + f.getAttribute('data-step') + '\"]' :\n\t\t\t\t\tf.getAttribute('data-group') ? '[data-group=\"' + f.getAttribute('data-group') + '\"]' : null);\n\t\t\t\tcur.outerHTML = html;\n\t\t\t\tif (key) {\n\t\t\t\t\tvar again = document.querySelector('#graph ' + key);\n\t\t\t\t\tif (again) again.focus();\n\t\t\t\t}\n\t\t\t\t// A fresh path would restart its flow animation at 0% on\n\t\t\t\t// every refresh; a negative delay of \"now mod duration\"\n\t\t\t\t// keeps it at the phase it was already in.\n\t\t\t\tdocument.querySelectorAll('#graph .graph-edge-running').forEach(function (p) {\n\t\t\t\t\tvar ms = parseFloat(getComputedStyle(p).animationDuration) * 1000;\n\t\t\t\t\tif (ms > 0) p.style.animationDelay = (-(Date.now() % ms)) + 'ms';\n\t\t\t\t});\n\t\t\t}).catch(function () {});\n\t\t}\n\t\tfunction toggleGraphGroup(el) {\n\t\t\tvar name = el.getAttribute('data-group');\n\t\t\tvar i = graphOpen.indexOf(name);\n\t\t\tif (i < 0) graphOpen.push(name); else graphOpen.splice(i, 1);\n\t\t\trefreshGraph();\n\t\t}\n\t\t// stepChanged reports whether a sidebar mutation is a step change\n\t\t// the graph shows - not a progress tick, which replaces only a\n\t\t// row's bar, many times a second.\n\t\tfunction stepChanged(m) {\n\t\t\tvar inBar = function (n) { return n.nodeType === 1 && (n.classList.contains('bar') || n.closest('.bar')); };\n\t\t\tif (inBar(m.target)) return false;\n\t\t\tif (m.type !== 'childList') return true;\n\t\t\tvar nodes = Array.prototype.slice.call(m.addedNodes).concat(Array.prototype.slice.call(m.removedNodes));\n\t\t\treturn !nodes.every(function (n) { return n.nodeType !== 1 || inBar(n); });\n\t\t}\n\t\tdocument.addEventListener('DOMContentLoaded', function () {\n\t\t\t// Every step change lands in the sidebar as an out of band swap,\n\t\t\t// which htmx may apply by morphing the row in place: a state\n\t\t\t// change can then show up only as a new class.\n\t\t\tnew MutationObserver(function (ms) {\n\t\t\t\tif (!ms.some(stepChanged)) return;\n\t\t\t\tclearTimeout(graphTimer);\n\t\t\t\tgraphTimer = setTimeout(refreshGraph, 150);\n\t\t\t}).observe(document.getElementById('steps'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });\n\t\t\tdocument.getElementById('tab-graph').addEventListener('change', function () {\n\t\t\t\tif (graphStale) refreshGraph();\n\t\t\t});\n\t\t});\n\t\t// An SVG box has no click() of its own, so Enter on a focused one\n\t\t// dispatches the click its onclick handles.\n\t\tdocument.addEventListener('keydown', function (e) {\n\t\t\tif (e.key === 'Enter' && e.target.classList && e.target.classList.contains('graph-node')) {\n\t\t\t\te.target.dispatchEvent(new MouseEvent('click', { bubbles: true }));\n\t\t\t}\n\t\t});\n\n\t\t// syncActiveLabels marks each radio group's checked input's own\n\t\t// label .active - a label isn't a CSS sibling of its input, so\n\t\t// \":checked\" can't reach it in plain CSS.\n\t\tfunction syncActiveLabels() {\n\t\t\tdocument.querySelectorAll('input[type=radio]:checked').forEach(function (input) {\n\t\t\t\tdocument.getElementsByName(input.name).forEach(function (sibling) {\n\t\t\t\t\tvar l = document.querySelector('label[for=\"' + sibling.id + '\"]');\n\t\t\t\t\tif (l) l.classList.toggle('active', sibling.checked);\n\t\t\t\t});\n\t\t\t});\n\t\t}\n\t\tdocument.addEventListener('change', function (e) {\n\t\t\tif (e.target.matches('input[type=radio]')) syncActiveLabels();\n\t\t});\n\t\tdocument.addEventListener('DOMContentLoaded', syncActiveLabels);\n\n\t\t// Surfaces the SSE extension's own retry state - it also fires\n\t\t// htmx:after:sse:connection on the first connect, so this starts hidden correctly.\n\t\tdocument.addEventListener('htmx:sse:error', function () {\n\t\t\tvar banner = document.getElementById('conn-banner');\n\t\t\tif (banner) banner.hidden = false;\n\t\t});\n\t\tdocument.addEventListener('htmx:after:sse:connection', function () {\n\t\t\tvar banner = document.getElementById('conn-banner');\n\t\t\tif (banner) banner.hidden = true;\n\t\t});\n\t</script>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 265, "<script>\n\t\tfunction copyAddr(btn) {\n\t\t\tif (btn.classList.contains('copied')) return;\n\t\t\tvar val = btn.getAttribute('data-copy');\n\t\t\tvar status = btn.nextElementSibling;\n\t\t\tnavigator.clipboard.writeText(val).then(function() {\n\t\t\t\tbtn.classList.add('copied');\n\t\t\t\tstatus.textContent = 'copied';\n\t\t\t\tsetTimeout(function() {\n\t\t\t\t\tbtn.classList.remove('copied');\n\t\t\t\t\tstatus.textContent = '';\n\t\t\t\t}, 1000);\n\t\t\t}, function() {\n\t\t\t\tstatus.textContent = 'copy failed';\n\t\t\t\tsetTimeout(function() { status.textContent = ''; }, 1000);\n\t\t\t});\n\t\t}\n\n\t\t// openDetail shows el's step's detail dialog - el carries the step\n\t\t// name in data-step (the sidebar row's name span, the card's h3, or\n\t\t// a Graph tab box).\n\t\tfunction openDetail(el) {\n\t\t\tvar dlg = document.getElementById('detail-' + el.getAttribute('data-step'));\n\t\t\tif (dlg) dlg.showModal();\n\t\t}\n\n\t\t// refreshGraph fetches the Graph tab again with the groups in open\n\t\t// (comma-separated) expanded, or the ones already expanded when\n\t\t// open is omitted. The server lays the graph out, so a state change\n\t\t// re-renders all of it. While another tab is showing, it only marks\n\t\t// the graph stale, and selecting the Graph tab fetches it then.\n\t\t// graphOpen is the expanded groups, kept here rather than read back\n\t\t// from the DOM, so a refresh sent before a click's own response\n\t\t// lands still asks for the groups the click opened. graphSeq drops\n\t\t// any response older than the latest request.\n\t\tvar graphStale = false, graphTimer, graphOpen = [], graphSeq = 0;\n\t\tfunction refreshGraph() {\n\t\t\tvar tab = document.getElementById('tab-graph');\n\t\t\tif (tab && !tab.checked) { graphStale = true; return; }\n\t\t\tgraphStale = false;\n\t\t\tvar seq = ++graphSeq;\n\t\t\tfetch('/graph?open=' + encodeURIComponent(graphOpen.join(','))).then(function (r) {\n\t\t\t\treturn r.ok ? r.text() : null;\n\t\t\t}).then(function (html) {\n\t\t\t\tvar cur = document.getElementById('graph');\n\t\t\t\tif (html === null || !cur || seq !== graphSeq) return;\n\t\t\t\t// The swap replaces every box, so put keyboard focus back\n\t\t\t\t// on the box that had it.\n\t\t\t\tvar f = document.activeElement;\n\t\t\t\tvar key = f && cur.contains(f) && (f.getAttribute('data-step') ? '[data-step=\"' + f.getAttribute('data-step') + '\"]' :\n\t\t\t\t\tf.getAttribute('data-group') ? '[data-group=\"' + f.getAttribute('data-group') + '\"]' : null);\n\t\t\t\tcur.outerHTML = html;\n\t\t\t\tif (key) {\n\t\t\t\t\tvar again = document.querySelector('#graph ' + key);\n\t\t\t\t\tif (again) again.focus();\n\t\t\t\t}\n\t\t\t\t// A fresh path would restart its flow animation at 0% on\n\t\t\t\t// every refresh; a negative delay of \"now mod duration\"\n\t\t\t\t// keeps it at the phase it was already in.\n\t\t\t\tdocument.querySelectorAll('#graph .graph-edge-running').forEach(function (p) {\n\t\t\t\t\tvar ms = parseFloat(getComputedStyle(p).animationDuration) * 1000;\n\t\t\t\t\tif (ms > 0) p.style.animationDelay = (-(Date.now() % ms)) + 'ms';\n\t\t\t\t});\n\t\t\t}).catch(function () {});\n\t\t}\n\t\tfunction toggleGraphGroup(el) {\n\t\t\tvar name = el.getAttribute('data-group');\n\t\t\tvar i = graphOpen.indexOf(name);\n\t\t\tif (i < 0) graphOpen.push(name); else graphOpen.splice(i, 1);\n\t\t\trefreshGraph();\n\t\t}\n\t\t// stepChanged reports whether a sidebar mutation is a step change\n\t\t// the graph shows - not a progress tick, which replaces only a\n\t\t// row's bar, many times a second.\n\t\tfunction stepChanged(m) {\n\t\t\tvar inBar = function (n) { return n.nodeType === 1 && (n.classList.contains('bar') || n.closest('.bar')); };\n\t\t\tif (inBar(m.target)) return false;\n\t\t\tif (m.type !== 'childList') return true;\n\t\t\tvar nodes = Array.prototype.slice.call(m.addedNodes).concat(Array.prototype.slice.call(m.removedNodes));\n\t\t\treturn !nodes.every(function (n) { return n.nodeType !== 1 || inBar(n); });\n\t\t}\n\t\tdocument.addEventListener('DOMContentLoaded', function () {\n\t\t\t// Every step change lands in the sidebar as an out of band swap,\n\t\t\t// which htmx may apply by morphing the row in place: a state\n\t\t\t// change can then show up only as a new class.\n\t\t\tnew MutationObserver(function (ms) {\n\t\t\t\tif (!ms.some(stepChanged)) return;\n\t\t\t\tclearTimeout(graphTimer);\n\t\t\t\tgraphTimer = setTimeout(refreshGraph, 150);\n\t\t\t}).observe(document.getElementById('steps'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });\n\t\t\tdocument.getElementById('tab-graph').addEventListener('change', function () {\n\t\t\t\tif (graphStale) refreshGraph();\n\t\t\t});\n\t\t});\n\t\t// An SVG box has no click() of its own, so Enter on a focused one\n\t\t// dispatches the click its onclick handles.\n\t\tdocument.addEventListener('keydown', function (e) {\n\t\t\tif (e.key === 'Enter' && e.target.classList && e.target.classList.contains('graph-node')) {\n\t\t\t\te.target.dispatchEvent(new MouseEvent('click', { bubbles: true }));\n\t\t\t}\n\t\t});\n\n\t\t// syncActiveLabels marks each radio group's checked input's own\n\t\t// label .active - a label isn't a CSS sibling of its input, so\n\t\t// \":checked\" can't reach it in plain CSS.\n\t\tfunction syncActiveLabels() {\n\t\t\tdocument.querySelectorAll('input[type=radio]:checked').forEach(function (input) {\n\t\t\t\tdocument.getElementsByName(input.name).forEach(function (sibling) {\n\t\t\t\t\tvar l = document.querySelector('label[for=\"' + sibling.id + '\"]');\n\t\t\t\t\tif (l) l.classList.toggle('active', sibling.checked);\n\t\t\t\t});\n\t\t\t});\n\t\t}\n\t\tdocument.addEventListener('change', function (e) {\n\t\t\tif (e.target.matches('input[type=radio]')) syncActiveLabels();\n\t\t});\n\t\tdocument.addEventListener('DOMContentLoaded', syncActiveLabels);\n\n\t\t// Surfaces the SSE extension's own retry state - it also fires\n\t\t// htmx:after:sse:connection on the first connect, so this starts hidden correctly.\n\t\tdocument.addEventListener('htmx:sse:error', function () {\n\t\t\tvar banner = document.getElementById('conn-banner');\n\t\t\tif (banner) banner.hidden = false;\n\t\t});\n\t\tdocument.addEventListener('htmx:after:sse:connection', function () {\n\t\t\tvar banner = document.getElementById('conn-banner');\n\t\t\tif (banner) banner.hidden = true;\n\t\t});\n\t</script>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3602,9 +3647,9 @@ func Snapshot(v View) templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var169 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var169 == nil {
-			templ_7745c5c3_Var169 = templ.NopComponent
+		templ_7745c5c3_Var172 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var172 == nil {
+			templ_7745c5c3_Var172 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
 		for _, s := range v.Steps {
@@ -3613,7 +3658,7 @@ func Snapshot(v View) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 262, "<hx-partial hx-target=\"#log-all\" hx-swap=\"innerHTML\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 266, "<hx-partial hx-target=\"#log-all\" hx-swap=\"innerHTML\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3623,25 +3668,25 @@ func Snapshot(v View) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 263, "</hx-partial> ")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 267, "</hx-partial> ")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		for _, s := range v.Steps {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 264, "<hx-partial hx-target=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 268, "<hx-partial hx-target=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			var templ_7745c5c3_Var170 string
-			templ_7745c5c3_Var170, templ_7745c5c3_Err = templ.ResolveAttributeValue("#log-" + s.Name)
+			var templ_7745c5c3_Var173 string
+			templ_7745c5c3_Var173, templ_7745c5c3_Err = templ.ResolveAttributeValue("#log-" + s.Name)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 1253, Col: 42}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/console/components.templ`, Line: 1255, Col: 42}
 			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var170)
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var173)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 265, "\" hx-swap=\"innerHTML\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 269, "\" hx-swap=\"innerHTML\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -3651,12 +3696,12 @@ func Snapshot(v View) templ.Component {
 					return templ_7745c5c3_Err
 				}
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 266, "</hx-partial> ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 270, "</hx-partial> ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 267, "<hx-partial hx-target=\"#traffic\" hx-swap=\"innerHTML\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 271, "<hx-partial hx-target=\"#traffic\" hx-swap=\"innerHTML\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -3666,7 +3711,7 @@ func Snapshot(v View) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 268, "</hx-partial>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 272, "</hx-partial>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

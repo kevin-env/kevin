@@ -381,6 +381,18 @@ func TestGraph(t *testing.T) {
 		assert.NotContains(t, web, "graph-plugin")
 	})
 
+	t.Run("a long label wraps to two lines and widens its box", func(t *testing.T) {
+		store.AddStep(session.Step{Name: "long", Label: strings.Repeat("n", 80), Provider: "builtin"})
+
+		_, long, found := strings.Cut(get(t, "/graph"), `data-step="long"`)
+		require.True(t, found)
+		long, _, _ = strings.Cut(long, "</g>")
+		assert.Contains(t, long, `<rect class="graph-box" width="308"`)
+		assert.Contains(t, long, `<text class="graph-state" x="300"`)
+		assert.Contains(t, long, `y="17">`+strings.Repeat("n", 40)+"</text>")
+		assert.Contains(t, long, `y="31">`+strings.Repeat("n", 40)+"</text>")
+	})
+
 	t.Run("open expands the named groups", func(t *testing.T) {
 		body := get(t, "/graph?open=db")
 		assert.Contains(t, body, `data-step="db.primary" onclick="openDetail(this)"`)
