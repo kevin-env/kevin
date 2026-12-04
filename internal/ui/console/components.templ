@@ -73,6 +73,7 @@ templ Page(v View) {
 						}
 					</ul>
 				</aside>
+				<div id="sidebar-resize" role="separator" aria-orientation="vertical" aria-label="resize step list" aria-valuemin="192" tabindex="0" title="drag to resize, double-click or Home to reset"></div>
 				<main>
 					<div class="tabbar">
 						<label for="tab-services">Services</label>
@@ -911,8 +912,14 @@ templ styles() {
 		a { color: var(--run); }
 
 		/* Layout: a sidebar of steps beside a tabbed main area. */
-		.layout { display: flex; align-items: flex-start; gap: var(--sp-9); margin-top: var(--sp-9); }
-		#sidebar { flex: 0 0 18rem; min-width: 0; }
+		.layout { display: flex; align-items: flex-start; gap: var(--sp-5); margin-top: var(--sp-9); }
+		#sidebar { flex: 0 0 min(var(--sidebar-w, 18rem), 60vw); min-width: 0; }
+		/* The grab area is wider than the line it draws. */
+		#sidebar-resize {
+			flex: 0 0 .5rem; align-self: stretch; cursor: col-resize; touch-action: none;
+			background: linear-gradient(var(--line), var(--line)) center / 1px 100% no-repeat;
+		}
+		#sidebar-resize:hover, #sidebar-resize:active { background-image: linear-gradient(var(--run), var(--run)); }
 		#sidebar ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
 		/* A row: state dot, kind icon, plugin icon, then the name and its end
 		   (badges, state, rerun controls). The end shares the name's line
@@ -1107,9 +1114,58 @@ templ styles() {
 }
 
 // scripts holds the page's client-side behavior beyond what htmx covers -
-// copy-to-clipboard buttons and opening a step's detail dialog.
+// copy-to-clipboard buttons, opening a step's detail dialog, and resizing
+// the sidebar.
 templ scripts() {
 	<script>
+		// The sidebar's width is a per-viewer convenience: storage may be
+		// blocked or empty, and the stylesheet's default then applies.
+		var sidebarKey = 'kevin.sidebarWidth';
+		function applySidebarWidth(px) {
+			var root = document.documentElement.style;
+			if (px === null) root.removeProperty('--sidebar-w');
+			else root.setProperty('--sidebar-w', px + 'px');
+			var width = document.getElementById('sidebar').getBoundingClientRect().width;
+			document.getElementById('sidebar-resize').setAttribute('aria-valuenow', Math.round(width));
+		}
+		// Only a width the viewer picks is stored: loading in a narrow
+		// window must not shrink the saved one.
+		function setSidebarWidth(px) {
+			if (px !== null) px = Math.round(Math.max(192, Math.min(px, window.innerWidth * 0.6)));
+			applySidebarWidth(px);
+			try {
+				if (px === null) localStorage.removeItem(sidebarKey);
+				else localStorage.setItem(sidebarKey, px);
+			} catch (e) {}
+		}
+		document.addEventListener('DOMContentLoaded', function () {
+			var handle = document.getElementById('sidebar-resize');
+			var side = document.getElementById('sidebar');
+			var saved = null, grab = 0;
+			try { saved = parseInt(localStorage.getItem(sidebarKey), 10) || null; } catch (e) {}
+			applySidebarWidth(saved);
+			handle.addEventListener('pointerdown', function (e) {
+				if (e.button !== 0) return;
+				// preventDefault stops a text selection, and also the
+				// focus the arrow keys need.
+				e.preventDefault();
+				handle.focus();
+				grab = e.clientX - side.getBoundingClientRect().right;
+				handle.setPointerCapture(e.pointerId);
+			});
+			handle.addEventListener('pointermove', function (e) {
+				if (handle.hasPointerCapture(e.pointerId)) setSidebarWidth(e.clientX - grab - side.getBoundingClientRect().left);
+			});
+			handle.addEventListener('dblclick', function () { setSidebarWidth(null); });
+			handle.addEventListener('keydown', function (e) {
+				if (e.key === 'Home') { e.preventDefault(); setSidebarWidth(null); return; }
+				var step = { ArrowLeft: -16, ArrowRight: 16 }[e.key];
+				if (!step) return;
+				e.preventDefault();
+				setSidebarWidth(side.getBoundingClientRect().width + step);
+			});
+		});
+
 		function copyAddr(btn) {
 			if (btn.classList.contains('copied')) return;
 			var val = btn.getAttribute('data-copy');
