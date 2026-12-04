@@ -1,0 +1,3 @@
+kind: Fixed
+body: The console's step list and log step list show full step names and wrap long ones. Before, long names ended in an ellipsis.
+time: 2026-12-04T01:00:00.000000-05:00

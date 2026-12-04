@@ -360,11 +360,11 @@ templ pluginIcon(s session.Step) {
 }
 
 // StepItem is one step's row in the sidebar: a state dot, its name, and
-// its state, with a second line only when there is something to read (a
-// progress bar, a message, a failed step's rerun button). It replaces
-// itself out of band, so one message updates one row. A compact step (a
-// gate for some other step - a probe, or builtin:route) reads muted, so
-// the steps that do the real work keep the visual weight.
+// its state, with more lines only when there is something to read (a long
+// name, a progress bar, a message, a failed step's rerun button). It
+// replaces itself out of band, so one message updates one row. A compact
+// step (a gate for some other step - a probe, or builtin:route) reads
+// muted, so the steps that do the real work keep the visual weight.
 templ StepItem(s session.Step) {
 	<li id={ "step-" + s.Name } hx-swap-oob="true" class={ "row", templ.KV("compact", s.Compact), "state-" + string(s.State) }>
 		<span class="state-dot" aria-hidden="true"></span>
@@ -373,15 +373,17 @@ templ StepItem(s session.Step) {
 		} else {
 			<span class="kind-mark"></span>
 		}
-		<span class="name" data-step={ s.Name } onclick="openDetail(this)" title="view details, inputs, and outputs">
+		<span class="plugin-slot">
 			@pluginIcon(s)
-			{ s.Label }
 		</span>
-		<span class="row-end">
-			@idempotentBadge(s)
-			@crossScopeBadge(s)
-			<span class="status-text">{ string(s.State) }</span>
-			@readyActions(s)
+		<span class="row-body">
+			<span class="name" data-step={ s.Name } onclick="openDetail(this)" title="view details, inputs, and outputs">{ s.Label }</span>
+			<span class="row-end">
+				@idempotentBadge(s)
+				@crossScopeBadge(s)
+				<span class="status-text">{ string(s.State) }</span>
+				@readyActions(s)
+			</span>
 		</span>
 		if s.State == session.Running || s.State == session.Removing {
 			@progressBar(s.Name, s.Progress)
@@ -465,8 +467,8 @@ templ crossScopeBadge(s session.Step) {
 // readyActions is a Ready step's rerun controls: a split button whose
 // primary action reruns just this step, and a caret (a hidden checkbox +
 // label, no JS needed) that opens a small menu for the cascade option. It
-// sits over the row's state text and shows on hover or keyboard focus, so
-// a quiet row stays one line. Any other state gets none.
+// sits over the row's state text and shows on hover or keyboard focus. Any
+// other state gets none.
 templ readyActions(s session.Step) {
 	if s.State == session.Ready {
 		<span class="row-actions">
@@ -836,12 +838,12 @@ templ styles() {
 		.state-removed .pill, .state-removed .status-text { color: var(--muted); }
 		.state-skipped .pill, .state-skipped .status-text { color: var(--warn); }
 		/* A ready row's rerun controls sit over its state text, hidden
-		   until the row is hovered or holds focus, so a quiet row stays one
-		   line. opacity, not display: a hidden control must stay reachable
-		   by Tab, and pointer-events: none keeps a click on the state text
-		   from rerunning by accident. .row-actions (not .split-controls) is
-		   the menu's positioning parent, since .split-controls clips its
-		   button pair with "overflow: hidden". */
+		   until the row is hovered or holds focus. opacity, not display: a
+		   hidden control must stay reachable by Tab, and pointer-events:
+		   none keeps a click on the state text from rerunning by accident.
+		   .row-actions (not .split-controls) is the menu's positioning
+		   parent, since .split-controls clips its button pair with
+		   "overflow: hidden". */
 		.row-actions {
 			position: absolute; right: 0; top: 50%; transform: translateY(-50%);
 			display: inline-flex; background: var(--bar); opacity: 0; pointer-events: none;
@@ -908,22 +910,31 @@ templ styles() {
 
 		/* Layout: a sidebar of steps beside a tabbed main area. */
 		.layout { display: flex; align-items: flex-start; gap: var(--sp-9); margin-top: var(--sp-9); }
-		#sidebar { flex: 0 0 14rem; min-width: 0; }
+		#sidebar { flex: 0 0 18rem; min-width: 0; }
 		#sidebar ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
-		/* A row: state dot, kind icon, name, then its end (badges, state,
-		   rerun controls) on one line; a bar, message, or failed rerun
-		   button wraps under the name. The kind icon gets its own column,
-		   empty when a step has no kind, so it never truncates with a long
-		   name and every name starts at the same x. */
+		/* A row: state dot, kind icon, plugin icon, then the name and its end
+		   (badges, state, rerun controls). The end shares the name's line
+		   when both fit, else it goes under it, against the right edge. A
+		   bar, message, or failed rerun button goes below. Each icon gets its
+		   own column, empty when a step has none, so every name starts at the
+		   same x; the plugin column exists only when some step has a plugin
+		   icon. The dot and icons line up with the name's first line. */
 		#sidebar li.row {
-			display: grid; grid-template-columns: .9rem 1rem minmax(0, 1fr) auto; align-items: center;
+			display: grid; grid-template-columns: .9rem 1rem minmax(0, 1fr); align-items: start;
 			column-gap: var(--sp-4); padding: var(--sp-2) var(--sp-4); border-radius: 4px;
 		}
 		#sidebar li.row:hover, #sidebar li.row:focus-within { background: var(--bar); }
-		#sidebar li.row > .bar, #sidebar li.row > .msg, #sidebar li.row > .rerun-failed { grid-column: 3 / -1; }
-		#sidebar .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-		.row-end { position: relative; display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--text-xs); }
-		.kind-mark { display: inline-flex; justify-self: center; font-size: var(--text-xs); }
+		#sidebar li.row > .bar, #sidebar li.row > .msg, #sidebar li.row > .rerun-failed { grid-column: -2 / -1; }
+		.plugin-slot { display: none; justify-content: center; align-items: center; height: 21px; }
+		.plugin-slot .plugin-icon { margin: 0; }
+		#sidebar:has(.plugin-icon) li.row { grid-template-columns: .9rem 1rem 1rem minmax(0, 1fr); }
+		#sidebar:has(.plugin-icon) .plugin-slot { display: flex; }
+		.row-body { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--sp-4); min-width: 0; }
+		#sidebar .name { min-width: 0; overflow-wrap: anywhere; }
+		.row-end { position: relative; display: flex; align-items: center; gap: var(--sp-2); margin-left: auto; font-size: var(--text-xs); line-height: 1.3; }
+		/* 21px is one line of the name's text. */
+		.kind-mark { display: inline-flex; justify-self: center; align-items: center; height: 21px; font-size: var(--text-xs); }
+		#sidebar li.row > .state-dot { margin-top: calc((21px - .55rem) / 2); }
 		/* State reads off the dot's color and the state word beside it -
 		   the color is a bonus cue, never the only carrier. */
 		.state-dot { width: .55rem; height: .55rem; border-radius: 50%; justify-self: center; background: var(--muted); }
@@ -951,9 +962,11 @@ templ styles() {
 		.group-header:hover { background: var(--bar); }
 		.group-header-content { display: contents; }
 		.group-header .disclosure { width: .9rem; text-align: center; }
-		/* The margin skips the rows' kind column, so a group's name lines
+		/* The margin skips the rows' icon columns, so a group's name lines
 		   up with its siblings' names. */
 		.group-header .name { flex: 1 1 0; min-width: 0; font-weight: 700; margin-left: calc(1rem + var(--sp-4)); }
+		#sidebar:has(.plugin-icon) .group-header .name { margin-left: calc(2rem + 2 * var(--sp-4)); }
+		#sidebar:has(.plugin-icon) .group-header .msg { padding-left: calc(.9rem + 2rem + 3 * var(--sp-4)); }
 		.group-header .badge-cross-scope { order: 1; }
 		.group-header .status-text { order: 2; font-size: var(--text-xs); }
 		.group-header .msg { order: 3; flex-basis: 100%; padding-left: calc(.9rem + 1rem + 2 * var(--sp-4)); }
@@ -987,14 +1000,14 @@ templ styles() {
 		   tab row that wraps once there are more steps than fit on one line. */
 		.logs-layout { display: flex; gap: var(--sp-5); }
 		.log-steps {
-			flex: 0 1 auto; width: max-content; min-width: 6rem; max-width: 11rem;
+			flex: 0 0 auto; width: max-content; min-width: 6rem; max-width: 18rem;
 			display: flex; flex-direction: column; gap: 1px;
 			max-height: 22rem; overflow-y: auto; border-right: 1px solid var(--line); padding-right: var(--sp-4);
 		}
 		.log-steps label {
 			cursor: pointer; padding: var(--sp-2) var(--sp-3); border-radius: 4px; color: var(--muted);
 			font-size: var(--text-xs); display: flex; align-items: center;
-			white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+			overflow-wrap: anywhere;
 		}
 		.log-steps label.active { background: var(--pill); color: var(--fg); font-weight: 600; }
 		.log-live-dot { width: .4rem; height: .4rem; border-radius: 999px; background: var(--run); flex: none; margin-right: var(--sp-2); }

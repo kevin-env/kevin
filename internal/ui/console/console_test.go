@@ -300,7 +300,7 @@ func TestStepItem(t *testing.T) {
 	t.Run("a step is one row: state dot, kind mark, name, state text", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "web", Kind: "resource"})
+		store.AddStep(session.Step{Name: "web", Kind: "resource", Provider: "acme"})
 		store.SetStep("web", session.Ready, "")
 
 		rec := httptest.NewRecorder()
@@ -314,9 +314,28 @@ func TestStepItem(t *testing.T) {
 		name := strings.Index(sidebarItem, `class="name"`)
 		require.NotEqual(t, -1, kind)
 		assert.Less(t, kind, name, "the kind mark comes before the name, so a long name never cuts it off")
+		plugin := strings.Index(sidebarItem, "plugin-icon")
+		require.NotEqual(t, -1, plugin)
+		assert.Less(t, plugin, name, "the plugin icon comes before the name")
 		assert.Contains(t, sidebarItem, `class="status-text"`)
 		assert.NotContains(t, sidebarItem, `class="pill`,
 			"the sidebar uses plain text for state - the Services tab's own card still uses .pill")
+	})
+
+	t.Run("a step with no plugin icon keeps an empty slot", func(t *testing.T) {
+		store := session.NewStore()
+		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
+		store.AddStep(session.Step{Name: "web", Provider: "builtin"})
+
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
+
+		body := rec.Body.String()
+		item := body[strings.Index(body, `<li id="step-web"`):strings.Index(body, `</li>`)]
+		slot := strings.Index(item, `class="plugin-slot"`)
+		require.NotEqual(t, -1, slot, "without it the name shifts into the plugin column")
+		assert.Less(t, slot, strings.Index(item, `class="name"`))
+		assert.NotContains(t, item, "plugin-icon")
 	})
 }
 
