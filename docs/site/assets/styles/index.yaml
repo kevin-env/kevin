@@ -1,0 +1,11 @@
+# Overrides hugo-book's list to add the syntax colors before custom.css.
+- normalize.css
+- variables.css
+- utils.css
+- book.css
+- markdown.css
+- shortcodes.css
+- print.css
+- themes.css
+- chroma-dracula.css
+- custom.css

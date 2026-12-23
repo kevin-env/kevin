@@ -1,6 +1,6 @@
 module github.com/kevin-env/kevin
 
-go 1.26.6
+go 1.27.5
 
 require (
 	cuelabs.dev/go/oci/ociregistry v0.0.0-20260601085548-328ff8e2c943
