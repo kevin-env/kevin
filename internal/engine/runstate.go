@@ -2,57 +2,55 @@ package engine
 
 import (
 	"maps"
+	"slices"
 	"sync"
 
+	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/step"
 )
 
-// runState is what a run has learned about each step so far, keyed by step
-// name. The zero value is ready to use and it is safe for concurrent use:
-// r.up and a rerun from the console run at the same time.
+// runState holds scoped step state and is safe for concurrent use.
 type runState struct {
 	mu sync.Mutex
 
-	// completed holds the outputs a step published, and containers the
-	// containers it published for a dependent's UpRequest.Containers.
-	completed  map[string]output.Map
-	containers map[string][]step.Container
-
-	// started holds the steps that called Up and have not failed on their
-	// own since.
-	started map[string]struct{}
+	// current holds each node's valid result, the only dependency input a
+	// later attempt may use. evidence keeps cleanup outputs even after a result
+	// is invalidated. cleanupConfig holds the inputs of the same mutation.
+	// containers holds the containers a step published for a dependent's
+	// UpRequest.Containers.
+	current       map[config.StepID]output.Map
+	evidence      map[config.StepID]output.Map
+	containers    map[config.StepID][]step.Container
+	cleanupConfig map[config.StepID][]byte
 
 	// system holds kevin-computed values (expose_<name>/forward_<name> for
 	// an ExposedPort), kept apart from a step's own outputs so the two never
 	// collide. They are read into the "system" CEL variable.
-	system map[string]output.Map
+	system map[config.StepID]output.Map
 
 	// faults holds the fault IDs a step's most recent Up applied through the
 	// relay, so downStep can clear them even though DownRequest carries no
 	// Result.
-	faults map[string][]string
+	faults map[config.StepID][]string
 
 	// intercepting holds the steps whose latest Up registered an intercept
 	// with the relay, so a rerun that drops it, or a step that goes away,
 	// knows to release it.
-	intercepting map[string]bool
+	intercepting map[config.StepID]bool
 
-	forwards map[string][]forward
+	forwards map[config.StepID][]forward
 
-	// locks holds one mutex per step. upStep holds a step's lock for its
-	// whole call and rejects with ErrStepBusy rather than wait when it is
-	// taken, so a rerun of a step still Pending in the initial walk, or
-	// already mid-rerun, can never run Up twice at once.
-	locks map[string]*sync.Mutex
+	// locks holds one mutex per node. Attempts reject overlap rather than wait.
+	locks map[config.StepID]*sync.Mutex
 }
 
 // TryLock takes name's lock without waiting and returns the func that
 // releases it. It reports false, with a nil func, when another call holds it.
-func (s *runState) TryLock(name string) (func(), bool) {
+func (s *runState) TryLock(name config.StepID) (func(), bool) {
 	s.mu.Lock()
 	if s.locks == nil {
-		s.locks = map[string]*sync.Mutex{}
+		s.locks = map[config.StepID]*sync.Mutex{}
 	}
 	l, found := s.locks[name]
 	if !found {
@@ -66,61 +64,86 @@ func (s *runState) TryLock(name string) (func(), bool) {
 	return l.Unlock, true
 }
 
-// Complete records every step in results as complete.
-func (s *runState) Complete(results map[string]output.Map) {
+// Complete records out as id's current result and as its cleanup evidence.
+func (s *runState) Complete(id config.StepID, out output.Map) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.completed == nil {
-		s.completed = make(map[string]output.Map, len(results))
+	if s.current == nil {
+		s.current = make(map[config.StepID]output.Map)
 	}
-	maps.Copy(s.completed, results)
-}
-
-// Snapshot returns a copy of the completed outputs.
-func (s *runState) Snapshot() map[string]output.Map {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make(map[string]output.Map, len(s.completed))
-	maps.Copy(out, s.completed)
-	return out
-}
-
-// MarkStarted records that name called Up.
-func (s *runState) MarkStarted(name string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.started == nil {
-		s.started = make(map[string]struct{})
+	if s.evidence == nil {
+		s.evidence = make(map[config.StepID]output.Map)
 	}
-	s.started[name] = struct{}{}
+	s.current[id] = out
+	s.evidence[id] = out
 }
 
-// MarkSettled records that name's Up failed on its own, which leaves any
-// cleanup to the plugin.
-func (s *runState) MarkSettled(name string) {
+// Invalidate forgets the current result of every node in ids. Their
+// evidence stays, so Down still sees what came up.
+func (s *runState) Invalidate(ids ...config.StepID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.started, name)
-}
-
-// Interrupted returns the steps that called Up and never completed, because
-// the run was canceled while Up ran, or because a later stage of the step
-// failed after Up succeeded.
-func (s *runState) Interrupted() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var names []string
-	for name := range s.started {
-		if _, done := s.completed[name]; !done {
-			names = append(names, name)
-		}
+	for _, id := range ids {
+		delete(s.current, id)
 	}
-	return names
+}
+
+// Current returns a copy of every node's valid result.
+func (s *runState) Current() map[config.StepID]output.Map {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.current)
+}
+
+// Evidence returns a copy of each node's cleanup outputs.
+func (s *runState) Evidence() map[config.StepID]output.Map {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.evidence)
+}
+
+// SetCleanupEvidence retains the inputs and outputs of a mutation that may need cleanup.
+func (s *runState) SetCleanupEvidence(id config.StepID, with []byte, out output.Map) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cleanupConfig == nil {
+		s.cleanupConfig = make(map[config.StepID][]byte)
+	}
+	if s.evidence == nil {
+		s.evidence = make(map[config.StepID]output.Map)
+	}
+	s.cleanupConfig[id] = slices.Clone(with)
+	s.evidence[id] = out
+}
+
+// CleanupConfig returns the inputs retained for a mutation, if any.
+func (s *runState) CleanupConfig(id config.StepID) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	config, ok := s.cleanupConfig[id]
+	return slices.Clone(config), ok
+}
+
+// Started records that id's Up or Ensure is about to run with with, so Down
+// finds the step even when the call fails. Outputs of an earlier success stay.
+func (s *runState) Started(id config.StepID, with []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cleanupConfig == nil {
+		s.cleanupConfig = make(map[config.StepID][]byte)
+	}
+	if s.evidence == nil {
+		s.evidence = make(map[config.StepID]output.Map)
+	}
+	s.cleanupConfig[id] = slices.Clone(with)
+	if _, ok := s.evidence[id]; !ok {
+		s.evidence[id] = nil
+	}
 }
 
 // Containers returns the containers name last published, or nil if it never
 // published any.
-func (s *runState) Containers(name string) []step.Container {
+func (s *runState) Containers(name config.StepID) []step.Container {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.containers[name]
@@ -128,7 +151,7 @@ func (s *runState) Containers(name string) []step.Container {
 
 // SetContainers records name's published containers, replacing whatever an
 // earlier Up recorded for it.
-func (s *runState) SetContainers(name string, containers []step.Container) {
+func (s *runState) SetContainers(name config.StepID, containers []step.Container) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(containers) == 0 {
@@ -136,37 +159,36 @@ func (s *runState) SetContainers(name string, containers []step.Container) {
 		return
 	}
 	if s.containers == nil {
-		s.containers = make(map[string][]step.Container)
+		s.containers = make(map[config.StepID][]step.Container)
 	}
 	s.containers[name] = containers
 }
 
 // SetSystem records name's kevin-computed values.
-func (s *runState) SetSystem(name string, values output.Map) {
+func (s *runState) SetSystem(name config.StepID, values output.Map) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.system == nil {
-		s.system = make(map[string]output.Map)
+		s.system = make(map[config.StepID]output.Map)
+	}
+	if len(values) == 0 {
+		delete(s.system, name)
+		return
 	}
 	s.system[name] = values
 }
 
-// System returns the recorded kevin-computed values of each step in deps.
-func (s *runState) System(deps map[string]output.Map) map[string]output.Map {
+// System returns the recorded kevin-computed values of the step id names.
+func (s *runState) System(id config.StepID) (output.Map, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make(map[string]output.Map, len(deps))
-	for dep := range deps {
-		if values, ok := s.system[dep]; ok {
-			out[dep] = values
-		}
-	}
-	return out
+	values, ok := s.system[id]
+	return values, ok
 }
 
 // SetFaults replaces name's applied fault IDs. A later Up fully supersedes
 // an earlier one, mirroring how ApplyFault replaces rather than stacks.
-func (s *runState) SetFaults(name string, ids []string) {
+func (s *runState) SetFaults(name config.StepID, ids []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(ids) == 0 {
@@ -174,13 +196,13 @@ func (s *runState) SetFaults(name string, ids []string) {
 		return
 	}
 	if s.faults == nil {
-		s.faults = make(map[string][]string)
+		s.faults = make(map[config.StepID][]string)
 	}
 	s.faults[name] = ids
 }
 
 // TakeFaults returns name's applied fault IDs and forgets them.
-func (s *runState) TakeFaults(name string) []string {
+func (s *runState) TakeFaults(name config.StepID) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ids := s.faults[name]
@@ -190,7 +212,7 @@ func (s *runState) TakeFaults(name string) []string {
 
 // SetIntercepting records whether name has intercepts registered with the
 // relay.
-func (s *runState) SetIntercepting(name string, on bool) {
+func (s *runState) SetIntercepting(name config.StepID, on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !on {
@@ -198,31 +220,39 @@ func (s *runState) SetIntercepting(name string, on bool) {
 		return
 	}
 	if s.intercepting == nil {
-		s.intercepting = make(map[string]bool)
+		s.intercepting = make(map[config.StepID]bool)
 	}
 	s.intercepting[name] = true
 }
 
 // Intercepting reports whether name has intercepts registered with the
 // relay.
-func (s *runState) Intercepting(name string) bool {
+func (s *runState) Intercepting(name config.StepID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.intercepting[name]
 }
 
+// InterceptingIDs returns the steps that have intercepts registered with the
+// relay.
+func (s *runState) InterceptingIDs() []config.StepID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Collect(maps.Keys(s.intercepting))
+}
+
 // AddForward records f under step.
-func (s *runState) AddForward(step string, f forward) {
+func (s *runState) AddForward(step config.StepID, f forward) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.forwards == nil {
-		s.forwards = make(map[string][]forward)
+		s.forwards = make(map[config.StepID][]forward)
 	}
 	s.forwards[step] = append(s.forwards[step], f)
 }
 
 // TakeForwards returns step's forwards and forgets them.
-func (s *runState) TakeForwards(step string) []forward {
+func (s *runState) TakeForwards(step config.StepID) []forward {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fs := s.forwards[step]
@@ -231,7 +261,7 @@ func (s *runState) TakeForwards(step string) []forward {
 }
 
 // TakeAllForwards returns every step's forwards and forgets them.
-func (s *runState) TakeAllForwards() map[string][]forward {
+func (s *runState) TakeAllForwards() map[config.StepID][]forward {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fs := s.forwards

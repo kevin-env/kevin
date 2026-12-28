@@ -16,10 +16,10 @@ import (
 func TestAddStep(t *testing.T) {
 	t.Run("keeps the order of the steps", func(t *testing.T) {
 		s := NewStore()
-		s.AddStep(Step{Name: "web"})
-		s.AddStep(Step{Name: "api"})
-		s.AddStep(Step{Name: "db"})
-		s.AddStep(Step{Name: "web"}) // again, which must not duplicate
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "api"})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "db"})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"}) // again, which must not duplicate
 
 		v := s.Snapshot()
 		require.Len(t, v.Steps, 3)
@@ -32,8 +32,8 @@ func TestAddStep(t *testing.T) {
 
 	t.Run("falls back to the step name when label is empty", func(t *testing.T) {
 		s := NewStore()
-		s.AddStep(Step{Name: "web"})
-		s.AddStep(Step{Name: "api", Label: "Public API"})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "api", Label: "Public API"})
 
 		assert.Equal(t, "web", s.Snapshot().Steps[0].Label, "an empty label falls back to the step name")
 		assert.Equal(t, "Public API", s.Snapshot().Steps[1].Label)
@@ -42,8 +42,8 @@ func TestAddStep(t *testing.T) {
 
 	t.Run("stores needs", func(t *testing.T) {
 		s := NewStore()
-		s.AddStep(Step{Name: "a"})
-		s.AddStep(Step{Name: "b", Needs: []config.Need{{Step: "a"}}})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "a"})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "b", Needs: []config.Need{{Step: "a"}}})
 
 		assert.Empty(t, s.Snapshot().Steps[0].Needs)
 		assert.Equal(t, []config.Need{{Step: "a"}}, s.Snapshot().Steps[1].Needs)
@@ -52,7 +52,7 @@ func TestAddStep(t *testing.T) {
 	t.Run("copies needs so the caller cannot mutate it later", func(t *testing.T) {
 		s := NewStore()
 		needs := []config.Need{{Step: "a"}}
-		s.AddStep(Step{Name: "b", Needs: needs})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "b", Needs: needs})
 
 		needs[0] = config.Need{Step: "tampered"}
 		assert.Equal(t, []config.Need{{Step: "a"}}, s.Snapshot().Steps[0].Needs)
@@ -61,7 +61,7 @@ func TestAddStep(t *testing.T) {
 	t.Run("sets the provider and icon", func(t *testing.T) {
 		s := NewStore()
 		icon := tinyPNG(t)
-		s.AddStep(Step{Name: "web", Provider: "echo", Icon: icon})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "web", Provider: "echo", Icon: icon})
 
 		step := s.Snapshot().Steps[0]
 		assert.Equal(t, "echo", step.Provider)
@@ -70,7 +70,7 @@ func TestAddStep(t *testing.T) {
 
 	t.Run("drops a bad icon but keeps the provider", func(t *testing.T) {
 		s := NewStore()
-		s.AddStep(Step{Name: "web", Provider: "echo", Icon: []byte("not a png")})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "web", Provider: "echo", Icon: []byte("not a png")})
 
 		step := s.Snapshot().Steps[0]
 		assert.Equal(t, "echo", step.Provider)
@@ -78,96 +78,143 @@ func TestAddStep(t *testing.T) {
 	})
 }
 
+func TestSetStepIfState(t *testing.T) {
+	for _, state := range []State{Pending, Running, Ready, Failed} {
+		s := NewStore()
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"})
+		s.SetStep(envID("web"), state, "before")
+		var events []Event
+		s.OnChange(func(event Event) { events = append(events, event) })
+		s.SetStepIfState(envID("web"), Pending, Skipped, "")
+		step := s.Snapshot().Steps[0]
+		if state == Pending {
+			assert.Equal(t, Skipped, step.State)
+			assert.Empty(t, step.Message)
+			assert.Len(t, events, 1)
+		} else {
+			assert.Equal(t, state, step.State)
+			assert.Equal(t, "before", step.Message)
+			assert.Empty(t, events)
+		}
+	}
+}
+
 func TestSetStep(t *testing.T) {
 	s := NewStore()
-	s.AddStep(Step{Name: "web"})
+	s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"})
 
-	s.SetStep("web", Running, "")
+	s.SetStep(envID("web"), Running, "")
 	assert.Equal(t, Running, s.Snapshot().Steps[0].State)
 
-	s.SetStep("web", Failed, "boom")
+	s.SetStep(envID("web"), Failed, "boom")
 	assert.Equal(t, Failed, s.Snapshot().Steps[0].State)
 	assert.Equal(t, "boom", s.Snapshot().Steps[0].Message)
 
 	// A step that no one announced still appears.
-	s.SetStep("late", Ready, "")
+	s.SetStep(envID("late"), Ready, "")
 	require.Len(t, s.Snapshot().Steps, 2)
+}
+
+func TestScopes(t *testing.T) {
+	t.Run("equal names in the two scopes keep separate rows and logs", func(t *testing.T) {
+		s := NewStore()
+		setup := config.StepID{Scope: config.ScopeSetup, Name: "web"}
+		s.AddStep(Step{Scope: config.ScopeSetup, Name: "web"})
+		s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"})
+
+		s.SetStep(setup, Failed, "boom")
+		s.SetStep(envID("web"), Ready, "")
+		s.AddStepDetail(setup, Detail{Value: "setup detail"})
+		s.Log(setup, "stdout", "from setup")
+		s.Log(envID("web"), "stdout", "from env")
+
+		v := s.Snapshot()
+		require.Len(t, v.Steps, 2)
+		assert.Equal(t, Failed, v.Steps[0].State)
+		assert.Equal(t, Ready, v.Steps[1].State)
+		assert.Len(t, v.Steps[0].Details, 1)
+		assert.Empty(t, v.Steps[1].Details)
+		require.Len(t, v.StepLogs[setup], 1)
+		assert.Equal(t, "from setup", v.StepLogs[setup][0].Text)
+		require.Len(t, v.StepLogs[envID("web")], 1)
+		assert.Equal(t, "from env", v.StepLogs[envID("web")][0].Text)
+	})
 }
 
 func TestSetStepProgress(t *testing.T) {
 	s := NewStore()
-	s.AddStep(Step{Name: "web"})
+	s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"})
 
 	var got Event
 	s.OnChange(func(e Event) { got = e })
 
-	s.SetStepProgress("web", 0.5)
+	s.SetStepProgress(envID("web"), 0.5)
 	assert.InDelta(t, 0.5, s.Snapshot().Steps[0].Progress, 0)
-	assert.Equal(t, StepProgress{Name: "web", Progress: 0.5}, got,
+	assert.Equal(t, StepProgress{Scope: config.ScopeEnv, Name: "web", Progress: 0.5}, got,
 		"a progress tick notifies StepProgress, not the wider Step, so a listener can patch just the bar")
 
-	s.SetStepProgress("nobody", 0.9) // must not panic or add a step
+	s.SetStepProgress(envID("nobody"), 0.9) // must not panic or add a step
 	assert.Len(t, s.Snapshot().Steps, 1)
 }
 
 func TestAddStepDetail(t *testing.T) {
 	s := NewStore()
-	s.AddStep(Step{Name: "web"})
-	s.AddStepDetail("web", Detail{Value: "web.kevin.test", Href: "https://web.kevin.test", Copyable: true})
+	s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"})
+	s.AddStepDetail(envID("web"), Detail{Value: "web.kevin.test", Href: "https://web.kevin.test", Copyable: true})
 	assert.Equal(t, []Detail{{Value: "web.kevin.test", Href: "https://web.kevin.test", Copyable: true}},
 		s.Snapshot().Steps[0].Details)
 
 	// A step can publish more than one detail.
-	s.AddStepDetail("web", Detail{Label: "tcp postgres", Value: "127.0.0.1:54321", Copyable: true})
+	s.AddStepDetail(envID("web"), Detail{Label: "tcp postgres", Value: "127.0.0.1:54321", Copyable: true})
 	assert.Len(t, s.Snapshot().Steps[0].Details, 2)
 
-	s.AddStepDetail("nobody", Detail{Value: "x"}) // must not panic or add a step
+	s.AddStepDetail(envID("nobody"), Detail{Value: "x"}) // must not panic or add a step
 	assert.Len(t, s.Snapshot().Steps, 1)
 }
 
 func TestSetStepInputs(t *testing.T) {
 	s := NewStore()
-	s.AddStep(Step{Name: "web"})
+	s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"})
 	assert.Empty(t, s.Snapshot().Steps[0].Inputs)
 
 	rows := []Detail{{Label: "image", Value: "postgres:16"}}
-	s.SetStepInputs("web", rows)
+	s.SetStepInputs(envID("web"), rows)
 	assert.Equal(t, rows, s.Snapshot().Steps[0].Inputs)
 
 	// A later call replaces the set rather than appending to it.
-	s.SetStepInputs("web", []Detail{{Label: "port", Value: "5432"}})
+	s.SetStepInputs(envID("web"), []Detail{{Label: "port", Value: "5432"}})
 	assert.Equal(t, []Detail{{Label: "port", Value: "5432"}}, s.Snapshot().Steps[0].Inputs)
 
-	s.SetStepInputs("nobody", rows) // must not panic or add a step
+	s.SetStepInputs(envID("nobody"), rows) // must not panic or add a step
 	assert.Len(t, s.Snapshot().Steps, 1)
 }
 
 func TestSetStepOutputs(t *testing.T) {
 	s := NewStore()
-	s.AddStep(Step{Name: "web"})
+	s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"})
 	assert.Empty(t, s.Snapshot().Steps[0].Outputs)
 
 	rows := []Detail{{Label: "endpoint", Value: "localhost:55432"}}
-	s.SetStepOutputs("web", rows)
+	s.SetStepOutputs(envID("web"), rows)
 	assert.Equal(t, rows, s.Snapshot().Steps[0].Outputs)
 
 	// A later call replaces the set rather than appending to it.
-	s.SetStepOutputs("web", []Detail{{Label: "dsn", Value: "***", Sensitive: true}})
+	s.SetStepOutputs(envID("web"), []Detail{{Label: "dsn", Value: "***", Sensitive: true}})
 	assert.Equal(t, []Detail{{Label: "dsn", Value: "***", Sensitive: true}}, s.Snapshot().Steps[0].Outputs)
 
-	s.SetStepOutputs("nobody", rows) // must not panic or add a step
+	s.SetStepOutputs(envID("nobody"), rows) // must not panic or add a step
 	assert.Len(t, s.Snapshot().Steps, 1)
 }
 
 func TestSetStepIdempotent(t *testing.T) {
 	s := NewStore()
-	s.AddStep(Step{Name: "web"})
+	s.AddStep(Step{Scope: config.ScopeEnv, Name: "web"})
 	assert.False(t, s.Snapshot().Steps[0].Idempotent, "a step defaults to not idempotent")
 
-	s.SetStepIdempotent("web", true)
+	s.SetStepIdempotent(envID("web"), true)
 	assert.True(t, s.Snapshot().Steps[0].Idempotent)
 
-	s.SetStepIdempotent("nobody", true) // must not panic or add a step
+	s.SetStepIdempotent(envID("nobody"), true) // must not panic or add a step
 	assert.Len(t, s.Snapshot().Steps, 1)
 }
 
@@ -204,23 +251,23 @@ func TestValidIcon(t *testing.T) {
 func TestLog(t *testing.T) {
 	t.Run("derives per-step logs from the shared buffer", func(t *testing.T) {
 		s := NewStore()
-		s.Log("web", "stdout", "web one")
-		s.Log("api", "stdout", "api one")
-		s.Log("web", "stdout", "web two")
+		s.Log(envID("web"), "stdout", "web one")
+		s.Log(envID("api"), "stdout", "api one")
+		s.Log(envID("web"), "stdout", "web two")
 
 		v := s.Snapshot()
 		require.Len(t, v.Logs, 3, "the shared buffer keeps every line, interleaved")
-		require.Len(t, v.StepLogs["web"], 2)
-		assert.Equal(t, "web one", v.StepLogs["web"][0].Text)
-		assert.Equal(t, "web two", v.StepLogs["web"][1].Text)
-		require.Len(t, v.StepLogs["api"], 1)
-		assert.Equal(t, "api one", v.StepLogs["api"][0].Text)
+		require.Len(t, v.StepLogs[envID("web")], 2)
+		assert.Equal(t, "web one", v.StepLogs[envID("web")][0].Text)
+		assert.Equal(t, "web two", v.StepLogs[envID("web")][1].Text)
+		require.Len(t, v.StepLogs[envID("api")], 1)
+		assert.Equal(t, "api one", v.StepLogs[envID("api")][0].Text)
 	})
 
 	t.Run("is bounded", func(t *testing.T) {
 		s := NewStore()
 		for i := range maxLines + 50 {
-			s.Log("web", "stdout", strings.Repeat("x", 1)+string(rune('a'+i%26)))
+			s.Log(envID("web"), "stdout", strings.Repeat("x", 1)+string(rune('a'+i%26)))
 		}
 
 		v := s.Snapshot()
@@ -240,4 +287,9 @@ func TestRequestsAreBoundedAndNewestFirst(t *testing.T) {
 		s.Record(Request{Path: "/x"})
 	}
 	assert.Len(t, s.Snapshot().Requests, maxRequests)
+}
+
+// envID is the identity of the env step name.
+func envID(name string) config.StepID {
+	return config.StepID{Scope: config.ScopeEnv, Name: name}
 }

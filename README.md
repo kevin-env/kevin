@@ -7,7 +7,7 @@ Getting a local environment running usually means a page of setup steps, a pile 
 ## Features
 
 - **Parallel startup in dependency order.** Steps with no dependency between them start at the same time. Each step gets the outputs of the steps it needs, such as an address or a kubeconfig path.
-- **Clean teardown.** Ctrl-C or a failed step removes everything kevin started, even after a crash.
+- **Clean teardown.** On exit, kevin removes environment resources and keeps setup resources. If removal fails, resources can remain for a later cleanup.
 - **HTTPS names for your services.** A local proxy serves each service under a name such as `web.kevin.home`.
 - **Egress control.** The proxy can block outbound traffic to hosts you did not allow.
 - **Plugins.** Each step type is a plugin. You can write your own in any language that speaks gRPC.

@@ -157,8 +157,8 @@ func (s *ConsoleBrowserSuite) SetupSuite() {
 // TestGroupCollapsesAndExpands proves the sidebar's group row hides its
 // members until clicked.
 func (s *ConsoleBrowserSuite) TestGroupCollapsesAndExpands() {
-	member := `[id="step-db.primary"]`
-	toggle := `label[for="group-toggle-db"]`
+	member := `[id="step-env.db.primary"]`
+	toggle := `label[for="group-toggle-env.db"]`
 	s.Require().NoError(chromedp.Do(s.tab,
 		chromedp.WaitNotVisible(chromedp.CSS(member)),
 		chromedp.Click(chromedp.CSS(toggle)),
@@ -172,8 +172,8 @@ func (s *ConsoleBrowserSuite) TestGroupCollapsesAndExpands() {
 // that expands into its members on click or Enter, and collapses again
 // from the button above the graph.
 func (s *ConsoleBrowserSuite) TestGraphTabExpandsAGroup() {
-	group := `#graph .graph-node[data-group="db"]`
-	member := `#graph .graph-node[data-step="db.primary"]`
+	group := `#graph .graph-node[data-group="env.db"]`
+	member := `#graph .graph-node[data-step="env.db.primary"]`
 	s.T().Cleanup(func() { _, _ = chromedp.Run(s.tab, chromedp.Reload()) })
 	s.Require().NoError(chromedp.Do(s.tab,
 		chromedp.Click(chromedp.CSS(`label[for="tab-graph"]`)),
@@ -181,7 +181,7 @@ func (s *ConsoleBrowserSuite) TestGraphTabExpandsAGroup() {
 		chromedp.Click(chromedp.CSS(group)),
 		chromedp.WaitVisible(chromedp.CSS(member)),
 		chromedp.WaitNotPresent(chromedp.CSS(group)),
-		chromedp.Click(chromedp.CSS(`#graph .graph-collapse[data-group="db"]`)),
+		chromedp.Click(chromedp.CSS(`#graph .graph-collapse[data-group="env.db"]`)),
 		chromedp.WaitVisible(chromedp.CSS(group)),
 		chromedp.WaitNotPresent(chromedp.CSS(member)),
 		chromedp.Focus(chromedp.CSS(group)),
@@ -203,21 +203,21 @@ func (s *ConsoleBrowserSuite) TestGraphTabCatchesUpWhenOpened() {
 		return n
 	}
 	lines := func() int {
-		n, err := chromedp.Run(s.tab, chromedp.Evaluate[int](`document.getElementById('log-web').children.length`))
+		n, err := chromedp.Run(s.tab, chromedp.Evaluate[int](`document.getElementById('log-env.web').children.length`))
 		s.Require().NoError(err)
 		return n
 	}
 	s.T().Cleanup(func() { _, _ = chromedp.Run(s.tab, chromedp.Reload()) })
-	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`#step-web.state-ready`))))
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`[id="step-env.web"].state-ready`))))
 	_, err := chromedp.Run(s.tab, chromedp.Evaluate[bool](record))
 	s.Require().NoError(err)
 	before := lines()
 
 	s.hoverWebRow()
-	s.Require().NoError(chromedp.Do(s.tab, chromedp.Click(chromedp.CSS(`#step-web .split-btn`))))
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.Click(chromedp.CSS(`[id="step-env.web"] .split-btn`))))
 	s.Require().Eventually(func() bool { return lines() > before }, defaultTimeout, 100*time.Millisecond,
 		"the rerun must reach the page")
-	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`#step-web.state-ready`))))
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`[id="step-env.web"].state-ready`))))
 	s.Zero(redraws(), "the graph waits while its tab is hidden")
 
 	s.Require().NoError(chromedp.Do(s.tab, chromedp.Click(chromedp.CSS(`label[for="tab-graph"]`))))
@@ -236,31 +236,31 @@ func (s *ConsoleBrowserSuite) TestGraphTabRedrawsOnARerun() {
 		true`
 	s.Require().NoError(chromedp.Do(s.tab,
 		chromedp.Click(chromedp.CSS(`label[for="tab-graph"]`)),
-		chromedp.Click(chromedp.CSS(`#graph .graph-node[data-group="db"]`)),
-		chromedp.WaitVisible(chromedp.CSS(`#graph .graph-node[data-step="db.primary"]`)),
+		chromedp.Click(chromedp.CSS(`#graph .graph-node[data-group="env.db"]`)),
+		chromedp.WaitVisible(chromedp.CSS(`#graph .graph-node[data-step="env.db.primary"]`)),
 	))
 	s.T().Cleanup(func() { _, _ = chromedp.Run(s.tab, chromedp.Reload()) })
 	_, err := chromedp.Run(s.tab, chromedp.Evaluate[bool](record))
 	s.Require().NoError(err)
 
 	s.hoverWebRow()
-	s.Require().NoError(chromedp.Do(s.tab, chromedp.Click(chromedp.CSS(`#step-web .split-btn`))))
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.Click(chromedp.CSS(`[id="step-env.web"] .split-btn`))))
 	s.Require().Eventually(func() bool {
 		n, err := chromedp.Run(s.tab, chromedp.Evaluate[int](`window.graphRedraws`))
 		return err == nil && n > 0
 	}, defaultTimeout, 100*time.Millisecond, "the graph must redraw after the rerun")
 	s.Require().NoError(chromedp.Do(s.tab,
-		chromedp.WaitVisible(chromedp.CSS(`#graph .graph-node.state-ready[data-step="web"]`)),
-		chromedp.WaitVisible(chromedp.CSS(`#graph .graph-node[data-step="db.primary"]`)),
+		chromedp.WaitVisible(chromedp.CSS(`#graph .graph-node.state-ready[data-step="env.web"]`)),
+		chromedp.WaitVisible(chromedp.CSS(`#graph .graph-node[data-step="env.db.primary"]`)),
 	))
 }
 
 // TestGroupIsCollapsedAgainAfterReload proves an expanded group is not
 // remembered across a page reload.
 func (s *ConsoleBrowserSuite) TestGroupIsCollapsedAgainAfterReload() {
-	member := `[id="step-db.primary"]`
+	member := `[id="step-env.db.primary"]`
 	s.Require().NoError(chromedp.Do(s.tab,
-		chromedp.Click(chromedp.CSS(`label[for="group-toggle-db"]`)),
+		chromedp.Click(chromedp.CSS(`label[for="group-toggle-env.db"]`)),
 		chromedp.WaitVisible(chromedp.CSS(member)),
 		chromedp.Reload(),
 		chromedp.WaitVisible(chromedp.CSS(`#steps`)),
@@ -272,19 +272,19 @@ func (s *ConsoleBrowserSuite) TestGroupIsCollapsedAgainAfterReload() {
 // the step's log panel over SSE: the page is never reloaded.
 func (s *ConsoleBrowserSuite) TestStepLogsGrowWithoutAReload() {
 	lines := func() int {
-		n, err := chromedp.Run(s.tab, chromedp.Evaluate[int](`document.getElementById('log-web').children.length`))
+		n, err := chromedp.Run(s.tab, chromedp.Evaluate[int](`document.getElementById('log-env.web').children.length`))
 		s.Require().NoError(err)
 		return n
 	}
-	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`#step-web.state-ready`))))
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`[id="step-env.web"].state-ready`))))
 	_, err := chromedp.Run(s.tab, chromedp.Evaluate[bool](`window.sameDocument = true`))
 	s.Require().NoError(err)
 	before := lines()
 
 	s.hoverWebRow()
 	s.Require().NoError(chromedp.Do(s.tab,
-		chromedp.WaitVisible(chromedp.CSS(`#step-web .split-btn`)),
-		chromedp.Click(chromedp.CSS(`#step-web .split-btn`)),
+		chromedp.WaitVisible(chromedp.CSS(`[id="step-env.web"] .split-btn`)),
+		chromedp.Click(chromedp.CSS(`[id="step-env.web"] .split-btn`)),
 	))
 	s.Require().Eventually(func() bool { return lines() > before }, defaultTimeout, 100*time.Millisecond,
 		"the rerun's log lines must reach the open page")
@@ -292,14 +292,14 @@ func (s *ConsoleBrowserSuite) TestStepLogsGrowWithoutAReload() {
 	same, err := chromedp.Run(s.tab, chromedp.Evaluate[bool](`window.sameDocument === true`))
 	s.Require().NoError(err)
 	s.True(same, "the page must not have reloaded")
-	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`#step-web.state-ready`))))
+	s.Require().NoError(chromedp.Do(s.tab, chromedp.WaitReady(chromedp.CSS(`[id="step-env.web"].state-ready`))))
 }
 
 // hoverWebRow moves the mouse to the center of the web step's sidebar row,
 // the way a user reveals its rerun controls.
 func (s *ConsoleBrowserSuite) hoverWebRow() {
 	xy, err := chromedp.Run(s.tab, chromedp.Evaluate[[]float64](
-		`(() => { const r = document.getElementById('step-web').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`))
+		`(() => { const r = document.getElementById('step-env.web').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`))
 	s.Require().NoError(err)
 	s.Require().Len(xy, 2)
 	s.Require().NoError(chromedp.Do(s.tab, chromedp.MouseEvent(chromedp.MouseMoved, xy[0], xy[1])))
@@ -309,7 +309,7 @@ func (s *ConsoleBrowserSuite) hoverWebRow() {
 // rerun, and the step's row follows it through to ready over SSE with no
 // page reload.
 func (s *ConsoleBrowserSuite) TestRerunButtonCyclesTheStep() {
-	const record = `const cls = () => { const el = document.getElementById('step-web'); return el ? el.className : ''; };
+	const record = `const cls = () => { const el = document.getElementById('step-env.web'); return el ? el.className : ''; };
 		window.webStates = [cls()];
 		new MutationObserver(() => {
 			const c = cls();
@@ -321,8 +321,8 @@ func (s *ConsoleBrowserSuite) TestRerunButtonCyclesTheStep() {
 
 	s.hoverWebRow()
 	s.Require().NoError(chromedp.Do(s.tab,
-		chromedp.WaitVisible(chromedp.CSS(`#step-web .split-btn`)),
-		chromedp.Click(chromedp.CSS(`#step-web .split-btn`)),
+		chromedp.WaitVisible(chromedp.CSS(`[id="step-env.web"] .split-btn`)),
+		chromedp.Click(chromedp.CSS(`[id="step-env.web"] .split-btn`)),
 	))
 	s.Require().Eventually(func() bool {
 		states, err := chromedp.Run(s.tab, chromedp.Evaluate[string](`window.webStates.join('|')`))

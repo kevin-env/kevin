@@ -131,8 +131,9 @@ func collectExprs(v any, exprs *[]string) error {
 	return nil
 }
 
-// selectRoots parses exprStr and reports the field name of every
-// "needs.<field>..." and "setup.<field>..." select chain in it - a chain
+// selectRoots parses exprStr and reports the dependency name of every
+// "needs.<name>..." and "setup.<name>..." select chain in it, and of every
+// "needs['<name>']" and "setup['<name>']" index with a literal name - a chain
 // rooted at an identifier named "needs" or "setup", whatever comes after.
 func selectRoots(env *cel.Env, exprStr string) ([]string, []string, error) {
 	parsed, iss := env.Parse(exprStr)
@@ -143,22 +144,48 @@ func selectRoots(env *cel.Env, exprStr string) ([]string, []string, error) {
 	var needsRefs, setupRefs []string
 	root := parsed.NativeRep().Expr()
 	celast.PreOrderVisit(root, celast.NewExprVisitor(func(e celast.Expr) {
-		if e.Kind() != celast.SelectKind {
+		rootName, name, ok := rootedName(e)
+		if !ok {
 			return
 		}
-		sel := e.AsSelect()
-		operand := sel.Operand()
-		if operand.Kind() != celast.IdentKind {
-			return
-		}
-		switch operand.AsIdent() {
+		switch rootName {
 		case rootNeeds:
-			needsRefs = append(needsRefs, sel.FieldName())
+			needsRefs = append(needsRefs, name)
 		case rootSetup:
-			setupRefs = append(setupRefs, sel.FieldName())
+			setupRefs = append(setupRefs, name)
 		}
 	}))
 	return needsRefs, setupRefs, nil
+}
+
+// rootedName returns the identifier that e selects from and the name it
+// selects: the field of a select, or the literal string of an index. ok is
+// false when e is neither, or when its operand is not an identifier.
+func rootedName(e celast.Expr) (string, string, bool) {
+	var operand celast.Expr
+	var name string
+	switch e.Kind() {
+	case celast.SelectKind:
+		sel := e.AsSelect()
+		operand, name = sel.Operand(), sel.FieldName()
+	case celast.CallKind:
+		call := e.AsCall()
+		args := call.Args()
+		if call.FunctionName() != "_[_]" || len(args) != 2 || args[1].Kind() != celast.LiteralKind {
+			return "", "", false
+		}
+		literal, isString := args[1].AsLiteral().Value().(string)
+		if !isString {
+			return "", "", false
+		}
+		operand, name = args[0], literal
+	default:
+		return "", "", false
+	}
+	if operand.Kind() != celast.IdentKind {
+		return "", "", false
+	}
+	return operand.AsIdent(), name, true
 }
 
 // keyRef names one needs/setup value a "${...}" expression's select chain

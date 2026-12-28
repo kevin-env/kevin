@@ -227,16 +227,16 @@ func (s *DAGSuite) TestRerunCascade() {
 	plain, code := s.runToCompletion(dir, "-C", dir, "rerun", "a")
 	s.Equal(0, code, "output:\n%s", plain)
 	lines := strings.Split(strings.TrimSpace(plain), "\n")
-	s.Contains(lines, "a ready", "output:\n%s", plain)
-	s.NotContains(plain, "b ready", "only the target is reported without --cascade")
-	s.NotContains(plain, "c ready", "only the target is reported without --cascade")
+	s.Contains(lines, "env.a ready", "output:\n%s", plain)
+	s.NotContains(plain, "env.b ready", "only the target is reported without --cascade")
+	s.NotContains(plain, "env.c ready", "only the target is reported without --cascade")
 
 	cascaded, code := s.runToCompletion(dir, "-C", dir, "rerun", "a", "--cascade")
 	s.Equal(0, code, "output:\n%s", cascaded)
 	lines = strings.Split(strings.TrimSpace(cascaded), "\n")
-	s.Contains(lines, "a ready", "output:\n%s", cascaded)
-	s.Contains(lines, "b ready", "output:\n%s", cascaded)
-	s.Contains(lines, "c ready", "output:\n%s", cascaded)
+	s.Contains(lines, "env.a ready", "output:\n%s", cascaded)
+	s.Contains(lines, "env.b ready", "output:\n%s", cascaded)
+	s.Contains(lines, "env.c ready", "output:\n%s", cascaded)
 }
 
 // groupsCUE mirrors examples/groups/kevin.cue.

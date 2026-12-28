@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kevin-env/kevin/internal/config"
 )
 
 // writeLog writes lines, one NDJSON object per entry, to a fresh file
@@ -28,7 +30,7 @@ func TestReadSince(t *testing.T) {
 			`{"time":"2026-01-01T00:00:01Z","msg":"world","step":"web","stream":"stdout"}`,
 		)
 
-		entries, cursor, err := ReadSince(path, "", "")
+		entries, cursor, err := ReadSince(path, config.StepID{}, "")
 		require.NoError(t, err)
 		require.Len(t, entries, 2)
 		assert.Equal(t, "hello", entries[0].Text)
@@ -42,16 +44,40 @@ func TestReadSince(t *testing.T) {
 			`{"time":"2026-01-01T00:00:01Z","msg":"b","step":"db","stream":"stdout"}`,
 		)
 
-		entries, _, err := ReadSince(path, "db", "")
+		entries, _, err := ReadSince(path, config.StepID{Name: "db"}, "")
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
 		assert.Equal(t, "b", entries[0].Text)
 	})
 
+	t.Run("keeps equal names of the two scopes apart", func(t *testing.T) {
+		path := writeLog(t,
+			`{"time":"2026-01-01T00:00:00Z","msg":"a","scope":"setup","step":"web","stream":"stdout"}`,
+			`{"time":"2026-01-01T00:00:01Z","msg":"b","scope":"env","step":"web","stream":"stdout"}`,
+		)
+
+		for _, tt := range []struct {
+			step config.StepID
+			want []string
+		}{
+			{step: config.StepID{Scope: config.ScopeSetup, Name: "web"}, want: []string{"a"}},
+			{step: config.StepID{Scope: config.ScopeEnv, Name: "web"}, want: []string{"b"}},
+			{step: config.StepID{Name: "web"}, want: []string{"a", "b"}},
+		} {
+			entries, _, err := ReadSince(path, tt.step, "")
+			require.NoError(t, err)
+			got := make([]string, 0, len(entries))
+			for _, e := range entries {
+				got = append(got, e.Text)
+			}
+			assert.Equal(t, tt.want, got, tt.step)
+		}
+	})
+
 	t.Run("a later call with the returned cursor sees only what was appended after", func(t *testing.T) {
 		path := writeLog(t, `{"time":"2026-01-01T00:00:00Z","msg":"first","step":"web","stream":"stdout"}`)
 
-		_, cursor, err := ReadSince(path, "", "")
+		_, cursor, err := ReadSince(path, config.StepID{}, "")
 		require.NoError(t, err)
 
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
@@ -60,7 +86,7 @@ func TestReadSince(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, f.Close())
 
-		entries, _, err := ReadSince(path, "", cursor)
+		entries, _, err := ReadSince(path, config.StepID{}, cursor)
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
 		assert.Equal(t, "second", entries[0].Text)
@@ -75,27 +101,27 @@ func TestReadSince(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, f.Close())
 
-		entries, cursor, err := ReadSince(path, "", "")
+		entries, cursor, err := ReadSince(path, config.StepID{}, "")
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
 		assert.Equal(t, "complete", entries[0].Text)
 
 		// Calling again with the same cursor still sees nothing new - the
 		// partial line was never consumed.
-		entries, _, err = ReadSince(path, "", cursor)
+		entries, _, err = ReadSince(path, config.StepID{}, cursor)
 		require.NoError(t, err)
 		assert.Empty(t, entries)
 	})
 
 	t.Run("reports ErrNotFound for a missing log file", func(t *testing.T) {
-		_, _, err := ReadSince(filepath.Join(t.TempDir(), "missing.ndjson"), "", "")
+		_, _, err := ReadSince(filepath.Join(t.TempDir(), "missing.ndjson"), config.StepID{}, "")
 		require.ErrorIs(t, err, ErrNotFound)
 	})
 
 	t.Run("reports ErrInvalidCursor for a malformed cursor", func(t *testing.T) {
 		path := writeLog(t, `{"time":"2026-01-01T00:00:00Z","msg":"a","step":"web","stream":"stdout"}`)
 
-		_, _, err := ReadSince(path, "", "not-a-cursor")
+		_, _, err := ReadSince(path, config.StepID{}, "not-a-cursor")
 		require.ErrorIs(t, err, ErrInvalidCursor)
 	})
 
@@ -104,11 +130,11 @@ func TestReadSince(t *testing.T) {
 			`{"time":"2026-01-01T00:00:00Z","msg":"a","step":"web","stream":"stdout"}`,
 			`{"time":"2026-01-01T00:00:01Z","msg":"b","step":"web","stream":"stdout"}`,
 		)
-		_, cursor, err := ReadSince(longPath, "", "")
+		_, cursor, err := ReadSince(longPath, config.StepID{}, "")
 		require.NoError(t, err)
 
 		shortPath := writeLog(t, `{"time":"2026-01-01T00:00:00Z","msg":"a","step":"web","stream":"stdout"}`)
-		_, _, err = ReadSince(shortPath, "", cursor)
+		_, _, err = ReadSince(shortPath, config.StepID{}, cursor)
 		require.ErrorIs(t, err, ErrStaleCursor)
 	})
 }

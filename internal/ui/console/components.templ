@@ -65,7 +65,7 @@ templ Page(v View) {
 						for _, s := range v.Steps {
 							if s.Group == "" {
 								if s.IsGroup {
-									@GroupItem(s, stepsByGroup(v.Steps)[s.Name])
+									@GroupItem(s, stepsByGroup(v.Steps)[s.ID()])
 								} else {
 									@StepItem(s)
 								}
@@ -104,7 +104,7 @@ templ Page(v View) {
 							<div class="log-steps">
 								<label for="logtab-all">All</label>
 								for _, s := range v.Steps {
-									<label for={ "logtab-" + s.Name }>
+									<label for={ "logtab-" + domKey(s) }>
 										if s.State == session.Running {
 											<span class="log-live-dot" title="streaming"></span>
 										}
@@ -120,9 +120,9 @@ templ Page(v View) {
 									}
 								</div>
 								for _, s := range v.Steps {
-									<input type="radio" name="logtab" id={ "logtab-" + s.Name } class="logtabinput"/>
-									<div id={ "log-" + s.Name } class="logpanel scroll">
-										for _, l := range v.StepLogs[s.Name] {
+									<input type="radio" name="logtab" id={ "logtab-" + domKey(s) } class="logtabinput"/>
+									<div id={ "log-" + domKey(s) } class="logpanel scroll">
+										for _, l := range v.StepLogs[s.ID()] {
 											@LogLine(l)
 										}
 									</div>
@@ -270,13 +270,30 @@ func pacURL(proxyAddr string) string {
 	return "http://" + proxyAddr + proxy.PACPath
 }
 
-// stepsByGroup groups steps by their own Group field, preserving each
-// group's member order.
-func stepsByGroup(steps []session.Step) map[string][]session.Step {
-	m := make(map[string][]session.Step)
+// domKey is the suffix of every element id that belongs to s, and the
+// selector its rerun and detail controls send.
+func domKey(s session.Step) string {
+	return s.ID().String()
+}
+
+// byID is the CSS selector for the element with id. The id holds dots, which
+// a "#id" selector reads as classes.
+func byID(id string) string {
+	return `[id="` + id + `"]`
+}
+
+// groupID is the identity of the group that s is a member of.
+func groupID(s session.Step) config.StepID {
+	return config.StepID{Scope: s.Scope, Name: s.Group}
+}
+
+// stepsByGroup groups steps by the group they are a member of, preserving
+// each group's member order.
+func stepsByGroup(steps []session.Step) map[config.StepID][]session.Step {
+	m := make(map[config.StepID][]session.Step)
 	for _, s := range steps {
 		if s.Group != "" {
-			m[s.Group] = append(m[s.Group], s)
+			m[groupID(s)] = append(m[groupID(s)], s)
 		}
 	}
 	return m
@@ -367,7 +384,7 @@ templ pluginIcon(s session.Step) {
 // step (a gate for some other step - a probe, or builtin:route) reads
 // muted, so the steps that do the real work keep the visual weight.
 templ StepItem(s session.Step) {
-	<li id={ "step-" + s.Name } hx-swap-oob="true" class={ "row", templ.KV("compact", s.Compact), "state-" + string(s.State) }>
+	<li id={ "step-" + domKey(s) } hx-swap-oob="true" class={ "row", templ.KV("compact", s.Compact), "state-" + string(s.State) }>
 		<span class="state-dot" aria-hidden="true"></span>
 		if s.Kind != "" {
 			<span class={ "kind-mark", "kind-" + s.Kind } title={ s.Kind } role="img" aria-label={ s.Kind }>@kindIcon(s.Kind)</span>
@@ -378,7 +395,10 @@ templ StepItem(s session.Step) {
 			@pluginIcon(s)
 		</span>
 		<span class="row-body">
-			<span class="name" data-step={ s.Name } onclick="openDetail(this)" title="view details, inputs, and outputs">{ s.Label }</span>
+			<span class="name" data-step={ domKey(s) } onclick="openDetail(this)" title="view details, inputs, and outputs">
+				@scopeTag(s)
+				{ s.Label }
+			</span>
 			<span class="row-end">
 				@idempotentBadge(s)
 				@crossScopeBadge(s)
@@ -387,7 +407,7 @@ templ StepItem(s session.Step) {
 			</span>
 		</span>
 		if s.State == session.Running || s.State == session.Removing {
-			@progressBar(s.Name, s.Progress)
+			@progressBar(domKey(s), s.Progress)
 		}
 		if s.Message != "" {
 			<span class="msg">{ s.Message }</span>
@@ -397,19 +417,24 @@ templ StepItem(s session.Step) {
 }
 
 // progressBar is a running (or removing) step's progress bar: a fixed
-// "bar-<name>" id (the target [oobProgress] patches) wrapping a fill sized
+// "bar-<key>" id (the target [oobProgress] patches) wrapping a fill sized
 // to progress, hidden via the bar-hidden class when progress is 0.
-templ progressBar(name string, progress float64) {
-	<div id={ "bar-" + name } class={ "bar", templ.KV("bar-hidden", progress <= 0) }>
+templ progressBar(key string, progress float64) {
+	<div id={ "bar-" + key } class={ "bar", templ.KV("bar-hidden", progress <= 0) }>
 		<div class="bar-fill" style={ fmt.Sprintf("width:%.0f%%", progress*100) }></div>
 	</div>
 }
 
+// progressKey is the domKey of the step that p reports on.
+func progressKey(p session.StepProgress) string {
+	return config.StepID{Scope: p.Scope, Name: p.Name}.String()
+}
+
 // oobProgress replaces one step's progress bar out of band, targeted at
-// its "bar-<name>" id - the rest of the step's sidebar entry is untouched.
+// its "bar-<key>" id - the rest of the step's sidebar entry is untouched.
 templ oobProgress(p session.StepProgress) {
-	<hx-partial hx-target={ "#bar-" + p.Name } hx-swap="outerHTML">
-		@progressBar(p.Name, p.Progress)
+	<hx-partial hx-target={ byID("bar-" + progressKey(p)) } hx-swap="outerHTML">
+		@progressBar(progressKey(p), p.Progress)
 	</hx-partial>
 }
 
@@ -420,9 +445,9 @@ templ oobProgress(p session.StepProgress) {
 // its header (see groupHeader) - so a later state change never re-collapses
 // an already-expanded group by replacing its checkbox out from under it.
 templ GroupItem(s session.Step, members []session.Step) {
-	<li id={ "step-" + s.Name } class="group">
-		<input type="checkbox" id={ "group-toggle-" + s.Name } class="group-toggle"/>
-		<label for={ "group-toggle-" + s.Name } class="group-header">
+	<li id={ "step-" + domKey(s) } class="group">
+		<input type="checkbox" id={ "group-toggle-" + domKey(s) } class="group-toggle"/>
+		<label for={ "group-toggle-" + domKey(s) } class="group-header">
 			@groupHeader(s)
 			@crossScopeBadge(s)
 		</label>
@@ -438,9 +463,12 @@ templ GroupItem(s session.Step, members []session.Step) {
 // update replaces on its own, leaving the toggle checkbox (and so whether
 // the group reads expanded or collapsed) untouched.
 templ groupHeader(s session.Step) {
-	<span id={ "group-header-" + s.Name } hx-swap-oob="true" class={ "group-header-content", "state-" + string(s.State) }>
+	<span id={ "group-header-" + domKey(s) } hx-swap-oob="true" class={ "group-header-content", "state-" + string(s.State) }>
 		<span class="disclosure">@icon("chevron")</span>
-		<span class="name">{ s.Label }</span>
+		<span class="name">
+			@scopeTag(s)
+			{ s.Label }
+		</span>
 		<span class="status-text">{ string(s.State) }</span>
 		if s.Message != "" {
 			<span class="msg">{ s.Message }</span>
@@ -455,6 +483,11 @@ templ idempotentBadge(s session.Step) {
 	if s.Idempotent {
 		<span class="badge-idempotent" title="idempotent - safe to include in a cascading rerun of a step this depends on" role="img" aria-label="idempotent">@icon("idempotent")</span>
 	}
+}
+
+// scopeTag names the scope s belongs to, so setup.db and env.db read apart.
+templ scopeTag(s session.Step) {
+	<span class={ "scope-tag", "scope-" + s.Scope.String() } title={ s.Scope.String() + " step" }>{ s.Scope.String() }</span>
 }
 
 // crossScopeBadge marks a step that reads one or more setup-scope steps'
@@ -474,18 +507,18 @@ templ readyActions(s session.Step) {
 	if s.State == session.Ready {
 		<span class="row-actions">
 			<span class="split-controls">
-				<button type="button" class="split-btn" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;false&#34;}" hx-swap="none" title="rerun just this step" aria-label={ "rerun " + s.Label }>@icon("rerun")</button>
-				<label for={ "rerun-menu-" + s.Name } class="split-caret" title="more rerun options">@icon("caret")</label>
+				<button type="button" class="split-btn" hx-post={ "/steps/" + domKey(s) + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;false&#34;}" hx-swap="none" title="rerun just this step" aria-label={ "rerun " + s.Label }>@icon("rerun")</button>
+				<label for={ "rerun-menu-" + domKey(s) } class="split-caret" title="more rerun options">@icon("caret")</label>
 			</span>
 			<!-- Outside .split-controls, as .rerun-menu's own sibling -
 			     "overflow: hidden" clips only the button pair, and the
 			     ":checked ~ .rerun-menu" rule below needs them to share
 			     one parent; the label still reaches this input by id,
 			     position doesn't matter for that. -->
-			<input type="checkbox" id={ "rerun-menu-" + s.Name } class="rerun-menu-toggle" aria-label="more rerun options"/>
+			<input type="checkbox" id={ "rerun-menu-" + domKey(s) } class="rerun-menu-toggle" aria-label="more rerun options"/>
 			<span class="rerun-menu">
-				<button type="button" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;false&#34;}" hx-swap="none">@icon("rerun") just this step</button>
-				<button type="button" class="cascade" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;true&#34;}" hx-swap="none">@icon("rerun-all") + idempotent deps</button>
+				<button type="button" hx-post={ "/steps/" + domKey(s) + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;false&#34;}" hx-swap="none">@icon("rerun") just this step</button>
+				<button type="button" class="cascade" hx-post={ "/steps/" + domKey(s) + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;true&#34;}" hx-swap="none">@icon("rerun-all") + idempotent deps</button>
 			</span>
 		</span>
 	}
@@ -497,7 +530,7 @@ templ readyActions(s session.Step) {
 // skipped dependents to fill in, so there's no choice to offer.
 templ failedAction(s session.Step) {
 	if s.State == session.Failed {
-		<button type="button" class="rerun-failed" hx-post={ "/steps/" + s.Name + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;true&#34;}" hx-swap="none" title="rerun - also retries the steps this failure skipped">@icon("rerun-all") rerun + skipped</button>
+		<button type="button" class="rerun-failed" hx-post={ "/steps/" + domKey(s) + "/rerun" } hx-vals="{&#34;cascade&#34;:&#34;true&#34;}" hx-swap="none" title="rerun - also retries the steps this failure skipped">@icon("rerun-all") rerun + skipped</button>
 	}
 }
 
@@ -535,9 +568,10 @@ templ detailRows(rows []session.Detail) {
 // still gets a card - the "exposed" class just keeps it hidden until one
 // exists - so a later out of band update always has a target to land on.
 templ StepCard(s session.Step) {
-	<div id={ "card-" + s.Name } hx-swap-oob="true" class={ "card", templ.KV("exposed", len(s.Details) > 0) }>
-		<h3 data-step={ s.Name } onclick="openDetail(this)" title="view details, inputs, and outputs">
+	<div id={ "card-" + domKey(s) } hx-swap-oob="true" class={ "card", templ.KV("exposed", len(s.Details) > 0) }>
+		<h3 data-step={ domKey(s) } onclick="openDetail(this)" title="view details, inputs, and outputs">
 			@pluginIcon(s)
+			@scopeTag(s)
 			{ s.Label }
 		</h3>
 		if s.Kind != "" {
@@ -567,9 +601,9 @@ templ detailPanel(id string, rows []session.Detail) {
 // first render (see stepDetailDialog). A live update only ever touches
 // these panels, never the radios, so whichever tab was open stays open.
 templ stepDetailPanels(s session.Step) {
-	@detailPanel("dpanel-"+s.Name+"-details", s.Details)
-	@detailPanel("dpanel-"+s.Name+"-inputs", s.Inputs)
-	@detailPanel("dpanel-"+s.Name+"-outputs", s.Outputs)
+	@detailPanel("dpanel-"+domKey(s)+"-details", s.Details)
+	@detailPanel("dpanel-"+domKey(s)+"-inputs", s.Inputs)
+	@detailPanel("dpanel-"+domKey(s)+"-outputs", s.Outputs)
 }
 
 // stepDetailDialog is a step's detailed-inspection view: a native <dialog>
@@ -583,10 +617,13 @@ templ stepDetailPanels(s session.Step) {
 // group's own row - a group has no plugin, `with` block, or outputs of its
 // own to show.
 templ stepDetailDialog(s session.Step) {
-	<dialog id={ "detail-" + s.Name } class="detail-dialog">
+	<dialog id={ "detail-" + domKey(s) } class="detail-dialog">
 		<div class="dialog-head">
 			@pluginIcon(s)
-			<strong>{ s.Label }</strong>
+			<strong>
+				@scopeTag(s)
+				{ s.Label }
+			</strong>
 			if s.Kind != "" {
 				<span class={ "pill", "kind-" + s.Kind }>@kindIcon(s.Kind) { s.Kind }</span>
 			}
@@ -594,17 +631,17 @@ templ stepDetailDialog(s session.Step) {
 			<button type="button" class="dialog-close" onclick="this.closest('dialog').close()" title="close" aria-label="close">@icon("close")</button>
 		</div>
 		<div class="tabbar">
-			<label for={ "dtab-" + s.Name + "-details" }>Details</label>
-			<label for={ "dtab-" + s.Name + "-inputs" }>Inputs</label>
-			<label for={ "dtab-" + s.Name + "-outputs" }>Outputs</label>
+			<label for={ "dtab-" + domKey(s) + "-details" }>Details</label>
+			<label for={ "dtab-" + domKey(s) + "-inputs" }>Inputs</label>
+			<label for={ "dtab-" + domKey(s) + "-outputs" }>Outputs</label>
 		</div>
 		<div class="dialog-body">
-			<input type="radio" name={ "dtab-" + s.Name } id={ "dtab-" + s.Name + "-details" } class="tabinput" checked/>
-			@detailPanel("dpanel-"+s.Name+"-details", s.Details)
-			<input type="radio" name={ "dtab-" + s.Name } id={ "dtab-" + s.Name + "-inputs" } class="tabinput"/>
-			@detailPanel("dpanel-"+s.Name+"-inputs", s.Inputs)
-			<input type="radio" name={ "dtab-" + s.Name } id={ "dtab-" + s.Name + "-outputs" } class="tabinput"/>
-			@detailPanel("dpanel-"+s.Name+"-outputs", s.Outputs)
+			<input type="radio" name={ "dtab-" + domKey(s) } id={ "dtab-" + domKey(s) + "-details" } class="tabinput" checked/>
+			@detailPanel("dpanel-"+domKey(s)+"-details", s.Details)
+			<input type="radio" name={ "dtab-" + domKey(s) } id={ "dtab-" + domKey(s) + "-inputs" } class="tabinput"/>
+			@detailPanel("dpanel-"+domKey(s)+"-inputs", s.Inputs)
+			<input type="radio" name={ "dtab-" + domKey(s) } id={ "dtab-" + domKey(s) + "-outputs" } class="tabinput"/>
+			@detailPanel("dpanel-"+domKey(s)+"-outputs", s.Outputs)
 		</div>
 	</dialog>
 }
@@ -634,7 +671,7 @@ templ GraphView(g graphLayout) {
 		if len(g.Open) > 0 {
 			<div class="graph-open">
 				for _, grp := range g.Open {
-					<button type="button" class="graph-collapse" data-group={ grp.Name } onclick="toggleGraphGroup(this)" title="collapse this group">
+					<button type="button" class="graph-collapse" data-group={ domKey(grp) } onclick="toggleGraphGroup(this)" title="collapse this group">
 						@icon("caret")
 						<span>{ grp.Label }</span>
 					</button>
@@ -674,10 +711,10 @@ templ graphNodeView(n graphNode) {
 		transform={ fmt.Sprintf("translate(%d %d)", n.X, n.Y) }
 		tabindex="0"
 		if n.Step.IsGroup {
-			data-group={ n.Step.Name }
+			data-group={ domKey(n.Step) }
 			onclick="toggleGraphGroup(this)"
 		} else {
-			data-step={ n.Step.Name }
+			data-step={ domKey(n.Step) }
 			onclick="openDetail(this)"
 		}
 	>
@@ -749,7 +786,7 @@ templ oobLog(l session.Line) {
 
 // oobStepLog wraps a line so that it appends to that step's own log panel.
 templ oobStepLog(l session.Line) {
-	<hx-partial hx-target={ "#log-" + l.Step } hx-swap="beforeend">
+	<hx-partial hx-target={ byID("log-" + l.ID().String()) } hx-swap="beforeend">
 		@LogLine(l)
 	</hx-partial>
 }
@@ -895,6 +932,10 @@ templ styles() {
 		.kind-probe { color: var(--k-probe); }
 		.badge-idempotent { color: var(--ok); font-size: var(--text-md); margin: 0 var(--sp-3); cursor: default; }
 		.badge-cross-scope { color: var(--muted); font-size: var(--text-md); cursor: default; }
+		.scope-tag { display: inline-block; margin-right: var(--sp-3); padding: 0 .4em; border: 1px solid var(--line);
+		             border-radius: 4px; color: var(--muted); font-size: var(--text-xs); font-weight: 400; line-height: 1.5;
+		             vertical-align: baseline; }
+		.scope-setup { color: var(--run); border-color: currentColor; }
 		.scroll { max-height: 22rem; overflow-y: auto; border: 1px solid var(--line);
 		          border-radius: 6px; padding: var(--sp-5); }
 		.line { display: flex; gap: var(--sp-7); white-space: pre-wrap; word-break: break-word; }
@@ -1103,7 +1144,15 @@ templ styles() {
 			border-radius: 8px; padding: var(--sp-8); width: min(32rem, 90vw);
 		}
 		.detail-dialog::backdrop { background: rgb(0 0 0 / 40%); }
-		.dialog-head { display: flex; align-items: center; gap: var(--sp-5); margin-bottom: var(--sp-6); }
+		/* The dialog itself never scrolls: its body does, when a short window
+		   needs it, so the header and its close button stay in view. */
+		.detail-dialog { overflow: hidden; max-height: 85vh; }
+		.detail-dialog[open] { display: flex; flex-direction: column; }
+		.detail-dialog .tabbar { flex: none; }
+		.dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+		.dialog-head { display: flex; align-items: center; gap: var(--sp-5); margin-bottom: var(--sp-6); flex: none; }
+		.dialog-head > * { flex: none; }
+		.dialog-head > strong { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 		.dialog-close {
 			margin-left: auto; border: none; background: none; color: var(--muted);
 			cursor: pointer; font-size: 1rem; line-height: 1;
@@ -1308,8 +1357,8 @@ templ Snapshot(v View) {
 		}
 	</hx-partial>
 	for _, s := range v.Steps {
-		<hx-partial hx-target={ "#log-" + s.Name } hx-swap="innerHTML">
-			for _, l := range v.StepLogs[s.Name] {
+		<hx-partial hx-target={ byID("log-" + domKey(s)) } hx-swap="innerHTML">
+			for _, l := range v.StepLogs[s.ID()] {
 				@LogLine(l)
 			}
 		</hx-partial>

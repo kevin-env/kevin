@@ -53,7 +53,7 @@ func TestValidate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := New(tt.needs).Validate()
+			err := newGraph(tt.needs).Validate()
 			if tt.expect == nil {
 				require.NoError(t, err)
 				return
@@ -64,7 +64,7 @@ func TestValidate(t *testing.T) {
 }
 
 func TestCycleErrorReportsTheStepsAndUnwrapsToErrCycle(t *testing.T) {
-	err := New(map[string][]string{"a": {"b"}, "b": {"a"}}).Validate()
+	err := newGraph(map[string][]string{"a": {"b"}, "b": {"a"}}).Validate()
 	require.Error(t, err)
 
 	var cycleErr *CycleError
@@ -77,7 +77,7 @@ func TestCycleErrorReportsTheStepsAndUnwrapsToErrCycle(t *testing.T) {
 func TestWalk(t *testing.T) {
 	t.Run("orders a dependent after what it needs", func(t *testing.T) {
 		// Step d waits on b and c. The two of them wait on a.
-		g := New(map[string][]string{
+		g := newGraph(map[string][]string{
 			"a": nil,
 			"b": {"a"},
 			"c": {"a"},
@@ -105,7 +105,7 @@ func TestWalk(t *testing.T) {
 
 	t.Run("runs independent steps in parallel", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			g := New(map[string][]string{"a": nil, "b": nil, "c": nil})
+			g := newGraph(map[string][]string{"a": nil, "b": nil, "c": nil})
 
 			release := make(chan struct{})
 			var inFlight, peak atomic.Int32
@@ -133,7 +133,7 @@ func TestWalk(t *testing.T) {
 
 	t.Run("maxParallel caps how many steps run at once", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			g := New(map[string][]string{"a": nil, "b": nil, "c": nil, "d": nil})
+			g := newGraph(map[string][]string{"a": nil, "b": nil, "c": nil, "d": nil})
 
 			release := make(chan struct{})
 			var inFlight, peak atomic.Int32
@@ -161,7 +161,7 @@ func TestWalk(t *testing.T) {
 
 	t.Run("a step queued for a full slot stops when the context is canceled", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			g := New(map[string][]string{"a": nil, "b": nil, "c": nil})
+			g := newGraph(map[string][]string{"a": nil, "b": nil, "c": nil})
 
 			ctx, cancel := context.WithCancel(t.Context())
 			started := make(chan string, 1)
@@ -198,7 +198,7 @@ func TestWalk(t *testing.T) {
 	})
 
 	t.Run("a failure skips dependents and reports the root cause", func(t *testing.T) {
-		g := New(map[string][]string{
+		g := newGraph(map[string][]string{
 			"a":         nil,
 			"boom":      {"a"},
 			"after":     {"boom"},
@@ -228,7 +228,7 @@ func TestWalk(t *testing.T) {
 	})
 
 	t.Run("returns a validation error without running any step", func(t *testing.T) {
-		g := New(map[string][]string{"a": {"nope"}})
+		g := newGraph(map[string][]string{"a": {"nope"}})
 
 		called := false
 		_, err := Walk(t.Context(), g, func(context.Context, string, map[string]Outputs) (Outputs, error) {
@@ -265,7 +265,7 @@ func TestWaitForDeps(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			g := &Graph{needs: tt.needs}
+			g := &Graph[string]{needs: tt.needs, cmp: strings.Compare}
 			var mu sync.Mutex
 			results := map[string]result[Outputs]{}
 
@@ -281,7 +281,7 @@ func TestWaitForDeps(t *testing.T) {
 
 func TestWalkFrom(t *testing.T) {
 	t.Run("runs only the named steps and reuses prior outputs for the rest", func(t *testing.T) {
-		g := New(map[string][]string{
+		g := newGraph(map[string][]string{
 			"a": nil,
 			"b": {"a"},
 			"c": {"b"},
@@ -311,7 +311,7 @@ func TestWalkFrom(t *testing.T) {
 
 	t.Run("maxParallel caps concurrent steps like Walk", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			g := New(map[string][]string{"a": nil, "b": nil, "c": nil, "d": nil})
+			g := newGraph(map[string][]string{"a": nil, "b": nil, "c": nil, "d": nil})
 
 			release := make(chan struct{})
 			var inFlight, peak atomic.Int32
@@ -344,7 +344,7 @@ func TestWalkFrom(t *testing.T) {
 	})
 
 	t.Run("skips a step with no prior output and not in run", func(t *testing.T) {
-		g := New(map[string][]string{
+		g := newGraph(map[string][]string{
 			"a":    nil,
 			"boom": {"a"},
 			"next": {"boom"},
@@ -370,7 +370,7 @@ func TestWalkFrom(t *testing.T) {
 }
 
 func TestReverse(t *testing.T) {
-	g := New(map[string][]string{"a": nil, "b": {"a"}, "c": {"b"}})
+	g := newGraph(map[string][]string{"a": nil, "b": {"a"}, "c": {"b"}})
 
 	var mu sync.Mutex
 	var order []string
@@ -428,7 +428,7 @@ func TestDependents(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := New(tt.needs).Dependents(tt.query)
+			got := newGraph(tt.needs).Dependents(tt.query)
 			if tt.want == nil {
 				assert.Empty(t, got)
 				return
@@ -468,7 +468,7 @@ func TestTopoSort(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, New(tt.needs).TopoSort())
+			assert.Equal(t, tt.want, newGraph(tt.needs).TopoSort())
 		})
 	}
 }
@@ -479,4 +479,79 @@ type Outputs map[string]any
 func joinKeys(m map[string]Outputs) string {
 	keys := slices.Sorted(maps.Keys(m))
 	return strings.Join(keys, ",")
+}
+
+func newGraph(needs map[string][]string) *Graph[string] {
+	return New(needs, strings.Compare)
+}
+
+func TestWalkFailureDoesNotCancelUnrelatedSteps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGraph(map[string][]string{"boom": nil, "slow": nil, "after": {"boom"}, "slow-after": {"slow"}})
+
+		release := make(chan struct{})
+		var canceled atomic.Bool
+		go func() {
+			synctest.Wait()
+			close(release)
+		}()
+		results, err := Walk(t.Context(), g, func(ctx context.Context, name string, _ map[string]Outputs) (Outputs, error) {
+			switch name {
+			case "boom":
+				return nil, assert.AnError
+			case "slow":
+				<-release
+				canceled.Store(ctx.Err() != nil)
+			}
+			return Outputs{"ok": name}, nil
+		}, 0)
+
+		require.ErrorIs(t, err, assert.AnError)
+		assert.False(t, canceled.Load(), "a failed step must not cancel a running sibling")
+		assert.Contains(t, results, "slow")
+		assert.Contains(t, results, "slow-after", "a dependent of an unrelated branch must still run")
+		assert.NotContains(t, results, "after")
+	})
+}
+
+func TestWalkJoinsEveryFailureInStepOrder(t *testing.T) {
+	g := newGraph(map[string][]string{"b": nil, "a": nil, "c": {"a"}})
+
+	_, err := Walk(t.Context(), g, func(_ context.Context, name string, _ map[string]Outputs) (Outputs, error) {
+		if name == "c" {
+			return nil, nil //nolint:nilnil // a nil Outputs is a valid empty result
+		}
+		return nil, errors.New("fail " + name)
+	}, 0)
+
+	require.Error(t, err)
+	assert.Equal(t, "dag: step \"a\": fail a\ndag: step \"b\": fail b", err.Error())
+}
+
+type testKey struct {
+	scope string
+	name  string
+}
+
+func (k testKey) String() string { return k.scope + "." + k.name }
+
+func TestGraphKeysNeedNotBeStrings(t *testing.T) {
+	setupDB := testKey{"setup", "db"}
+	envDB := testKey{"env", "db"}
+	app := testKey{"env", "app"}
+	g := New(map[testKey][]testKey{
+		setupDB: nil,
+		envDB:   {setupDB},
+		app:     {envDB},
+	}, func(a, b testKey) int { return strings.Compare(a.String(), b.String()) })
+
+	require.NoError(t, g.Validate())
+	assert.Equal(t, []testKey{setupDB, envDB, app}, g.TopoSort())
+	assert.Equal(t, []testKey{app, envDB}, g.Dependents(setupDB))
+
+	cyc := New(map[testKey][]testKey{setupDB: {envDB}, envDB: {setupDB}},
+		func(a, b testKey) int { return strings.Compare(a.String(), b.String()) })
+	var cycleErr *CycleError
+	require.ErrorAs(t, cyc.Validate(), &cycleErr)
+	assert.Equal(t, []string{"env.db", "setup.db"}, cycleErr.Steps)
 }

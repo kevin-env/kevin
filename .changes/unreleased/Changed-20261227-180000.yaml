@@ -1,0 +1,3 @@
+kind: Changed
+body: 'A kubernetes cluster, helm release or container under a step''s name is treated the same in setup and env: kevin reuses it when it matches the step, and replaces or takes it over when it does not. A container also needs the same image ID, so a moved tag or a rebuilt image replaces it. Before, setup refused with an error when a cluster had changed, was unfinished, had stopped nodes, or kevin had no record of it, when a container had other settings or was not kevin''s, and when a helm release was not kevin''s.'
+time: 2026-12-27T18:00:00.000000-05:00

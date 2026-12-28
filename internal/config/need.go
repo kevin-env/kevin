@@ -119,3 +119,6 @@ func validateNeedEntry(scope Scope, name string, dep Need, entries, setup scopeE
 	return fmt.Errorf("config: %s.%s: needs %q: no such step in scope %q: %w",
 		scope, name, dep.String(), scope, ErrUnknownStep)
 }
+
+// MarshalText encodes a needs entry in its kevin.cue form.
+func (n Need) MarshalText() ([]byte, error) { return []byte(n.String()), nil }

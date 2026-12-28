@@ -169,6 +169,78 @@ func (_c *mockstepPlugin_Down_Call) RunAndReturn(run func(ctx context.Context, r
 	return _c
 }
 
+// Ensure provides a mock function for the type mockstepPlugin
+func (_mock *mockstepPlugin) Ensure(ctx context.Context, req step.UpRequest, ev step.Events) (step.Result, error) {
+	ret := _mock.Called(ctx, req, ev)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Ensure")
+	}
+
+	var r0 step.Result
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, step.UpRequest, step.Events) (step.Result, error)); ok {
+		return returnFunc(ctx, req, ev)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, step.UpRequest, step.Events) step.Result); ok {
+		r0 = returnFunc(ctx, req, ev)
+	} else {
+		r0 = ret.Get(0).(step.Result)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, step.UpRequest, step.Events) error); ok {
+		r1 = returnFunc(ctx, req, ev)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// mockstepPlugin_Ensure_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Ensure'
+type mockstepPlugin_Ensure_Call struct {
+	*mock.Call
+}
+
+// Ensure is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req step.UpRequest
+//   - ev step.Events
+func (_e *mockstepPlugin_Expecter) Ensure(ctx any, req any, ev any) *mockstepPlugin_Ensure_Call {
+	return &mockstepPlugin_Ensure_Call{Call: _e.mock.On("Ensure", ctx, req, ev)}
+}
+
+func (_c *mockstepPlugin_Ensure_Call) Run(run func(ctx context.Context, req step.UpRequest, ev step.Events)) *mockstepPlugin_Ensure_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 step.UpRequest
+		if args[1] != nil {
+			arg1 = args[1].(step.UpRequest)
+		}
+		var arg2 step.Events
+		if args[2] != nil {
+			arg2 = args[2].(step.Events)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *mockstepPlugin_Ensure_Call) Return(result step.Result, err error) *mockstepPlugin_Ensure_Call {
+	_c.Call.Return(result, err)
+	return _c
+}
+
+func (_c *mockstepPlugin_Ensure_Call) RunAndReturn(run func(ctx context.Context, req step.UpRequest, ev step.Events) (step.Result, error)) *mockstepPlugin_Ensure_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Export provides a mock function for the type mockstepPlugin
 func (_mock *mockstepPlugin) Export(ctx context.Context, req step.ExportRequest) (step.ExportResult, error) {
 	ret := _mock.Called(ctx, req)

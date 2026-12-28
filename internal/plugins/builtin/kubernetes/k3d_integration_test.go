@@ -71,6 +71,7 @@ func TestK3dSuite(t *testing.T) {
 func (s *K3dSuite) env() plugin.Env {
 	return plugin.Env{
 		Project:   s.project,
+		Scope:     plugin.ScopeEnv,
 		Workspace: s.workspace,
 		Network:   s.network,
 		CAPath:    statedir.ForUser().RootCert(),
@@ -87,7 +88,7 @@ func (s *K3dSuite) SetupSuite() {
 	t := s.T()
 	s.project = integrationProject("k3d")
 	s.workspace = t.TempDir()
-	s.clusterName = s.project + "-cluster"
+	s.clusterName = clusterName(config{}, s.project, plugin.ScopeEnv, k3dStepName)
 	s.mountDir = t.TempDir()
 	requireDocker(t)
 	requireK3d(t)
@@ -143,7 +144,7 @@ func (s *K3dSuite) cleanup(t *testing.T) {
 	if s.clusterName != "" {
 		downErr := typed(Step{}).Down(ctx, &plugin.DownRequest{
 			Step:   k3dStepName,
-			Env:    plugin.Env{Project: s.project, Workspace: s.workspace},
+			Env:    plugin.Env{Project: s.project, Scope: plugin.ScopeEnv, Workspace: s.workspace},
 			Config: withDefaults(t, s.configJSON()),
 		}, &capture{})
 		assert.NoError(t, downErr, "Down must remove the cluster without error")
@@ -360,9 +361,10 @@ func (s *K3dSuite) TestUpReusesAnExistingClusterWithMatchingConfig() {
 
 	out := &capture{}
 	_, err = typed(Step{}).Up(t.Context(), &plugin.UpRequest{
-		Step:   k3dStepName,
-		Env:    s.env(),
-		Config: withDefaults(t, s.configJSON()),
+		Step:      k3dStepName,
+		Env:       s.env(),
+		Config:    withDefaults(t, s.configJSON()),
+		Ownership: s.up.Ownership,
 	}, out)
 	s.Require().NoError(err)
 
@@ -375,6 +377,48 @@ func (s *K3dSuite) TestUpReusesAnExistingClusterWithMatchingConfig() {
 	s.Contains(strings.Join(out.stdout, "\n"), "reusing cluster")
 }
 
+// TestEnsureKeepsASetupCluster proves that Ensure creates a setup cluster
+// once, keeps its nodes and data, replaces it when the settings change or the
+// record is lost, and that a setup Down with no record removes that cluster
+// alone.
+func (s *K3dSuite) TestEnsureKeepsASetupCluster() {
+	t := s.T()
+	other := nodeIDs(t, dockerClient, s.nodeList())
+
+	c := newSetupCluster(t, dockerClient, s.env(), "c", `{"driver":"k3d","coredns":false,"k3d":{"disable":["traefik"]}}`)
+	c.createAndReuse(t)
+	c.replacesChange(t, `{"driver":"k3d","coredns":false,"k3d":{"disable":["traefik"]},"workers":{"worker":{}}}`)
+	c.replacesWithoutRecord(t)
+	c.owned = nil
+	c.downRemoves(t)
+
+	_, err := dockerClient.NetworkGateway(t.Context(), "kevin-k3d-"+c.name)
+	s.Require().ErrorIs(err, container.ErrNotFound, "Down must remove the network that Create made")
+	s.Equal(other, nodeIDs(t, dockerClient, s.nodeList()), "Down must leave another cluster alone")
+}
+
+// TestK3dEnsureOnPodman proves that Ensure keeps the nodes and data of a
+// setup cluster on podman, replaces it when the settings change or the record
+// is lost, and that a setup Down with no record removes the cluster.
+//
+// Tier: integration.
+func TestK3dEnsureOnPodman(t *testing.T) {
+	requireK3d(t)
+	client := podman.Client{}
+	if err := client.Available(t.Context()); err != nil {
+		t.Skip("podman is unavailable:", err)
+	}
+
+	env := plugin.Env{Project: integrationProject("k3dp"), Workspace: t.TempDir(), Engine: plugin.EnginePodman}
+	c := newSetupCluster(t, client, env, "c", `{"driver":"k3d","coredns":false,"trust_ca":false}`)
+	c.createAndReuse(t)
+	c.replacesChange(t, `{"driver":"k3d","coredns":false,"trust_ca":false,"workers":{"worker":{}}}`)
+	c.replacesWithoutRecord(t)
+	c.owned = nil
+	c.downRemoves(t)
+	assert.False(t, podmanHas(t, "network", "kevin-k3d-"+c.name), "Down must remove the network that Create made")
+}
+
 // TestK3dOnPodman proves that the k3d driver runs the nodes on the podman
 // service under the podman engine, and that Down removes them.
 func TestK3dOnPodman(t *testing.T) {
@@ -384,7 +428,8 @@ func TestK3dOnPodman(t *testing.T) {
 		t.Skip("podman is unavailable:", err)
 	}
 
-	env := plugin.Env{Project: integrationProject("k3d-podman"), Workspace: t.TempDir(), Engine: plugin.EnginePodman}
+	// k3d rejects a cluster name over 32 characters, so the project name is short.
+	env := plugin.Env{Project: integrationProject("k3dpm"), Scope: plugin.ScopeEnv, Workspace: t.TempDir(), Engine: plugin.EnginePodman}
 	config := withDefaults(t, `{"driver":"k3d","coredns":false,"trust_ca":false}`)
 	down := func() error {
 		return typed(Step{}).Down(context.WithoutCancel(t.Context()),
@@ -414,8 +459,8 @@ func TestK3dDownIsIdempotent(t *testing.T) {
 	requireK3d(t)
 
 	req := &plugin.DownRequest{
-		Step:   "never-created",
-		Env:    plugin.Env{Project: integrationProject("k3d-idempotent"), Workspace: t.TempDir()},
+		Step:   "absent",
+		Env:    plugin.Env{Project: integrationProject("k3di"), Scope: plugin.ScopeEnv, Workspace: t.TempDir()},
 		Config: withDefaults(t, `{"driver":"k3d"}`),
 	}
 	require.NoError(t, typed(Step{}).Down(t.Context(), req, &capture{}))

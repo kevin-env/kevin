@@ -28,6 +28,26 @@ func TestUp(t *testing.T) {
 		assert.Equal(t, []string{"hello"}, out.logs)
 	})
 
+	t.Run("reports the exported values, sensitive ones wrapped", func(t *testing.T) {
+		result, err := echo{}.Up(t.Context(), &plugin.UpRequest{
+			Step:   "db",
+			Config: []byte(`{"export":{"DSN":"pg://x"},"export_sensitive":["DSN"]}`),
+		}, &capture{})
+		require.NoError(t, err)
+
+		assert.Equal(t, plugin.Sensitive{Value: plugin.String("pg://x")}, result.Outputs["DSN"])
+	})
+
+	t.Run("keeps the outputs, and an outputs entry wins a shared key", func(t *testing.T) {
+		result, err := echo{}.Up(t.Context(), &plugin.UpRequest{
+			Step:   "db",
+			Config: []byte(`{"outputs":{"A":"out","B":"out"},"export":{"B":"exp"}}`),
+		}, &capture{})
+		require.NoError(t, err)
+
+		assert.Equal(t, plugin.StringMap(map[string]string{"step": "db", "A": "out", "B": "out"}), result.Outputs)
+	})
+
 	t.Run("no config provided", func(t *testing.T) {
 		out := &capture{}
 		result, err := echo{}.Up(t.Context(), &plugin.UpRequest{Step: "bare"}, out)
@@ -133,6 +153,8 @@ func (c *capture) Log(_, text string) { c.logs = append(c.logs, text) }
 func (c *capture) Progress(label string, _, _ int64) {
 	c.progress = append(c.progress, label)
 }
+
+func (*capture) Own(plugin.Ownership) {}
 
 func TestExportFailingStep(t *testing.T) {
 	_, err := echo{}.Export(t.Context(), &plugin.ExportRequest{Step: "a", Config: []byte(`{"fail":true}`)})

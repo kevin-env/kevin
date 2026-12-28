@@ -204,6 +204,7 @@ func TestEnvToProto(t *testing.T) {
 			{name: "env and docker", scope: config.ScopeEnv, engine: step.EngineDocker, wantScope: pb.Scope_SCOPE_ENV, wantEngine: pb.Engine_ENGINE_DOCKER},
 			{name: "setup and podman", scope: config.ScopeSetup, engine: step.EnginePodman, wantScope: pb.Scope_SCOPE_SETUP, wantEngine: pb.Engine_ENGINE_PODMAN},
 			{name: "the zero engine is docker", scope: config.ScopeEnv, wantScope: pb.Scope_SCOPE_ENV, wantEngine: pb.Engine_ENGINE_DOCKER},
+			{name: "the zero scope of Configure is unspecified", wantScope: pb.Scope_SCOPE_UNSPECIFIED, wantEngine: pb.Engine_ENGINE_DOCKER},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -238,6 +239,38 @@ func TestUpRequestToProto(t *testing.T) {
 	assert.Equal(t, pb.Scope_SCOPE_SETUP, got.GetContainers()[0].GetScope())
 	assert.Equal(t, "cluster", got.GetContainers()[0].GetStep())
 	assert.Equal(t, "/ns", got.GetContainers()[0].GetContainers()[0].GetNetns().GetPath())
+}
+
+func TestOwnershipConversion(t *testing.T) {
+	entries := []step.Ownership{
+		{Key: "a", State: step.OwnershipStateUnspecified},
+		{Key: "b", State: step.OwnershipStateCreating},
+		{Key: "c", Identity: []string{"node-2", "node-1"}, State: step.OwnershipStateCreated},
+		{Key: "d", State: step.OwnershipStateAbsent},
+	}
+	states := []pb.OwnershipState{
+		pb.OwnershipState_OWNERSHIP_STATE_UNSPECIFIED,
+		pb.OwnershipState_OWNERSHIP_STATE_CREATING,
+		pb.OwnershipState_OWNERSHIP_STATE_CREATED,
+		pb.OwnershipState_OWNERSHIP_STATE_ABSENT,
+	}
+
+	up := upRequestToProto(step.UpRequest{Ownership: entries}).GetOwnership()
+	down := downRequestToProto(step.DownRequest{Ownership: entries}).GetOwnership()
+	export := exportRequestToProto(step.ExportRequest{Ownership: entries}).GetOwnership()
+
+	require.Len(t, up, len(entries))
+	require.Len(t, down, len(entries))
+	require.Len(t, export, len(entries))
+	for i, state := range states {
+		assert.Equal(t, state, up[i].GetState())
+		assert.Equal(t, state, down[i].GetState())
+		assert.Equal(t, state, export[i].GetState())
+	}
+	assert.Equal(t, "c", up[2].GetKey())
+	assert.Equal(t, []string{"node-2", "node-1"}, up[2].GetIdentity())
+	assert.Equal(t, entries, resultFromProto(&pb.Result{Ownership: up}).Ownership)
+	assert.Equal(t, entries, resultFromProto(&pb.Result{Ownership: export}).Ownership)
 }
 
 func TestKindFromProto(t *testing.T) {

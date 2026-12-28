@@ -209,7 +209,7 @@ func (s *KindSuite) SetupSuite() {
 	src := fmt.Sprintf(kindCUE, project, strconv.Quote(chartDir))
 	s.dir = s.T().TempDir()
 	s.writeCUE(s.dir, proxyBlock(s.T())+src)
-	s.cleanupCluster("kind", project+"-cluster", s.dir)
+	s.cleanupCluster("kind", project+"-env-cluster", s.dir)
 
 	s.p = s.startClusterKevin(s.dir, "-C", s.dir, "run")
 	s.waitFor(s.p, stepLine("app_route", "ready"), kindTimeout)
@@ -257,7 +257,7 @@ func (s *KindSuite) TestNodeLevelCaptureRedirectsPodEgressButSparesClusterTraffi
 	if _, err := exec.LookPath("kubectl"); err != nil {
 		s.T().Skip("kubectl not found on PATH")
 	}
-	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.name("kevin-e2e-kind")+"-cluster")
+	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.name("kevin-e2e-kind")+"-env-cluster")
 
 	out, err := exec.CommandContext(s.T().Context(), "kubectl",
 		"--kubeconfig", kubeconfig, "logs", "pod/capture-probe").CombinedOutput()
@@ -277,7 +277,7 @@ func (s *KindSuite) TestKubectlGetNodesThroughWrittenKubeconfig() {
 	if _, err := exec.LookPath("kubectl"); err != nil {
 		s.T().Skip("kubectl not found on PATH")
 	}
-	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.name("kevin-e2e-kind")+"-cluster")
+	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.name("kevin-e2e-kind")+"-env-cluster")
 	out, err := exec.CommandContext(s.T().Context(), "kubectl", "--kubeconfig", kubeconfig, "get", "nodes").CombinedOutput()
 	s.Require().NoError(err, "output:\n%s", out)
 	s.Contains(string(out), "Ready")
@@ -375,7 +375,7 @@ func (s *KindKeepSuite) SetupSuite() {
 	s.project = s.name("kevin-e2e-kind-keep")
 	s.dir = s.T().TempDir()
 	s.writeCUE(s.dir, proxyBlock(s.T())+fmt.Sprintf(keepCUE, s.project))
-	s.cleanupCluster("kind", s.project+"-cluster", s.dir)
+	s.cleanupCluster("kind", s.project+"-setup-cluster", s.dir)
 
 	setup := s.startClusterKevin(s.dir, "-C", s.dir, "setup")
 	s.Require().Equal(0, s.waitExit(setup, kindTimeout), "kevin setup output:\n%s", setup.buf.String())
@@ -400,7 +400,7 @@ func (s *KindKeepSuite) TestKubectlKeepLeavesTheManifestOnTeardown() {
 	s.Require().Equal(0, s.waitExit(run, kindTimeout), "kevin run output:\n%s", run.buf.String())
 	s.Contains(run.buf.String(), stepLine("keeper", "removed"), "Down must still run for a keep:true step")
 
-	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.project+"-cluster")
+	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.project+"-setup-cluster")
 	got, err := exec.CommandContext(s.T().Context(), "kubectl", "--kubeconfig", kubeconfig, "get", "configmap", "keepme").CombinedOutput()
 	s.Require().NoError(err, "keep: true must leave the manifest in place, kubectl output:\n%s", got)
 	s.Contains(string(got), "keepme")

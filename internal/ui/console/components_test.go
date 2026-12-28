@@ -33,7 +33,7 @@ func TestProxySetup(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			body := renderString(t, Page(View{Browser: tt.browser, View: session.View{ProxyAddr: "127.0.0.1:8080"}}))
+			body := renderString(t, Page(View{Browser: tt.browser, ProxyAddr: "127.0.0.1:8080"}))
 
 			assert.Contains(t, body, tt.want)
 			assert.Contains(t, body, "export HTTP_PROXY=http://127.0.0.1:8080")
@@ -50,55 +50,67 @@ func TestStepItemKinds(t *testing.T) {
 	}{
 		{
 			name: "a compact step is a muted row",
-			step: session.Step{Name: "probe", Label: "probe", Compact: true, State: session.Ready, Provider: "builtin", Message: "ok"},
+			step: session.Step{Scope: config.ScopeEnv, Name: "probe", Label: "probe", Compact: true, State: session.Ready, Provider: "builtin", Message: "ok"},
 			want: []string{`class="row compact state-ready"`, `class="msg"`},
 		},
 		{
 			name: "a plugin with an icon shows it",
-			step: session.Step{Name: "web", Label: "web", Provider: "acme", Icon: []byte("png")},
+			step: session.Step{Scope: config.ScopeEnv, Name: "web", Label: "web", Provider: "acme", Icon: []byte("png")},
 			want: []string{`class="plugin-icon"`, "data:image/png;base64,", `alt="acme"`},
 		},
 		{
 			name: "a plugin without an icon gets the default",
-			step: session.Step{Name: "web", Label: "web", Provider: "acme"},
+			step: session.Step{Scope: config.ScopeEnv, Name: "web", Label: "web", Provider: "acme"},
 			want: []string{"plugin-icon-default"},
 		},
 		{
 			name: "a builtin without an icon gets none",
-			step: session.Step{Name: "web", Label: "web", Provider: "builtin"},
+			step: session.Step{Scope: config.ScopeEnv, Name: "web", Label: "web", Provider: "builtin"},
 			not:  []string{"plugin-icon"},
 		},
 		{
 			name: "an action and a probe show their kind text",
-			step: session.Step{Name: "web", Label: "web", Kind: "action"},
+			step: session.Step{Scope: config.ScopeEnv, Name: "web", Label: "web", Kind: "action"},
 			want: []string{"kind-action"},
 		},
 		{
 			name: "an idempotent step carries a badge",
-			step: session.Step{Name: "web", Label: "web", Idempotent: true},
+			step: session.Step{Scope: config.ScopeEnv, Name: "web", Label: "web", Idempotent: true},
 			want: []string{"badge-idempotent"},
 		},
 		{
 			name: "a step that reads setup outputs names them",
-			step: session.Step{Name: "web", Label: "web", Needs: []config.Need{{Step: "db"}, {Setup: true, Step: "cluster"}}},
+			step: session.Step{Scope: config.ScopeEnv, Name: "web", Label: "web", Needs: []config.Need{{Step: "db"}, {Setup: true, Step: "cluster"}}},
 			want: []string{"reads setup: cluster"},
 			not:  []string{"reads setup: db"},
 		},
 		{
 			name: "a running step shows a progress bar",
-			step: session.Step{Name: "web", Label: "web", State: session.Running, Progress: 0.5},
-			want: []string{`id="bar-web"`, "width:50%"},
+			step: session.Step{Scope: config.ScopeEnv, Name: "web", Label: "web", State: session.Running, Progress: 0.5},
+			want: []string{`id="bar-env.web"`, "width:50%"},
 			not:  []string{"bar-hidden"},
 		},
 		{
 			name: "a removing step with no estimate hides its bar",
-			step: session.Step{Name: "web", Label: "web", State: session.Removing},
+			step: session.Step{Scope: config.ScopeEnv, Name: "web", Label: "web", State: session.Removing},
 			want: []string{"bar-hidden"},
 		},
 		{
 			name: "a failed step shows its message and one rerun button",
-			step: session.Step{Name: "web", Label: "web", State: session.Failed, Message: "boom"},
+			step: session.Step{Scope: config.ScopeEnv, Name: "web", Label: "web", State: session.Failed, Message: "boom"},
 			want: []string{"boom", `class="rerun-failed"`},
+		},
+		{
+			name: "a setup step carries its scope tag",
+			step: session.Step{Scope: config.ScopeSetup, Name: "db", Label: "database", State: session.Ready},
+			want: []string{`class="scope-tag scope-setup"`, `>setup</span>`, "database"},
+			not:  []string{`scope-env`},
+		},
+		{
+			name: "an env step carries its scope tag",
+			step: session.Step{Scope: config.ScopeEnv, Name: "db", Label: "database", State: session.Ready},
+			want: []string{`class="scope-tag scope-env"`, `>env</span>`, "database"},
+			not:  []string{`scope-setup`},
 		},
 	}
 	for _, tt := range tests {
@@ -117,12 +129,12 @@ func TestStepItemKinds(t *testing.T) {
 
 func TestStepIcons(t *testing.T) {
 	steps := []session.Step{
-		{Name: "infra", Label: "infra", IsGroup: true, State: session.Ready},
-		{Name: "db", Label: "db", Group: "infra", Kind: "resource", Provider: "acme", Idempotent: true, State: session.Ready, Needs: []config.Need{{Setup: true, Step: "cluster"}}},
-		{Name: "job", Label: "job", Kind: "action", Provider: "builtin", State: session.Failed},
-		{Name: "check", Label: "check", Kind: "probe", Provider: "builtin", State: session.Ready},
+		{Scope: config.ScopeEnv, Name: "infra", Label: "infra", IsGroup: true, State: session.Ready},
+		{Scope: config.ScopeEnv, Name: "db", Label: "db", Group: "infra", Kind: "resource", Provider: "acme", Idempotent: true, State: session.Ready, Needs: []config.Need{{Setup: true, Step: "cluster"}}},
+		{Scope: config.ScopeEnv, Name: "job", Label: "job", Kind: "action", Provider: "builtin", State: session.Failed},
+		{Scope: config.ScopeEnv, Name: "check", Label: "check", Kind: "probe", Provider: "builtin", State: session.Ready},
 	}
-	body := renderString(t, Page(View{View: session.View{Steps: steps}}))
+	body := renderString(t, Page(View{Steps: steps}))
 
 	for _, glyph := range []string{"📦", "⚡", "🔍", "🧩", "♻", "↻", "⇶", "⌄", "✕", "▸", "↗"} {
 		assert.NotContains(t, body, glyph, "icons are SVG, not text glyphs")
@@ -150,55 +162,55 @@ func TestStepIcons(t *testing.T) {
 
 func TestGroupItem(t *testing.T) {
 	t.Run("renders the header, the badge and every member", func(t *testing.T) {
-		group := session.Step{Name: "infra", Label: "infra", IsGroup: true, State: session.Failed, Message: "member failed", Needs: []config.Need{{Setup: true, Step: "cluster"}}}
-		members := []session.Step{{Name: "db", Label: "db"}, {Name: "cache", Label: "cache", Compact: true}}
+		group := session.Step{Scope: config.ScopeEnv, Name: "infra", Label: "infra", IsGroup: true, State: session.Failed, Message: "member failed", Needs: []config.Need{{Setup: true, Step: "cluster"}}}
+		members := []session.Step{{Scope: config.ScopeEnv, Name: "db", Label: "db"}, {Scope: config.ScopeEnv, Name: "cache", Label: "cache", Compact: true}}
 
 		body := renderString(t, GroupItem(group, members))
 
-		assert.Contains(t, body, `id="group-toggle-infra"`)
+		assert.Contains(t, body, `id="group-toggle-env.infra"`)
 		assert.Contains(t, body, "member failed")
 		assert.Contains(t, body, "reads setup: cluster")
-		assert.Contains(t, body, `id="step-db"`)
-		assert.Contains(t, body, `id="step-cache"`)
+		assert.Contains(t, body, `id="step-env.db"`)
+		assert.Contains(t, body, `id="step-env.cache"`)
 	})
 }
 
 func TestGroupInPage(t *testing.T) {
 	t.Run("nests a group's members and leaves them out of the top level", func(t *testing.T) {
-		body := renderString(t, Page(View{View: session.View{
+		body := renderString(t, Page(View{
 			Steps: []session.Step{
-				{Name: "infra", Label: "infra", IsGroup: true, State: session.Ready},
-				{Name: "db", Label: "db", Group: "infra", State: session.Ready},
-				{Name: "web", Label: "web", State: session.Running},
+				{Scope: config.ScopeEnv, Name: "infra", Label: "infra", IsGroup: true, State: session.Ready},
+				{Scope: config.ScopeEnv, Name: "db", Label: "db", Group: "infra", State: session.Ready},
+				{Scope: config.ScopeEnv, Name: "web", Label: "web", State: session.Running},
 			},
-			Logs:     []session.Line{{Step: "web", Stream: "stdout", Text: "listening"}},
-			StepLogs: map[string][]session.Line{"web": {{Step: "web", Stream: "stderr", Text: "warn"}}},
+			Logs:     []session.Line{{Scope: config.ScopeEnv, Step: "web", Stream: "stdout", Text: "listening"}},
+			StepLogs: map[config.StepID][]session.Line{envID("web"): {{Scope: config.ScopeEnv, Step: "web", Stream: "stderr", Text: "warn"}}},
 			Requests: []session.Request{{Method: "GET", Host: "example.com", Path: "/", Status: 200}},
-		}}))
+		}))
 
 		assert.Contains(t, body, `class="group-members"`)
 		assert.Contains(t, body, "listening")
 		assert.Contains(t, body, "warn")
 		assert.Contains(t, body, "example.com")
-		assert.NotContains(t, body, `<dialog id="detail-infra"`, "a group has no detail dialog")
-		assert.Contains(t, body, `<dialog id="detail-db"`)
+		assert.NotContains(t, body, `<dialog id="detail-env.infra"`, "a group has no detail dialog")
+		assert.Contains(t, body, `<dialog id="detail-env.db"`)
 	})
 }
 
 func TestStepUpdate(t *testing.T) {
 	t.Run("a group updates its header and card, with no detail panels", func(t *testing.T) {
-		body := renderString(t, StepUpdate(session.Step{Name: "infra", Label: "infra", IsGroup: true, State: session.Ready}))
+		body := renderString(t, StepUpdate(session.Step{Scope: config.ScopeEnv, Name: "infra", Label: "infra", IsGroup: true, State: session.Ready}))
 
-		assert.Contains(t, body, `id="group-header-infra"`)
-		assert.Contains(t, body, `id="card-infra"`)
-		assert.NotContains(t, body, "dpanel-infra")
+		assert.Contains(t, body, `id="group-header-env.infra"`)
+		assert.Contains(t, body, `id="card-env.infra"`)
+		assert.NotContains(t, body, "dpanel-env.infra")
 	})
 
 	t.Run("a step updates its row, its panels and its card", func(t *testing.T) {
-		body := renderString(t, StepUpdate(session.Step{Name: "web", Label: "web", Kind: "resource", Idempotent: true, Details: []session.Detail{{Label: "a", Value: "b"}}}))
+		body := renderString(t, StepUpdate(session.Step{Scope: config.ScopeEnv, Name: "web", Label: "web", Kind: "resource", Idempotent: true, Details: []session.Detail{{Label: "a", Value: "b"}}}))
 
-		assert.Contains(t, body, `id="step-web"`)
-		assert.Contains(t, body, `id="dpanel-web-details"`)
+		assert.Contains(t, body, `id="step-env.web"`)
+		assert.Contains(t, body, `id="dpanel-env.web-details"`)
 		assert.Contains(t, body, `class="card exposed"`)
 	})
 }
@@ -255,9 +267,9 @@ func TestOutOfBand(t *testing.T) {
 		c    templ.Component
 		want []string
 	}{
-		{name: "progress", c: oobProgress(session.StepProgress{Name: "web", Progress: 0.25}), want: []string{`hx-target="#bar-web"`, "width:25%"}},
-		{name: "all log", c: oobLog(session.Line{Step: "web", Stream: "stdout", Text: "hi"}), want: []string{`hx-target="#log-all"`, "stream-stdout"}},
-		{name: "step log", c: oobStepLog(session.Line{Step: "web", Stream: "stderr", Text: "hi"}), want: []string{`hx-target="#log-web"`, "stream-stderr"}},
+		{name: "progress", c: oobProgress(session.StepProgress{Scope: config.ScopeEnv, Name: "web", Progress: 0.25}), want: []string{`hx-target="[id=&#34;bar-env.web&#34;]"`, "width:25%"}},
+		{name: "all log", c: oobLog(session.Line{Scope: config.ScopeEnv, Step: "web", Stream: "stdout", Text: "hi"}), want: []string{`hx-target="#log-all"`, "stream-stdout"}},
+		{name: "step log", c: oobStepLog(session.Line{Scope: config.ScopeEnv, Step: "web", Stream: "stderr", Text: "hi"}), want: []string{`hx-target="[id=&#34;log-env.web&#34;]"`, "stream-stderr"}},
 		{name: "traffic", c: oobTraffic(session.Request{Method: "GET", Host: "h", Status: 404}), want: []string{`hx-target="#traffic"`, "404"}},
 	}
 	for _, tt := range tests {
@@ -282,14 +294,14 @@ func TestTrafficRow(t *testing.T) {
 
 func TestSnapshot(t *testing.T) {
 	t.Run("replaces every region with the current state", func(t *testing.T) {
-		body := renderString(t, Snapshot(View{View: session.View{
-			Steps:    []session.Step{{Name: "web", Label: "web"}},
-			Logs:     []session.Line{{Step: "web", Stream: "stdout", Text: "all-line"}},
-			StepLogs: map[string][]session.Line{"web": {{Step: "web", Stream: "stdout", Text: "web-line"}}},
+		body := renderString(t, Snapshot(View{
+			Steps:    []session.Step{{Scope: config.ScopeEnv, Name: "web", Label: "web"}},
+			Logs:     []session.Line{{Scope: config.ScopeEnv, Step: "web", Stream: "stdout", Text: "all-line"}},
+			StepLogs: map[config.StepID][]session.Line{envID("web"): {{Scope: config.ScopeEnv, Step: "web", Stream: "stdout", Text: "web-line"}}},
 			Requests: []session.Request{{Method: "GET", Host: "h", Status: 200}},
-		}}))
+		}))
 
-		assert.Contains(t, body, `id="step-web"`)
+		assert.Contains(t, body, `id="step-env.web"`)
 		assert.Contains(t, body, "all-line")
 		assert.Contains(t, body, "web-line")
 		assert.Contains(t, body, `hx-target="#traffic" hx-swap="innerHTML"`)

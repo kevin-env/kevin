@@ -28,6 +28,8 @@ type capture struct{ logs []string }
 func (c *capture) Log(_, text string)            { c.logs = append(c.logs, text) }
 func (c *capture) Progress(string, int64, int64) {}
 
+func (*capture) Own(plugin.Ownership) {}
+
 func TestSchemaCarriesTheEmbeddedSchema(t *testing.T) {
 	assert.NotEmpty(t, schema, "Schema must return the embedded schema.cue")
 }
@@ -231,6 +233,36 @@ func TestUp(t *testing.T) {
 	})
 }
 
+func TestEnsure(t *testing.T) {
+	t.Run("the step reports Ensure", func(t *testing.T) {
+		_, ok := any(Step{}).(plugin.TypedEnsurer[config])
+		assert.True(t, ok, "the SDK reports ensure only when the wrapped step has it")
+	})
+
+	t.Run("returns what Up returns for the same request", func(t *testing.T) {
+		var lc net.ListenConfig
+		ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer func() { _ = ln.Close() }()
+		req := &plugin.UpRequest{Config: json.RawMessage(`{"timeout":"1s","interval":"1ms","tcp":{"address":"` + ln.Addr().String() + `"}}`)}
+
+		up, err := typed().Up(t.Context(), req, &capture{})
+		require.NoError(t, err)
+		ensured, err := ensurer().Ensure(t.Context(), req, &capture{})
+		require.NoError(t, err)
+
+		assert.Equal(t, up, ensured)
+	})
+
+	t.Run("fails when the check fails", func(t *testing.T) {
+		req := &plugin.UpRequest{Config: json.RawMessage(`{"timeout":"1ms","interval":"1ms","exec":{"command":["false"]}}`)}
+
+		_, err := ensurer().Ensure(t.Context(), req, &capture{})
+
+		assert.ErrorIs(t, err, ErrTimeout)
+	})
+}
+
 func TestKindIsProbe(t *testing.T) {
 	assert.Equal(t, plugin.StepKindProbe, Step{}.Kind(), "a wait step creates no resource")
 }
@@ -322,6 +354,9 @@ type stepAll interface {
 
 // typed wraps s the way New does.
 func typed() stepAll { return plugin.Typed(schema, Step{}).(stepAll) } //nolint:errcheck,ireturn // the adapter implements every part
+
+// ensurer is the step's Ensure, as the SDK's typed adapter exposes it.
+func ensurer() plugin.Ensurer { return plugin.Typed(schema, Step{}).(plugin.Ensurer) } //nolint:errcheck,ireturn // the adapter implements every part
 
 // decode parses a with block the way the SDK does for a typed step.
 func decode(data []byte) (config, error) {

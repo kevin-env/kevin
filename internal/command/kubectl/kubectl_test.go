@@ -134,6 +134,19 @@ func TestRolloutStatusArgs(t *testing.T) {
 }
 
 func TestClient(t *testing.T) {
+	t.Run("Delete reports ErrClusterUnreachable when the cluster does not answer", func(t *testing.T) {
+		runner := commandtest.NewMockRunner(t)
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, cmd *exec.Cmd) error {
+				_, err := io.WriteString(cmd.Stderr, "Unable to connect to the server: dial tcp 127.0.0.1:1: connect: connection refused")
+				require.NoError(t, err)
+				return errors.New("exit status 1")
+			})
+
+		_, err := New(runner).Delete(t.Context(), DeleteSpec{Kubeconfig: "/kc", Path: "/m.yaml"})
+		require.ErrorIs(t, err, ErrClusterUnreachable)
+	})
+
 	t.Run("Apply feeds an inline manifest through stdin", func(t *testing.T) {
 		runner := commandtest.NewMockRunner(t)
 		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(

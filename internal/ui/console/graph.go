@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/run/session"
 )
 
@@ -52,7 +53,8 @@ type graphNode struct {
 	W    int
 }
 
-// graphEdge is one dependency: From must be ready before To starts. Path
+// graphEdge is one dependency: From must be ready before To starts. Both are
+// domKey values. Path
 // is its SVG path data, top to bottom.
 type graphEdge struct {
 	From, To           string
@@ -74,10 +76,9 @@ func graphEdgeClass(e graphEdge) string {
 }
 
 // layoutGraph places steps for the Graph tab. A group is one box unless
-// open names it; then its members take its place. Rows are ranked by the
+// open holds its domKey; then its members take its place. Rows are ranked by the
 // longest chain of needs above each step, so everything in one row can run
-// at once. Setup-scope needs are not drawn: they name steps this console
-// never renders.
+// at once. An env step's setup needs are drawn as edges from the setup steps.
 func layoutGraph(steps []session.Step, open map[string]bool) graphLayout {
 	g := newGraphBuilder(steps, open)
 	g.collectEdges()
@@ -91,8 +92,8 @@ func layoutGraph(steps []session.Step, open map[string]bool) graphLayout {
 // graphBuilder holds the intermediate state of one layoutGraph call.
 type graphBuilder struct {
 	steps   []session.Step
-	byName  map[string]session.Step
-	members map[string][]session.Step // group name -> its members, in order
+	byKey   map[string]session.Step   // by domKey
+	members map[string][]session.Step // group domKey -> its members, in order
 	open    map[string]bool
 	nodeW   int // every box's width
 
@@ -111,7 +112,7 @@ type graphBuilder struct {
 func newGraphBuilder(steps []session.Step, open map[string]bool) *graphBuilder {
 	g := &graphBuilder{
 		steps:   steps,
-		byName:  make(map[string]session.Step, len(steps)),
+		byKey:   make(map[string]session.Step, len(steps)),
 		members: map[string][]session.Step{},
 		open:    open,
 		dummy:   map[string]bool{},
@@ -122,9 +123,9 @@ func newGraphBuilder(steps []session.Step, open map[string]bool) *graphBuilder {
 		x:       map[string]float64{},
 	}
 	for _, s := range steps {
-		g.byName[s.Name] = s
+		g.byKey[domKey(s)] = s
 		if s.Group != "" {
-			g.members[s.Group] = append(g.members[s.Group], s)
+			g.members[groupKey(s)] = append(g.members[groupKey(s)], s)
 		}
 	}
 	// Every step counts, drawn or not, so expanding a group does not resize
@@ -132,10 +133,25 @@ func newGraphBuilder(steps []session.Step, open map[string]bool) *graphBuilder {
 	for _, s := range steps {
 		g.nodeW = max(g.nodeW, boxWidth(s, g.sub(s)))
 		if g.visible(s) {
-			g.ids = append(g.ids, s.Name)
+			g.ids = append(g.ids, domKey(s))
 		}
 	}
 	return g
+}
+
+// groupKey is the domKey of the group that s is a member of.
+func groupKey(s session.Step) string {
+	return groupID(s).String()
+}
+
+// needKey is the domKey of the step that need n of s names: a step in the
+// same scope, or in setup when n is a setup need.
+func needKey(s session.Step, n config.Need) string {
+	scope := s.Scope
+	if n.Setup {
+		scope = config.ScopeSetup
+	}
+	return config.StepID{Scope: scope, Name: n.Step}.String()
 }
 
 // visible reports whether s gets its own box: an expanded group's members
@@ -143,10 +159,10 @@ func newGraphBuilder(steps []session.Step, open map[string]bool) *graphBuilder {
 func (g *graphBuilder) visible(s session.Step) bool {
 	switch {
 	case s.IsGroup:
-		return !g.open[s.Name]
+		return !g.open[domKey(s)]
 	case s.Group != "":
-		_, known := g.byName[s.Group]
-		return g.open[s.Group] || !known
+		_, known := g.byKey[groupKey(s)]
+		return g.open[groupKey(s)] || !known
 	default:
 		return true
 	}
@@ -165,7 +181,7 @@ func (g *graphBuilder) collectEdges() {
 		g.edges = append(g.edges, e)
 	}
 	for _, id := range g.ids {
-		for _, n := range g.needsOf(g.byName[id]) {
+		for _, n := range g.needsOf(g.byKey[id]) {
 			for _, from := range g.endpoints(n) {
 				add(from, id)
 			}
@@ -173,7 +189,7 @@ func (g *graphBuilder) collectEdges() {
 	}
 }
 
-// needsOf returns the same-scope step names a visible box waits on. A
+// needsOf returns the domKeys of the steps a visible box waits on. A
 // collapsed group waits on its own needs and every member's. An expanded
 // member with no sibling needs also waits on its group's needs, which the
 // engine keeps on the group, not on each member.
@@ -181,19 +197,17 @@ func (g *graphBuilder) needsOf(s session.Step) []string {
 	var out []string
 	add := func(s session.Step) {
 		for _, n := range s.Needs {
-			if !n.Setup {
-				out = append(out, n.Step)
-			}
+			out = append(out, needKey(s, n))
 		}
 	}
 	add(s)
 	switch {
 	case s.IsGroup:
-		for _, m := range g.members[s.Name] {
+		for _, m := range g.members[domKey(s)] {
 			add(m)
 		}
 	case s.Group != "" && !g.hasSiblingNeed(s):
-		if grp, ok := g.byName[s.Group]; ok {
+		if grp, ok := g.byKey[groupKey(s)]; ok {
 			add(grp)
 		}
 	}
@@ -202,40 +216,40 @@ func (g *graphBuilder) needsOf(s session.Step) []string {
 
 func (g *graphBuilder) hasSiblingNeed(s session.Step) bool {
 	for _, n := range s.Needs {
-		if m, ok := g.byName[n.Step]; ok && !n.Setup && m.Group == s.Group {
+		if m, ok := g.byKey[needKey(s, n)]; ok && !n.Setup && m.Group == s.Group {
 			return true
 		}
 	}
 	return false
 }
 
-// endpoints returns the visible boxes that stand for step name: the name
+// endpoints returns the visible boxes that stand for step key: the step
 // itself, its collapsed group, or, for an expanded group, the members no
 // sibling waits on.
-func (g *graphBuilder) endpoints(name string) []string {
-	s, ok := g.byName[name]
+func (g *graphBuilder) endpoints(key string) []string {
+	s, ok := g.byKey[key]
 	if !ok {
 		return nil
 	}
 	switch {
-	case s.IsGroup && g.open[name]:
+	case s.IsGroup && g.open[key]:
 		var out []string
-		for _, m := range g.members[name] {
+		for _, m := range g.members[key] {
 			if !g.neededBySibling(m) {
-				out = append(out, m.Name)
+				out = append(out, domKey(m))
 			}
 		}
 		return out
-	case s.Group != "" && !g.open[s.Group]:
-		if _, known := g.byName[s.Group]; known {
-			return []string{s.Group}
+	case s.Group != "" && !g.open[groupKey(s)]:
+		if _, known := g.byKey[groupKey(s)]; known {
+			return []string{groupKey(s)}
 		}
 	}
-	return []string{name}
+	return []string{key}
 }
 
 func (g *graphBuilder) neededBySibling(s session.Step) bool {
-	for _, m := range g.members[s.Group] {
+	for _, m := range g.members[groupKey(s)] {
 		for _, n := range m.Needs {
 			if !n.Setup && n.Step == s.Name {
 				return true
@@ -431,7 +445,7 @@ func (g *graphBuilder) alignLayer(r int, adj map[string][]string) {
 func (g *graphBuilder) result() graphLayout {
 	var out graphLayout
 	for _, s := range g.steps {
-		if s.IsGroup && g.open[s.Name] {
+		if s.IsGroup && g.open[domKey(s)] {
 			out.Open = append(out.Open, s)
 		}
 	}
@@ -441,7 +455,7 @@ func (g *graphBuilder) result() graphLayout {
 		if g.dummy[id] {
 			continue
 		}
-		s := g.byName[id]
+		s := g.byKey[id]
 		out.Nodes = append(out.Nodes, graphNode{
 			Step: s, Lines: wrapLabel(s.Label, labelChars(s, g.nodeW)), Sub: g.sub(s),
 			X: int(g.x[id]), Y: int(g.y(id)), W: g.nodeW,
@@ -450,7 +464,7 @@ func (g *graphBuilder) result() graphLayout {
 	for _, e := range g.edges {
 		out.Edges = append(out.Edges, graphEdge{
 			From: e[0], To: e[1],
-			FromState: g.byName[e[0]].State, ToState: g.byName[e[1]].State,
+			FromState: g.byKey[e[0]].State, ToState: g.byKey[e[1]].State,
 			Path: g.path(e),
 		})
 	}
@@ -461,23 +475,23 @@ func (g *graphBuilder) y(id string) float64 {
 	return float64(graphPad + g.ranks[id]*(graphNodeH+graphRowGap))
 }
 
-// sub is the text beside a box's state: a collapsed group's ready count,
-// the label of an expanded member's group, or else nothing - the kind icon
-// beside the name already says what the step is.
+// sub is the text beside a box's state: the step's scope, then a collapsed
+// group's ready count or the label of an expanded member's group.
 func (g *graphBuilder) sub(s session.Step) string {
-	if grp, ok := g.byName[s.Group]; ok && s.Group != "" {
-		return "in " + grp.Label
+	scope := s.Scope.String()
+	if grp, ok := g.byKey[groupKey(s)]; ok && s.Group != "" {
+		return scope + " | in " + grp.Label
 	}
 	if s.IsGroup {
 		ready := 0
-		for _, m := range g.members[s.Name] {
+		for _, m := range g.members[domKey(s)] {
 			if m.State == session.Ready {
 				ready++
 			}
 		}
-		return fmt.Sprintf("%d/%d ready", ready, len(g.members[s.Name]))
+		return fmt.Sprintf("%s | %d/%d ready", scope, ready, len(g.members[domKey(s)]))
 	}
-	return ""
+	return scope
 }
 
 // hasPluginIcon reports whether a step's box shows a plugin icon: by the

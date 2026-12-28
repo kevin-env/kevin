@@ -51,12 +51,19 @@ func printStatus(ctx context.Context, w io.Writer, state runstate.State) error {
 	}
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "NAME\tSTATE\tMESSAGE")
+	_, _ = fmt.Fprintln(tw, "STEP\tSTATE\tMESSAGE")
 	for _, st := range resp.Steps {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", st.Name, st.State, st.Message)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", stepRef(st), st.State, st.Message)
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("cmd: status: %w", err)
 	}
 	return nil
+}
+
+// stepRef returns the "<scope>.<name>" form of st, the one the console shows
+// and the step selectors accept, so a setup and an env step that share a
+// name stay apart.
+func stepRef(st api.StepSummary) string {
+	return st.Scope + "." + st.Name
 }

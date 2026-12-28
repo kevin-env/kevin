@@ -107,7 +107,7 @@ env: a: {uses: "echo:echo", with: message: "${vars.from_default} ${vars.from_fil
 	s.waitFor(p, stepLine("a", "ready"), defaultTimeout)
 	out, code := s.runToCompletion(dir, "-C", dir, "status")
 	s.Require().Equal(0, code, "output:\n%s", out)
-	s.Regexp(`(?m)^a\s+ready\b`, out)
+	s.Regexp(`(?m)^env\.a\s+ready\b`, out)
 
 	out, code = s.runToCompletion(dir, "-C", dir, "logs", "a")
 	s.Require().Equal(0, code, "output:\n%s", out)
@@ -211,11 +211,11 @@ commands: check: {needs: ["a"], run: ["sh", "-c", "echo msg=${needs.a.out.msg}"]
 }
 
 // TestCrossScopeNeedsSurvivesSeparateProcesses covers the setup/env
-// cross-scope case: "kevin setup" runs and exits in
-// its own process - its plugin process is gone by the time a wholly
-// separate "kevin run" process starts - and that later process still
-// resolves needs: ["setup.<name>"] correctly, via a fresh Export call, not
-// anything cached or persisted from the first process.
+// cross-scope case: "kevin setup" runs and exits in its own process - its
+// plugin process is gone by the time a wholly separate "kevin run" process
+// starts - and that later process brings the setup step up again and
+// resolves needs: ["setup.<name>"] from that result, not from Export or
+// anything persisted by the first process.
 func (s *EnvSuite) TestCrossScopeNeedsSurvivesSeparateProcesses() {
 	project := s.name("kevin-e2e-cross-scope-needs")
 	dir := s.T().TempDir()
@@ -227,8 +227,8 @@ plugins: echo: cmd: %s
 setup: cluster: {
 	uses: "echo:echo"
 	with: {
-		export:           {greeting: "from-setup", password: "hunter2"}
-		export_sensitive: ["password"]
+		outputs: greeting: "from-setup"
+		export: greeting:  "from-export"
 	}
 }
 env: app: {
@@ -249,7 +249,6 @@ env: app: {
 	logs, err := os.ReadFile(filepath.Join(dir, ".kevin", "logs.ndjson"))
 	s.Require().NoError(err)
 	logStr := string(logs)
-	s.Contains(logStr, "from-setup", "the CEL-rendered with block must carry the setup step's exported value")
-	s.Contains(logStr, "password:[REDACTED]", "export_sensitive must keep its Sensitive flag crossing both scopes and processes")
-	s.NotContains(logStr, "hunter2", "a Sensitive value must never appear in its raw form in the log")
+	s.Contains(logStr, "from-setup", "the CEL-rendered with block must carry the setup step's result from this run")
+	s.NotContains(logStr, "from-export", "a run reads its own setup result, not Export")
 }

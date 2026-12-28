@@ -6,7 +6,7 @@
 //
 // Use the cluster with the kubeconfig that the step publishes:
 //
-//	KUBECONFIG=.kevin/kubeconfig/k3d-example-cluster kubectl get nodes
+//	KUBECONFIG=.kevin/kubeconfig/k3d-example-env-cluster kubectl get nodes
 //
 // app_route registers "app" as a subdomain route into the cluster, through
 // the SOCKS5 relay that the cluster step runs.

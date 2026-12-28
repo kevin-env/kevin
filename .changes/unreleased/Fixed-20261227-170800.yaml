@@ -1,0 +1,3 @@
+kind: Fixed
+body: '`kevin rerun` names the step that is busy, as `setup.<name>` or `env.<name>`, and says when another rerun is running, instead of blaming the step you asked for.'
+time: 2026-12-27T17:08:00-05:00

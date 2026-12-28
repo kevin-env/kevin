@@ -6,9 +6,13 @@ type Error string
 func (e Error) Error() string { return string(e) }
 
 const (
-	// ErrNoResult reports that the Up stream of a plugin ended and published no
-	// result.
-	ErrNoResult = Error("launcher: plugin ended Up without a result")
+	// ErrNoResult reports that the Up or Ensure stream of a plugin ended and
+	// published no result.
+	ErrNoResult = Error("launcher: plugin ended the stream without a result")
+
+	// ErrDuplicateResult reports that the Up or Ensure stream of a plugin
+	// published more than one result.
+	ErrDuplicateResult = Error("launcher: plugin sent more than one result")
 
 	// ErrNameMismatch reports that the name of a plugin differs from the key
 	// that the configuration uses for it.

@@ -114,8 +114,15 @@ func (d *k3dDriver) dockerEnv(ctx context.Context) (map[string]string, error) {
 // join. The prefix keeps Delete from removing a network of another name.
 func (d *k3dDriver) network() string { return "kevin-k3d-" + d.name }
 
+// toolsContainer is the name that k3d gives the helper container of a cluster.
+func (d *k3dDriver) toolsContainer() string { return "k3d-" + d.name + "-tools" }
+
 // workers lists the worker names in node creation order.
 func (d *k3dDriver) workers() []string { return slices.Sorted(maps.Keys(d.cfg.Workers)) }
+
+// NodeCount is the number of nodes that the cluster has: the server and every
+// worker.
+func (d *k3dDriver) NodeCount() int { return 1 + len(d.cfg.Workers) }
 
 // mountsCA reports whether Create mounts the kevin root certificate into the
 // nodes.
@@ -214,18 +221,13 @@ func (d *k3dDriver) Fingerprint(spec createSpec) (string, error) {
 	return fingerprint + " # ca=" + hex.EncodeToString(sum[:]), nil
 }
 
-// Create removes a stale cluster of the same name, then creates a fresh one
-// and writes its kubeconfig. Unless retain is set, a failure removes what it
+// Create creates a cluster that does not exist yet and writes its kubeconfig.
+// It removes nothing that existed before: a caller that replaces a cluster
+// deletes it first. Unless retain is set, a failure removes what it
 // made.
 func (d *k3dDriver) Create(ctx context.Context, spec createSpec, out plugin.Emitter) ([]string, error) {
 	if d.rt == nil {
 		return nil, fmt.Errorf("kubernetes: k3d: create the network of %q: %w", d.name, ErrNoRuntime)
-	}
-
-	// A stale cluster of this name survives a crash or a changed config;
-	// Delete succeeds when there is none.
-	if err := d.Delete(ctx, out); err != nil {
-		return nil, fmt.Errorf("kubernetes: k3d: remove the previous cluster %q: %w", d.name, err)
 	}
 
 	// Docker can default to dual-stack networks. Create an IPv4-only network
@@ -291,6 +293,11 @@ func (d *k3dDriver) Delete(ctx context.Context, out plugin.Emitter) error {
 	}
 	if d.rt == nil {
 		return nil
+	}
+	// A creation that was killed leaves the tools container on the network,
+	// and `k3d cluster delete` does not know a cluster that never registered.
+	if err = d.rt.Remove(ctx, d.toolsContainer()); err != nil {
+		return fmt.Errorf("kubernetes: k3d: remove the tools container of %q: %w", d.name, err)
 	}
 	if err := d.rt.NetworkRemove(ctx, d.network()); err != nil {
 		return fmt.Errorf("kubernetes: k3d: remove the network of %q: %w", d.name, err)
@@ -376,8 +383,12 @@ func (d *k3dDriver) nodeProxyEnv() map[string]string {
 }
 
 // k3dRuntime is what the k3d driver asks of the container engine: it runs
-// commands in node containers and manages the cluster's network.
+// commands in node containers, removes the tools container, and manages the
+// cluster's network.
 type k3dRuntime interface {
 	container.Networks
 	container.Execer
+
+	// Remove removes a container, and succeeds when there is none.
+	Remove(ctx context.Context, name string) error
 }

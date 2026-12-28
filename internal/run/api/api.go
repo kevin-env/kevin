@@ -12,6 +12,7 @@ import (
 
 // StepSummary is one step's status.
 type StepSummary struct {
+	Scope      string   `json:"scope"              jsonschema:"the DAG the step belongs to: setup or env"`
 	Name       string   `json:"name"               jsonschema:"the step's name, from kevin.cue"`
 	Label      string   `json:"label,omitempty"    jsonschema:"the step's display label, if it has one different from name"`
 	State      string   `json:"state"              jsonschema:"one of: pending, running, ready, failed, skipped, removing, removed"`
@@ -25,6 +26,7 @@ type StepSummary struct {
 // StepSummaryOf summarizes one step of a session.
 func StepSummaryOf(s session.Step) StepSummary {
 	return StepSummary{
+		Scope:      s.Scope.String(),
 		Name:       s.Name,
 		Label:      s.Label,
 		State:      string(s.State),
@@ -46,7 +48,11 @@ type Status struct {
 
 // RerunRequest names the step to run again.
 type RerunRequest struct {
-	// Step is the step's name, from kevin.cue.
+	// Scope is the DAG of the step. When it is zero, Step is a selector.
+	Scope config.Scope `json:"scope,omitempty"`
+
+	// Step is the step's name, from kevin.cue. With no Scope it may carry a
+	// "setup." or "env." prefix, and without one only one scope may use it.
 	Step string `json:"step"`
 
 	// Cascade also reruns the step's dependents: one that already completed
@@ -64,6 +70,9 @@ type DeniedRequest struct {
 
 // RerunResult is what a rerun that ran left behind.
 type RerunResult struct {
+	// Scope is the DAG of the step that was targeted.
+	Scope config.Scope `json:"scope,omitempty"`
+
 	// Step is the step that was targeted.
 	Step string `json:"step"`
 

@@ -365,6 +365,13 @@ func TestReferencedSteps(t *testing.T) {
 		assert.ElementsMatch(t, []string{"c", "e"}, setup)
 	})
 
+	t.Run("a literal index names a dependency", func(t *testing.T) {
+		needs, setup, err := referencedSteps(json.RawMessage(`{"a":"${needs['cluster'].out['key']}","b":"${setup['db'].out.dsn}","c":"${needs[vars.name].out.x}"}`))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"cluster"}, needs)
+		assert.Equal(t, []string{"db"}, setup)
+	})
+
 	t.Run("a reference inside has() is still found", func(t *testing.T) {
 		needs, _, err := referencedSteps(json.RawMessage(`{"a":"${has(needs.cluster.out.x) ? needs.cluster.out.x : \"default\"}"}`))
 		require.NoError(t, err)

@@ -15,6 +15,7 @@ import (
 type stepPlugin interface {
 	Prepare(ctx context.Context, req step.UpRequest) (step.PrepareResult, error)
 	Up(ctx context.Context, req step.UpRequest, ev step.Events) (step.Result, error)
+	Ensure(ctx context.Context, req step.UpRequest, ev step.Events) (step.Result, error)
 	Down(ctx context.Context, req step.DownRequest, ev step.Events) error
 	Export(ctx context.Context, req step.ExportRequest) (step.ExportResult, error)
 	CallTool(ctx context.Context, req step.ToolCall) (step.ToolResult, error)

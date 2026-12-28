@@ -46,19 +46,45 @@ func (Step) Idempotent() bool { return true }
 // Step must keep satisfying plugin.TypedPreparer.
 var _ plugin.TypedPreparer[config] = Step{}
 
-// Prepare reports the hosts that the with block's egress lets the cluster reach.
-func (Step) Prepare(_ context.Context, cfg config, _ *plugin.UpRequest) (*plugin.PrepareResult, error) {
-	return &plugin.PrepareResult{EgressAllow: cfg.Egress}, nil
+// Prepare reports the hosts that the with block's egress lets the cluster
+// reach, and the ownership key of the cluster.
+func (Step) Prepare(_ context.Context, cfg config, req *plugin.UpRequest) (*plugin.PrepareResult, error) {
+	ref := newClusterRef(cfg, req.Env, req.Step, nil)
+	return &plugin.PrepareResult{EgressAllow: cfg.Egress, OwnershipKeys: []string{ref.Key}}, nil
 }
 
-// Up creates the cluster.
+// Up brings the cluster up. A cluster that the record shows was created from
+// the settings of the with block, with all its nodes running, is adopted. Any
+// other cluster under the name, a pinned one included, is deleted and created
+// afresh: a local cluster is only worth what the with block declares now.
 func (Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
+	return bringUp(ctx, cfg, req, out)
+}
+
+// Step must keep satisfying plugin.TypedEnsurer.
+var _ plugin.TypedEnsurer[config] = Step{}
+
+// Ensure brings the cluster up exactly as Up does, in either scope. The scopes
+// differ in how long the cluster lives, not in what is done to one that exists.
+func (Step) Ensure(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
+	return bringUp(ctx, cfg, req, out)
+}
+
+// acquired is a cluster that exists: its nodes, and the entry that records it.
+type acquired struct {
+	Nodes []string
+	Owned plugin.Ownership
+}
+
+// bringUp is Up and Ensure.
+func bringUp(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
 	wait, err := time.ParseDuration(cfg.Wait)
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes: wait %q: %w", cfg.Wait, err)
 	}
 
-	name := clusterName(cfg, req.Env.Project, req.Step)
+	ref := newClusterRef(cfg, req.Env, req.Step, req.Ownership)
+	name := ref.Name
 	kubeconfig := filepath.Join(req.Env.Workspace, "kubeconfig", name)
 	if err = os.MkdirAll(filepath.Dir(kubeconfig), 0o700); err != nil {
 		return nil, fmt.Errorf("kubernetes: create the kubeconfig directory: %w", err)
@@ -82,10 +108,11 @@ func (Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugi
 		}
 	}
 
-	nodes, err := reuseOrCreateCluster(ctx, rt, drv, name, kubeconfig, spec, out)
+	acq, err := reuseOrCreateCluster(ctx, rt, drv, ref, spec, cfg.Retain, out)
 	if err != nil {
 		return nil, err
 	}
+	nodes := acq.Nodes
 
 	if err = joinProjectNetwork(ctx, rt, nodes, req.Env.Network); err != nil {
 		return nil, err
@@ -120,6 +147,7 @@ func (Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugi
 		Outputs:      plugin.StringMap(outputs),
 		Details:      exposedPortDetails(setup.Exposed),
 		Containers:   setup.Containers,
+		Ownership:    []plugin.Ownership{acq.Owned},
 	}, nil
 }
 
@@ -151,76 +179,156 @@ func rootlessEngine(ctx context.Context, rt driverRuntime) (bool, error) {
 	return rootless, nil
 }
 
-// configMarkerFile is where reuseOrCreateCluster persists the fingerprint
-// name was last created with, alongside kubeconfig - what decides whether a
-// persistent cluster can be reused as-is.
-func configMarkerFile(kubeconfig string) string { return kubeconfig + ".config" }
-
-// reuseOrCreateCluster reuses a cluster whose fingerprint is unchanged if all
-// its nodes are running, or returns ErrStoppedNodes without changing it. A
-// missing cluster or a changed fingerprint causes a fresh cluster to be created.
-func reuseOrCreateCluster(ctx context.Context, rt container.Containers, drv driver, name, kubeconfig string, spec createSpec, out plugin.Emitter) ([]string, error) {
+// reuseOrCreateCluster adopts a cluster that the record shows was created from
+// the same settings, if all its nodes are running. A missing cluster is
+// created. Any other cluster is deleted and created afresh, whoever made it and
+// whatever its name: one with changed settings, a stopped node or another node
+// count, one whose creation did not finish, and one whose settings are unknown
+// because the record does not vouch for it.
+func reuseOrCreateCluster(ctx context.Context, rt container.Containers, drv driver, ref clusterRef, spec createSpec, retain bool, out plugin.Emitter) (acquired, error) {
 	existingNodes, err := drv.Nodes(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("kubernetes: check for an existing cluster %q: %w", name, err)
+		return acquired{}, fmt.Errorf("kubernetes: check for an existing cluster %q: %w", ref.Name, err)
+	}
+
+	// A creation that was killed can leave what the driver made before its first
+	// node, such as the k3d tools container or the minikube profile, which a
+	// listing of nodes does not show. Delete is idempotent, so run it whenever
+	// the record says that a creation did not finish.
+	if len(existingNodes) == 0 && ref.unfinished() {
+		out.Log("stdout", fmt.Sprintf("removing what an unfinished creation of cluster %s left", ref.Name))
+		if err = drv.Delete(ctx, out); err != nil {
+			return acquired{}, fmt.Errorf("kubernetes: remove what the unfinished creation of %q left: %w", ref.Name, err)
+		}
 	}
 
 	if len(existingNodes) > 0 {
-		// A cluster created against one proxy address must not be reused
-		// against another: the proxy env is baked into the nodes once, at
-		// creation, and nothing updates it afterward. The fingerprint
-		// covers it.
-		wantConfig, fingerprintErr := drv.Fingerprint(spec)
-		if fingerprintErr != nil {
-			return nil, fingerprintErr
+		verdict, judgeErr := judgeCluster(ctx, rt, drv, ref, existingNodes, spec)
+		if judgeErr != nil {
+			return acquired{}, judgeErr
 		}
-		if marker, readErr := os.ReadFile(configMarkerFile(kubeconfig)); readErr == nil && string(marker) == wantConfig {
-			if err = checkReusableNodes(ctx, rt, drv, name, existingNodes); err != nil {
-				return nil, err
-			}
-			out.Log("stdout", fmt.Sprintf("reusing cluster %s with %d node(s)", name, len(existingNodes)))
-			return existingNodes, nil
+		if verdict.Keep != nil {
+			out.Log("stdout", fmt.Sprintf("reusing cluster %s with %d node(s)", ref.Name, len(existingNodes)))
+			return *verdict.Keep, nil
+		}
+		out.Log("stdout", fmt.Sprintf("replacing cluster %s: %s", ref.Name, verdict.Replace))
+		if err = drv.Delete(ctx, out); err != nil {
+			return acquired{}, fmt.Errorf("kubernetes: remove the previous cluster %q: %w", ref.Name, err)
 		}
 	}
-
-	nodeList, err := drv.Create(ctx, spec, out)
-	if err != nil {
-		return nil, err
-	}
-	marker, err := drv.Fingerprint(spec)
-	if err != nil {
-		return nil, err
-	}
-	if err = os.WriteFile(configMarkerFile(kubeconfig), []byte(marker), 0o600); err != nil {
-		return nil, fmt.Errorf("kubernetes: write the cluster config marker for %q: %w", name, err)
-	}
-	return nodeList, nil
+	return createCluster(ctx, rt, drv, ref, spec, retain, out)
 }
 
-// checkReusableNodes checks the node count and running state before reuse.
-func checkReusableNodes(ctx context.Context, rt container.Containers, drv driver, name string, nodes []string) error {
-	// An earlier build can leave another node count even when the marker
-	// matches. Replacing a persistent cluster that holds state is the user's call.
-	if counter, ok := drv.(nodeCounter); ok && len(nodes) != counter.NodeCount() {
-		return fmt.Errorf("kubernetes: cluster %q has %d node(s), want %d, so tear it down and run again: %w",
-			name, len(nodes), counter.NodeCount(), ErrNodeCount)
+// verdict is what judgeCluster decides about a live cluster.
+type verdict struct {
+	// Keep is the cluster to adopt, or nil when it is replaced.
+	Keep *acquired
+
+	// Replace says why the cluster is replaced. It is empty when Keep is set.
+	Replace string
+}
+
+// judgeCluster decides whether the live cluster of nodes is adopted. It is when
+// the record shows that it was created from the settings of spec and its nodes
+// are the declared number, all running. A cluster that nothing is recorded
+// about is not inspected, so that one which cannot be inspected can still be
+// replaced.
+func judgeCluster(ctx context.Context, rt container.Containers, drv driver, ref clusterRef, nodes []string, spec createSpec) (verdict, error) {
+	if !ref.recorded() {
+		return verdict{Replace: "kevin has no record of creating it"}, nil
+	}
+	infos, err := inspectNodes(ctx, rt, ref.Name, nodes)
+	if err != nil {
+		return verdict{}, err
+	}
+	memory := ref.recall(containerIDs(infos))
+	// A cluster created against one proxy address must not be reused against
+	// another: the proxy env is baked into the nodes once, at creation, and
+	// nothing updates it afterward. The fingerprint covers it.
+	want, err := drv.Fingerprint(spec)
+	if err != nil {
+		return verdict{}, err
+	}
+	switch {
+	case memory.Creating:
+		return verdict{Replace: "creating it did not finish"}, nil
+	case memory.Fingerprint == "":
+		return verdict{Replace: "the record does not match its nodes"}, nil
+	case memory.Fingerprint != fingerprintValue(want):
+		return verdict{Replace: "its settings changed"}, nil
+	}
+	if reason := unfitNodes(drv, nodes, infos); reason != "" {
+		return verdict{Replace: reason}, nil
+	}
+	kept := acquired{Nodes: nodes, Owned: ref.created(containerIDs(infos), memory.Fingerprint)}
+	return verdict{Keep: &kept}, nil
+}
+
+// unfitNodes says why the nodes of a cluster cannot be kept, or returns an empty
+// string. infos holds the inspection of each of nodes, in order.
+func unfitNodes(drv driver, nodes []string, infos []container.Container) string {
+	if counter, ok := drv.(nodeCounter); ok {
+		if want := counter.NodeCount(); want > 0 && len(nodes) != want {
+			return fmt.Sprintf("it has %d node(s) and the settings declare %d", len(nodes), want)
+		}
 	}
 
 	var stopped []string
-	for _, node := range nodes {
-		info, err := rt.Inspect(ctx, node)
-		if err != nil {
-			return fmt.Errorf("kubernetes: inspect node %q of cluster %q: %w", node, name, err)
-		}
+	for i, info := range infos {
 		if !info.Running {
-			stopped = append(stopped, node)
+			stopped = append(stopped, nodes[i])
 		}
 	}
 	if len(stopped) > 0 {
-		return fmt.Errorf("kubernetes: cluster %q has stopped nodes: %s; start the cluster again or run kevin teardown and run again: %w",
-			name, strings.Join(stopped, ", "), ErrStoppedNodes)
+		return "it has stopped nodes: " + strings.Join(stopped, ", ")
 	}
-	return nil
+	return ""
+}
+
+// createCluster creates a cluster that does not exist. It reports a creating
+// entry before the create, and a created entry with the node IDs and the
+// settings digest after it. retain says that a failed create keeps what it
+// made. Without retain, a failed create whose cluster a listing shows to be
+// gone withdraws the creating entry. If nodes remain or the listing fails, the
+// creating entry stays, so that the next run replaces the partial cluster.
+func createCluster(ctx context.Context, rt container.Containers, drv driver, ref clusterRef, spec createSpec, retain bool, out plugin.Emitter) (acquired, error) {
+	fingerprint, err := drv.Fingerprint(spec)
+	if err != nil {
+		return acquired{}, err
+	}
+	// A create that is killed gets no chance to report anything afterward.
+	out.Own(ref.creating())
+	nodes, err := drv.Create(ctx, spec, out)
+	if err != nil {
+		// A failed call returns no result, so the supervisor keeps the creating
+		// entry. Left in place, it would vouch for a cluster that someone else
+		// later makes under a pinned name.
+		if !retain && clusterAbsent(ctx, drv) {
+			out.Own(ref.absent())
+		}
+		return acquired{}, err
+	}
+	infos, err := inspectNodes(ctx, rt, ref.Name, nodes)
+	if err != nil {
+		return acquired{}, err
+	}
+	owned := ref.created(containerIDs(infos), fingerprintValue(fingerprint))
+	out.Own(owned)
+	return acquired{Nodes: nodes, Owned: owned}, nil
+}
+
+// absenceCheckTimeout bounds the node listing after a failed create.
+const absenceCheckTimeout = 30 * time.Second
+
+// clusterAbsent reports whether a listing shows that the cluster has no nodes.
+// A driver's rollback can fail without a trace, and a canceled create can die
+// before it cleans up, so a failed create alone does not show it. The listing
+// runs even when ctx is canceled.
+func clusterAbsent(ctx context.Context, drv driver) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), absenceCheckTimeout)
+	defer cancel()
+	nodes, err := drv.Nodes(ctx)
+	return err == nil && len(nodes) == 0
 }
 
 // clusterSetup is what finishClusterSetup adds to the result of Up.
@@ -279,9 +387,10 @@ func clusterOutputs(drv driver, name, kubeconfig string, nodeList []string) map[
 	}
 }
 
-// Down removes the cluster and its files in the workspace.
+// Down removes the cluster and its kubeconfig, in either scope. It removes
+// whatever cluster is under the step's name, since Up replaces one there.
 func (Step) Down(ctx context.Context, cfg config, req *plugin.DownRequest, out plugin.Emitter) error {
-	name := clusterName(cfg, req.Env.Project, req.Step)
+	name := clusterName(cfg, req.Env.Project, req.Env.Scope, req.Step)
 	kubeconfig := filepath.Join(req.Env.Workspace, "kubeconfig", name)
 
 	rt := engines.Of(req.Env.Engine)
@@ -300,27 +409,32 @@ func (Step) Down(ctx context.Context, cfg config, req *plugin.DownRequest, out p
 		return err
 	}
 
-	// The kubeconfig of a cluster that is gone points at nothing.
-	if err = os.Remove(kubeconfig); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("kubernetes: remove %s: %w", kubeconfig, err)
-	}
-	if err = os.Remove(configMarkerFile(kubeconfig)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("kubernetes: remove %s: %w", configMarkerFile(kubeconfig), err)
+	return removeFile(kubeconfig)
+}
+
+// removeFile removes the file at path. It succeeds when there is none.
+func removeFile(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("kubernetes: remove %s: %w", path, err)
 	}
 	return nil
 }
 
 // Export reports the name, kubeconfig, context, relay_addr, and live node
-// containers of the cluster. Containers stays empty when the nodes cannot
-// be listed.
+// containers of the cluster. The kubeconfig path is where the cluster's file
+// belongs, whether or not it exists, so a step that needs the cluster can
+// find out that there is nothing to remove. A caller that uses the file must
+// expect it to be absent for a cluster that never finished. Containers stays
+// empty when the nodes cannot be listed.
 func (Step) Export(ctx context.Context, cfg config, req *plugin.ExportRequest) (*plugin.ExportResult, error) {
-	name := clusterName(cfg, req.Env.Project, req.Step)
-	kubeconfig := filepath.Join(req.Env.Workspace, "kubeconfig", name)
-	if _, statErr := os.Stat(kubeconfig); statErr != nil {
-		return nil, fmt.Errorf("kubernetes: cluster %q has no kubeconfig yet, run `kevin run` or `kevin setup` first: %w", name, statErr)
-	}
+	return export(ctx, cfg, req, engines.Of(req.Env.Engine))
+}
 
-	rt := engines.Of(req.Env.Engine)
+// export is Export against rt, so a test can answer for the engine.
+func export(ctx context.Context, cfg config, req *plugin.ExportRequest, rt driverRuntime) (*plugin.ExportResult, error) {
+	name := clusterName(cfg, req.Env.Project, req.Env.Scope, req.Step)
+	kubeconfig := filepath.Join(req.Env.Workspace, "kubeconfig", name)
+
 	drv, err := newDriver(cfg, req.Env, name, kubeconfig, rt)
 	if err != nil {
 		return nil, err

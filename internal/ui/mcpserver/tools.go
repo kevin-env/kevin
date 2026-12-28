@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -30,7 +31,7 @@ func (s *Server) listSteps(_ context.Context, _ *mcp.CallToolRequest, _ struct{}
 
 // GetStepInput names the step get_step reports on.
 type GetStepInput struct {
-	Name string `json:"name" jsonschema:"the step's name, from kevin.cue - see list_steps"`
+	Name string `json:"name" jsonschema:"the step's name, from kevin.cue - see list_steps; prefix it with setup. or env. when both scopes use it"`
 	// Since is a Cursor, kept as a plain string at the tool boundary - that's
 	// what the JSON schema and wire format need it to be.
 	Since string `json:"since,omitempty" jsonschema:"opaque cursor from a previous get_step or rerun_step call's cursor field - pass it back to fetch only log lines recorded after that point. Omit it (or pass an empty string) for the step's full log history. Never construct or inspect this value yourself."`
@@ -83,9 +84,12 @@ func toDetailRows(rows []session.Detail) []DetailRow {
 }
 
 func (s *Server) getStep(_ context.Context, _ *mcp.CallToolRequest, in GetStepInput) (*mcp.CallToolResult, GetStepOutput, error) {
-	v := s.view.Snapshot()
-	for _, st := range v.Steps {
-		if st.Name != in.Name {
+	id, err := s.control.Resolve(in.Name)
+	if err != nil && !errors.Is(err, session.ErrUnknownStep) {
+		return nil, GetStepOutput{}, fmt.Errorf("mcpserver: get_step %s: %w", in.Name, err)
+	}
+	for _, st := range s.view.Snapshot().Steps {
+		if st.ID() != id {
 			continue
 		}
 		out, err := stepOutput(st, s.logsPath, steplog.Cursor(in.Since))
@@ -101,7 +105,7 @@ func (s *Server) getStep(_ context.Context, _ *mcp.CallToolRequest, in GetStepIn
 // summary, detail rows (sensitive values masked), and log lines recorded
 // after cursor since (see logsPath, internal/run/steplog).
 func stepOutput(st session.Step, logsPath string, since steplog.Cursor) (GetStepOutput, error) {
-	entries, cursor, err := steplog.ReadSince(logsPath, st.Name, since)
+	entries, cursor, err := steplog.ReadSince(logsPath, st.ID(), since)
 	if err != nil {
 		return GetStepOutput{}, err
 	}
@@ -122,12 +126,13 @@ func stepOutput(st session.Step, logsPath string, since steplog.Cursor) (GetStep
 // RerunStepInput names the step to re-run and whether to cascade to its
 // dependents.
 type RerunStepInput struct {
-	Name    string `json:"name"              jsonschema:"the step's name, from kevin.cue - see list_steps"`
-	Cascade bool   `json:"cascade,omitempty" jsonschema:"also re-run this step's dependents: an already-completed dependent only if its step type is idempotent, a never-completed one always"`
+	Name    string `json:"name"              jsonschema:"the step's name, from kevin.cue - see list_steps; prefix it with setup. or env. when both scopes use it"`
+	Cascade bool   `json:"cascade,omitempty" jsonschema:"also select dependents for rerun: a dependent with a current result only if its step type is idempotent, one without a current result regardless; execution requires current dependency results"`
 }
 
 // RerunStepOutput is the result of rerun_step.
 type RerunStepOutput struct {
+	Scope   string              `json:"scope"             jsonschema:"the DAG of the step that was targeted: setup or env"`
 	Name    string              `json:"name"              jsonschema:"the step that was targeted"`
 	Steps   []GetStepOutput     `json:"steps,omitempty"   jsonschema:"full status, details, and logs for every step whose state actually changed - name itself, plus any dependents cascade brought along"`
 	Denials []api.DeniedRequest `json:"denials,omitempty" jsonschema:"proxy requests the environment blocked while this rerun was in flight - a likely cause when a step failed reaching a host it needed"`
@@ -139,33 +144,38 @@ func (s *Server) rerunStep(ctx context.Context, _ *mcp.CallToolRequest, in Rerun
 		return nil, RerunStepOutput{}, fmt.Errorf("mcpserver: rerun %s: %w", in.Name, err)
 	}
 
-	byName := make(map[string]session.Step)
+	byID := make(map[string]session.Step)
 	for _, st := range s.view.Snapshot().Steps {
-		byName[st.Name] = st
+		byID[st.ID().String()] = st
 	}
 	steps := make([]GetStepOutput, 0, len(result.Changed))
 	for _, changed := range result.Changed {
-		out, err := stepOutput(byName[changed.Name], s.logsPath, "")
+		out, err := stepOutput(byID[changed.Scope+"."+changed.Name], s.logsPath, "")
 		if err != nil {
 			return nil, RerunStepOutput{}, fmt.Errorf("mcpserver: rerun %s: %w", in.Name, err)
 		}
 		steps = append(steps, out)
 	}
-	return nil, RerunStepOutput{Name: in.Name, Steps: steps, Denials: result.Denied}, nil
+	return nil, RerunStepOutput{Scope: result.Scope.String(), Name: result.Step, Steps: steps, Denials: result.Denied}, nil
 }
 
 // ExportStepInput names the step to export.
 type ExportStepInput struct {
-	Name string `json:"name" jsonschema:"the step's name, from kevin.cue - see list_steps; must be a step type that supports export, e.g. builtin:kubernetes"`
+	Name string `json:"name" jsonschema:"the step's name, from kevin.cue - see list_steps; prefix it with setup. or env. when both scopes use it; must be a step type that supports export, e.g. builtin:kubernetes"`
 }
 
 // ExportStepOutput is the result of export_step.
 type ExportStepOutput struct {
-	Name string      `json:"name" jsonschema:"the step that was exported"`
-	Out  []DetailRow `json:"out"  jsonschema:"the step's exported values, e.g. kubeconfig or name - masked as ******** when sensitive is true"`
+	Scope string      `json:"scope" jsonschema:"the DAG of the step that was exported: setup or env"`
+	Name  string      `json:"name"  jsonschema:"the step that was exported"`
+	Out   []DetailRow `json:"out"   jsonschema:"the step's exported values, e.g. kubeconfig or name - masked as ******** when sensitive is true"`
 }
 
 func (s *Server) exportStep(ctx context.Context, _ *mcp.CallToolRequest, in ExportStepInput) (*mcp.CallToolResult, ExportStepOutput, error) {
+	id, err := s.control.Resolve(in.Name)
+	if err != nil {
+		return nil, ExportStepOutput{}, fmt.Errorf("mcpserver: export %s: %w", in.Name, err)
+	}
 	values, err := s.control.Export(ctx, in.Name)
 	if err != nil {
 		return nil, ExportStepOutput{}, fmt.Errorf("mcpserver: export %s: %w", in.Name, err)
@@ -179,7 +189,7 @@ func (s *Server) exportStep(ctx context.Context, _ *mcp.CallToolRequest, in Expo
 		out = append(out, DetailRow{Label: k, Value: value, Sensitive: v.Sensitive})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Label < out[j].Label })
-	return nil, ExportStepOutput{Name: in.Name, Out: out}, nil
+	return nil, ExportStepOutput{Scope: id.Scope.String(), Name: id.Name, Out: out}, nil
 }
 
 // RouteInfo is one entry of the proxy's routing table.

@@ -59,10 +59,10 @@ func (s *K3dSuite) SetupSuite() {
 		}
 	}
 
-	s.project = s.name("kevin-e2e-k3d")
+	s.project = s.name("kevin-k3d")
 	s.dir = s.T().TempDir()
 	s.writeCUE(s.dir, proxyBlock(s.T())+fmt.Sprintf(k3dCUE, s.project))
-	s.cleanupCluster("k3d", s.project+"-cluster", s.dir)
+	s.cleanupCluster("k3d", s.project+"-env-cluster", s.dir)
 
 	s.p = s.startClusterKevin(s.dir, "-C", s.dir, "run")
 	s.waitFor(s.p, stepLine("cluster", "ready"), k3dTimeout)
@@ -79,7 +79,7 @@ func (s *K3dSuite) TearDownSuite() {
 // TestKubectlGetNodesThroughWrittenKubeconfig proves the published
 // kubeconfig reaches a Ready node.
 func (s *K3dSuite) TestKubectlGetNodesThroughWrittenKubeconfig() {
-	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.project+"-cluster")
+	kubeconfig := filepath.Join(s.dir, ".kevin", "kubeconfig", s.project+"-env-cluster")
 	out, err := exec.CommandContext(s.T().Context(), "kubectl", "--kubeconfig", kubeconfig, "get", "nodes", "--no-headers").CombinedOutput()
 	s.Require().NoError(err, "output:\n%s", out)
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {

@@ -85,6 +85,37 @@ func TestUpBuildsARouteAndDetailPerEntry(t *testing.T) {
 	assert.Equal(t, result.Routes[2].Detail(), result.Details[2])
 }
 
+func TestEnsure(t *testing.T) {
+	t.Run("the step reports Ensure", func(t *testing.T) {
+		_, ok := any(Step{}).(plugin.TypedEnsurer[config])
+		assert.True(t, ok, "the SDK reports ensure only when the wrapped step has it")
+	})
+
+	t.Run("returns what Up returns for the same request", func(t *testing.T) {
+		req := &plugin.UpRequest{
+			Step: "myapp_route",
+			Env:  plugin.Env{Domain: "kevin.home"},
+			Config: []byte(`{
+				"relay": "127.0.0.1:54321",
+				"routes": [
+					{"host": "myapp", "address": "myapp.default.svc.cluster.local:80"},
+					{"host": "s3.amazonaws.com", "address": "127.0.0.1:9090", "intercept": true, "ports": [443]}
+				]
+			}`),
+		}
+		ensurer, ok := plugin.Typed(schema, Step{}).(plugin.Ensurer)
+		require.True(t, ok)
+
+		up, err := typed(Step{}).Up(t.Context(), req, &noopEmitter{})
+		require.NoError(t, err)
+		ensured, err := ensurer.Ensure(t.Context(), req, &noopEmitter{})
+		require.NoError(t, err)
+
+		require.Len(t, ensured.Routes, 2)
+		assert.Equal(t, up, ensured)
+	})
+}
+
 func TestUpWithInterceptSkipsTheDomainSuffix(t *testing.T) {
 	result, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{
 		Step: "s3_intercept",
@@ -218,6 +249,8 @@ type noopEmitter struct{}
 
 func (noopEmitter) Log(string, string)            {}
 func (noopEmitter) Progress(string, int64, int64) {}
+
+func (noopEmitter) Own(plugin.Ownership) {}
 
 // stepAll is every optional part the SDK's typed adapter offers, so a test
 // can call it with a raw with block.

@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kevin-env/kevin/internal/command/commandtest"
-	"github.com/kevin-env/kevin/internal/container/clirt"
 )
 
 func TestRootless(t *testing.T) {
@@ -40,7 +39,7 @@ func TestRootless(t *testing.T) {
 					_, _ = io.WriteString(cmd.Stdout, tt.out)
 					return tt.runErr
 				})
-			c := Client{Client: clirt.Client[flavor]{Runner: runner}}
+			c := Client{Runner: runner}
 
 			got, err := c.Rootless(t.Context())
 

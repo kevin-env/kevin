@@ -126,11 +126,13 @@ func Load(ctx context.Context, opts Options) (Loaded, error) {
 	for name, info := range caps {
 		steps := make(map[string][]byte, len(info.Steps))
 		export := make(map[string]bool, len(info.Steps))
+		ensure := make(map[string]bool, len(info.Steps))
 		for _, st := range info.Steps {
 			steps[st.Name] = st.Schema
 			export[st.Name] = st.Export
+			ensure[st.Name] = st.Ensure
 		}
-		schemas[name] = config.PluginSchemas{Config: info.Schema, Steps: steps, Export: export}
+		schemas[name] = config.PluginSchemas{Config: info.Schema, Steps: steps, Export: export, Ensure: ensure}
 	}
 	if err = file.Validate(schemas); err != nil {
 		return Loaded{Plugins: plugins}, err

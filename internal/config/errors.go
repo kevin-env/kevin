@@ -21,6 +21,16 @@ const (
 	// file matching the requested environment.
 	ErrAmbiguous = Error("config: multiple kevin environment files found in project directory")
 
+	// ErrUnknownSelector reports a selector that names no step or group.
+	ErrUnknownSelector = Error("no such step or group")
+
+	// ErrAmbiguousSelector reports a selector without a scope whose name
+	// exists in both scopes.
+	ErrAmbiguousSelector = Error("is ambiguous")
+
+	// ErrUnknownScope reports text that names neither scope.
+	ErrUnknownScope = Error("config: unknown scope")
+
 	// ErrUnknownPlugin reports a step that names an undeclared plugin.
 	ErrUnknownPlugin = Error("config: step names an undeclared plugin")
 

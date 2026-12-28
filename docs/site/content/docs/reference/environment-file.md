@@ -73,7 +73,7 @@ The flag is repeatable. Without the flag, the field keeps its value from the fil
 | `project` | `string` | directory name | Names the environment. Use lowercase letters and digits separated by single hyphens. Every resource kevin creates carries this name. A named environment appends `-<name>`, so the default is `<directory>-<name>`. |
 | `domain` | `string` | `"kevin.home"` | Base domain for routes. The proxy serves `<host>.<domain>`. |
 | `plugins` | `{[name]: #Plugin}` | - | Third-party plugins. See [Plugins](#plugins). |
-| `setup` | `{[name]: #Step \| #StepGroup}` | - | Steps that persist across runs. `kevin setup` starts them and `kevin teardown` removes them. |
+| `setup` | `{[name]: #Step \| #StepGroup}` | - | Steps that persist across runs. `kevin run` and `kevin setup` start or reuse them, and only `kevin teardown` removes them. Their step types must support persistent setup. |
 | `env` | `{[name]: #Step \| #StepGroup}` | - | Steps that `kevin run` starts and removes on exit. |
 | `commands` | `{[name]: #Command}` | - | Commands that `kevin do` runs. See [Commands](#commands). |
 | `variables` | `{[name]: #Variable}` | - | External inputs, read as `${vars.<name>}`. See [Variables](#variables). |
@@ -91,9 +91,9 @@ The flag is repeatable. Without the flag, the field keeps its value from the fil
 | `with` | `{...}` | - | Configuration for the step type. See [Steps]({{< relref "/docs/reference/steps" >}}) for builtin step types. |
 | `label` | `string` | step name | Display name in the console. |
 | `timeout` | `string` | none | Longest the step may take to start, as a Go duration such as `"2m"`. A step that takes longer fails. Must be positive. A group does not accept it. |
-| `watch` | `[...string]` | `[]` | Files and directories, relative to the project directory. While `kevin run` is running, a change under any of them reruns the step and the steps that depend on it. A directory is watched recursively, and `.kevin/`, `.git/`, and editor temp files (`*~`, `.#*`, `*.swp`) are ignored. Each path must exist and stay inside the project directory. Only `env` steps accept it, and a group does not. |
+| `watch` | `[...string]` | `[]` | Files and directories, relative to the project directory. While `kevin run` is running, a change under any of them reruns the step and eligible dependents. See [Rerunning a step]({{< relref "/docs/concepts/dag-engine#rerunning-a-step" >}}). A directory is watched recursively, and `.kevin/`, `.git/`, and editor temp files (`*~`, `.#*`, `*.swp`) are ignored. Each path must exist and stay inside the project directory. Only `env` steps accept it, and a group does not. |
 
-Steps with no dependency between them start in parallel. If a step fails, kevin cancels steps that have not started and removes the steps that came up, and any step whose `Up` was still running, in reverse dependency order.
+Steps with no dependency between them start in parallel, across both scopes. If a step fails, kevin skips its dependents and continues independent steps. On exit, kevin attempts to remove every `env` step that started, in reverse dependency order. Failed removal keeps prerequisites in place. Setup steps remain.
 
 ### Needs
 
@@ -102,7 +102,7 @@ A `needs` entry is one of:
 | Entry | Meaning |
 |:------|:--------|
 | `"<step>"` | A step in the same scope. |
-| `"setup.<step>"` | A `setup` step, from an `env` step. The `setup` step must already be up (`kevin setup`), and its step type must support export. A `setup` step cannot need an `env` step. |
+| `"setup.<step>"` | A `setup` step, from an `env` step. `kevin run` brings up the `setup` step first and passes its outputs from the same run. If the `setup` step fails, the `env` step is skipped. A `setup` step cannot need an `env` step. |
 
 ### Reading another step's outputs
 

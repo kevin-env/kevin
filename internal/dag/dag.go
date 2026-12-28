@@ -5,73 +5,73 @@ package dag
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
-
-	"golang.org/x/sync/errgroup"
 )
 
-// NodeFunc is run on each step in a graph Walk.
-// This function is called on each node in the graph.
-// The name of the node as well as the results of its dependencies are passed to the function.
+// NodeFunc is run on each node in a graph Walk.
+// The key of the node as well as the results of its dependencies are passed to the function.
 // The T returned will thus be made available to this node's dependents.
 // Returning an error from a NodeFunc will prevent dependent nodes from being visited.
-type NodeFunc[T any] func(ctx context.Context, name string, deps map[string]T) (T, error)
+type NodeFunc[K comparable, T any] func(ctx context.Context, key K, deps map[K]T) (T, error)
 
-// Graph is a Directed Acyclic [Graph] (DAG).
-type Graph struct {
-	needs map[string][]string
+// Graph is a Directed Acyclic [Graph] (DAG) whose nodes are identified by K.
+type Graph[K comparable] struct {
+	needs map[K][]K
+	cmp   func(a, b K) int
 }
 
-// New builds a graph from a map. The key is a step name, and the value is the
-// names that the step depends on. New copies the map, so the caller can reuse it.
-func New(needs map[string][]string) *Graph {
-	g := &Graph{needs: make(map[string][]string, len(needs))}
-	for name, deps := range needs {
-		g.needs[name] = append([]string(nil), deps...)
+// New builds a graph from a map. The key is a node, and the value is the
+// nodes that it depends on. New copies the map, so the caller can reuse it.
+// cmp orders nodes, which makes traversal and diagnostics deterministic.
+func New[K comparable](needs map[K][]K, cmp func(a, b K) int) *Graph[K] {
+	g := &Graph[K]{needs: make(map[K][]K, len(needs)), cmp: cmp}
+	for key, deps := range needs {
+		g.needs[key] = append([]K(nil), deps...)
 	}
 	return g
 }
 
-// Steps return every step name, sorted in alphabetical order.
-func (g *Graph) Steps() []string {
-	names := make([]string, 0, len(g.needs))
-	for name := range g.needs {
-		names = append(names, name)
+// Steps returns every node, in the order of the graph's comparison function.
+func (g *Graph[K]) Steps() []K {
+	keys := make([]K, 0, len(g.needs))
+	for key := range g.needs {
+		keys = append(keys, key)
 	}
-	sort.Strings(names)
-	return names
+	slices.SortFunc(keys, g.cmp)
+	return keys
 }
 
-// TopoSort returns every step name in a dependency order: a step never
-// precedes one it needs. Ties break alphabetically, so the result is
-// deterministic. A cycle leaves the steps involved in it off the end of
+// TopoSort returns every node in a dependency order: a node never
+// precedes one it needs. Ties break by the comparison function, so the result
+// is deterministic. A cycle leaves the nodes involved in it off the end of
 // the result; Validate is what reports a cycle as an error.
-func (g *Graph) TopoSort() []string {
-	remaining := make(map[string]int, len(g.needs))
-	for name, deps := range g.needs {
-		remaining[name] = len(deps)
+func (g *Graph[K]) TopoSort() []K {
+	remaining := make(map[K]int, len(g.needs))
+	for key, deps := range g.needs {
+		remaining[key] = len(deps)
 	}
-	dependents := make(map[string][]string, len(g.needs))
-	for name, deps := range g.needs {
+	dependents := make(map[K][]K, len(g.needs))
+	for key, deps := range g.needs {
 		for _, dep := range deps {
-			dependents[dep] = append(dependents[dep], name)
+			dependents[dep] = append(dependents[dep], key)
 		}
 	}
 
-	names := g.Steps() // alphabetical, fixed scan order
-	done := make(map[string]bool, len(names))
-	order := make([]string, 0, len(names))
-	for len(order) < len(names) {
+	keys := g.Steps() // fixed scan order
+	done := make(map[K]bool, len(keys))
+	order := make([]K, 0, len(keys))
+	for len(order) < len(keys) {
 		progressed := false
-		for _, name := range names {
-			if done[name] || remaining[name] > 0 {
+		for _, key := range keys {
+			if done[key] || remaining[key] > 0 {
 				continue
 			}
-			done[name] = true
-			order = append(order, name)
-			for _, dependent := range dependents[name] {
+			done[key] = true
+			order = append(order, key)
+			for _, dependent := range dependents[key] {
 				remaining[dependent]--
 			}
 			progressed = true
@@ -84,11 +84,11 @@ func (g *Graph) TopoSort() []string {
 }
 
 // Validate reports an unknown dependency and reports a cycle.
-func (g *Graph) Validate() error {
-	for _, name := range g.Steps() {
-		for _, dep := range g.needs[name] {
+func (g *Graph[K]) Validate() error {
+	for _, key := range g.Steps() {
+		for _, dep := range g.needs[key] {
 			if _, ok := g.needs[dep]; !ok {
-				return fmt.Errorf("dag: step %q needs %q: %w", name, dep, ErrUnknownStep)
+				return fmt.Errorf("dag: step %q needs %q: %w", fmt.Sprint(key), fmt.Sprint(dep), ErrUnknownStep)
 			}
 		}
 	}
@@ -96,31 +96,31 @@ func (g *Graph) Validate() error {
 }
 
 // checkCycles runs the Kahn algorithm.
-// It reports the steps that have no valid order.
-func (g *Graph) checkCycles() error {
-	remaining := make(map[string]int, len(g.needs))
-	for name, deps := range g.needs {
-		remaining[name] = len(deps)
+// It reports the nodes that have no valid order.
+func (g *Graph[K]) checkCycles() error {
+	remaining := make(map[K]int, len(g.needs))
+	for key, deps := range g.needs {
+		remaining[key] = len(deps)
 	}
-	// The dependents map lists, for each step, the steps that wait on it.
-	dependents := make(map[string][]string, len(g.needs))
-	for name, deps := range g.needs {
+	// The dependents map lists, for each node, the nodes that wait on it.
+	dependents := make(map[K][]K, len(g.needs))
+	for key, deps := range g.needs {
 		for _, dep := range deps {
-			dependents[dep] = append(dependents[dep], name)
+			dependents[dep] = append(dependents[dep], key)
 		}
 	}
-	queue := make([]string, 0, len(remaining))
-	for name, n := range remaining {
+	queue := make([]K, 0, len(remaining))
+	for key, n := range remaining {
 		if n == 0 {
-			queue = append(queue, name)
+			queue = append(queue, key)
 		}
 	}
 	settled := 0
 	for len(queue) > 0 {
-		name := queue[0]
+		key := queue[0]
 		queue = queue[1:]
 		settled++
-		for _, dependent := range dependents[name] {
+		for _, dependent := range dependents[key] {
 			remaining[dependent]--
 			if remaining[dependent] == 0 {
 				queue = append(queue, dependent)
@@ -128,41 +128,43 @@ func (g *Graph) checkCycles() error {
 		}
 	}
 	if settled != len(g.needs) {
-		stuck := make([]string, 0, len(g.needs)-settled)
-		for name, n := range remaining {
+		stuck := make([]K, 0, len(g.needs)-settled)
+		for key, n := range remaining {
 			if n > 0 {
-				stuck = append(stuck, name)
+				stuck = append(stuck, key)
 			}
 		}
-		sort.Strings(stuck)
-		return &CycleError{
-			Steps: stuck,
+		slices.SortFunc(stuck, g.cmp)
+		names := make([]string, len(stuck))
+		for i, key := range stuck {
+			names[i] = fmt.Sprint(key)
 		}
+		return &CycleError{Steps: names}
 	}
 	return nil
 }
 
-// Reverse returns a graph with every edge inverted. A step in the new graph
-// runs only after every step that depends on it is complete.
-func (g *Graph) Reverse() *Graph {
-	needs := make(map[string][]string, len(g.needs))
-	for name := range g.needs {
-		needs[name] = nil
+// Reverse returns a graph with every edge inverted. A node in the new graph
+// runs only after every node that depends on it is complete.
+func (g *Graph[K]) Reverse() *Graph[K] {
+	needs := make(map[K][]K, len(g.needs))
+	for key := range g.needs {
+		needs[key] = nil
 	}
-	for name, deps := range g.needs {
+	for key, deps := range g.needs {
 		for _, dep := range deps {
-			needs[dep] = append(needs[dep], name)
+			needs[dep] = append(needs[dep], key)
 		}
 	}
-	return &Graph{needs: needs}
+	return &Graph[K]{needs: needs, cmp: g.cmp}
 }
 
-// Dependents returns every step that transitively needs name - the steps
-// that would be skipped if name failed. The result excludes name itself.
-func (g *Graph) Dependents(name string) []string {
+// Dependents returns every node that transitively needs key - the nodes
+// that would be skipped if key failed. The result excludes key itself.
+func (g *Graph[K]) Dependents(key K) []K {
 	direct := g.Reverse().needs
-	seen := map[string]bool{name: true}
-	queue := append([]string(nil), direct[name]...)
+	seen := map[K]bool{key: true}
+	queue := slices.Clone(direct[key])
 	for len(queue) > 0 {
 		next := queue[0]
 		queue = queue[1:]
@@ -172,16 +174,16 @@ func (g *Graph) Dependents(name string) []string {
 		seen[next] = true
 		queue = append(queue, direct[next]...)
 	}
-	delete(seen, name)
-	out := make([]string, 0, len(seen))
-	for step := range seen {
-		out = append(out, step)
+	delete(seen, key)
+	out := make([]K, 0, len(seen))
+	for node := range seen {
+		out = append(out, node)
 	}
-	sort.Strings(out)
+	slices.SortFunc(out, g.cmp)
 	return out
 }
 
-// result records what happened to one step. A step that never ran keeps ran
+// result records what happened to one node. A node that never ran keeps ran
 // false and err nil.
 type result[T any] struct {
 	ran bool
@@ -189,36 +191,38 @@ type result[T any] struct {
 	err error
 }
 
-// Walk runs every step in dependency order. Steps that do not depend on each
+// Walk runs every node in dependency order. Nodes that do not depend on each
 // other run at the same time, up to maxParallel of them at once - 0 means no
 // limit.
 //
-// The first step that fails cancels the context of the other steps. Walk skips
-// a step when a dependency of that step fails, and reports the error of the
-// step that failed.
+// A node that fails does not cancel the others. Walk skips every node that
+// transitively depends on it, lets unrelated nodes finish, and reports the
+// errors of all failed nodes joined in node order. Only canceling ctx stops
+// the walk as a whole; nodes not yet started are then skipped without an
+// error.
 //
-// The returned map holds the outputs of every step that is complete, even when
+// The returned map holds the outputs of every node that is complete, even when
 // Walk returns an error.
-func Walk[T any](ctx context.Context, g *Graph, fn NodeFunc[T], maxParallel int) (map[string]T, error) {
+func Walk[K comparable, T any](ctx context.Context, g *Graph[K], fn NodeFunc[K, T], maxParallel int) (map[K]T, error) {
 	return walk(ctx, g, fn, nil, nil, maxParallel)
 }
 
-// WalkFrom re-runs the steps named in run, calling fn for each. A step not
+// WalkFrom re-runs the nodes named in run, calling fn for each. A node not
 // named in run is treated as already complete: its recorded output, from
-// prior, is published immediately for any dependent that IS in run. A step
+// prior, is published immediately for any dependent that IS in run. A node
 // that is neither in run nor has an entry in prior is skipped, the same way
-// Walk skips a dependent of a failed step. maxParallel is as in Walk.
-func WalkFrom[T any](ctx context.Context, g *Graph, run map[string]bool, prior map[string]T, fn NodeFunc[T], maxParallel int) (map[string]T, error) {
+// Walk skips a dependent of a failed node. maxParallel is as in Walk.
+func WalkFrom[K comparable, T any](ctx context.Context, g *Graph[K], run map[K]bool, prior map[K]T, fn NodeFunc[K, T], maxParallel int) (map[K]T, error) {
 	return walk(ctx, g, fn, run, prior, maxParallel)
 }
 
-// waitForDeps blocks until every dependency of name is done, and collects
+// waitForDeps blocks until every dependency of key is done, and collects
 // their outputs. ok is false when ctx is canceled or a dependency did not
-// run - the caller must then skip name without an error, the same way Walk
-// skips a dependent of a failed step.
-func waitForDeps[T any](ctx context.Context, g *Graph, name string, done map[string]chan struct{}, mu *sync.Mutex, resultsMap map[string]result[T]) (map[string]T, bool) {
-	deps := make(map[string]T, len(g.needs[name]))
-	for _, dep := range g.needs[name] {
+// run - the caller must then skip key without an error, the same way Walk
+// skips a dependent of a failed node.
+func waitForDeps[K comparable, T any](ctx context.Context, g *Graph[K], key K, done map[K]chan struct{}, mu *sync.Mutex, resultsMap map[K]result[T]) (map[K]T, bool) {
+	deps := make(map[K]T, len(g.needs[key]))
+	for _, dep := range g.needs[key] {
 		select {
 		case <-done[dep]:
 		case <-ctx.Done():
@@ -238,31 +242,31 @@ func waitForDeps[T any](ctx context.Context, g *Graph, name string, done map[str
 	return deps, true
 }
 
-// walk implements both Walk and WalkFrom. only == nil means every step is in
-// scope, the behavior Walk needs; otherwise a step not in only short-circuits
+// walk implements both Walk and WalkFrom. only == nil means every node is in
+// scope, the behavior Walk needs; otherwise a node not in only short-circuits
 // to its prior output (or a skip, if it has none) instead of calling fn.
-// maxParallel caps how many steps run at once - 0 means no limit.
-func walk[T any](ctx context.Context, g *Graph, fn NodeFunc[T], only map[string]bool, prior map[string]T, maxParallel int) (map[string]T, error) {
+// maxParallel caps how many nodes run at once - 0 means no limit.
+func walk[K comparable, T any](ctx context.Context, g *Graph[K], fn NodeFunc[K, T], only map[K]bool, prior map[K]T, maxParallel int) (map[K]T, error) {
 	if err := g.Validate(); err != nil {
 		return nil, err
 	}
 
-	done := make(map[string]chan struct{}, len(g.needs))
-	for name := range g.needs {
-		done[name] = make(chan struct{})
+	done := make(map[K]chan struct{}, len(g.needs))
+	for key := range g.needs {
+		done[key] = make(chan struct{})
 	}
 
 	var mu sync.Mutex
-	resultsMap := make(map[string]result[T], len(g.needs))
+	resultsMap := make(map[K]result[T], len(g.needs))
 
-	finish := func(name string, o result[T]) {
+	finish := func(key K, o result[T]) {
 		mu.Lock()
-		resultsMap[name] = o
+		resultsMap[key] = o
 		mu.Unlock()
-		close(done[name])
+		close(done[key])
 	}
 
-	// sem gates only fn, not waitForDeps - a step blocked on a dependency
+	// sem gates only fn, not waitForDeps - a node blocked on a dependency
 	// holds no slot, so it can't starve that dependency of the slot it
 	// needs to run and start (launch order isn't topological order).
 	var sem chan struct{}
@@ -270,21 +274,22 @@ func walk[T any](ctx context.Context, g *Graph, fn NodeFunc[T], only map[string]
 		sem = make(chan struct{}, maxParallel)
 	}
 
-	grp, ctx := errgroup.WithContext(ctx)
-	for _, name := range g.Steps() {
-		grp.Go(func() error {
-			if only != nil && !only[name] {
-				out, ok := prior[name]
-				finish(name, result[T]{ran: ok, out: out})
-				return nil
+	keys := g.Steps()
+	var wg sync.WaitGroup
+	for _, key := range keys {
+		wg.Go(func() {
+			if only != nil && !only[key] {
+				out, ok := prior[key]
+				finish(key, result[T]{ran: ok, out: out})
+				return
 			}
 
-			deps, ok := waitForDeps(ctx, g, name, done, &mu, resultsMap)
+			deps, ok := waitForDeps(ctx, g, key, done, &mu, resultsMap)
 			if !ok {
-				// Report no error here. The step that failed reports it,
+				// Report no error here. The node that failed reports it,
 				// and a cascade would hide the root cause.
-				finish(name, result[T]{})
-				return nil
+				finish(key, result[T]{})
+				return
 			}
 
 			if sem != nil {
@@ -292,29 +297,31 @@ func walk[T any](ctx context.Context, g *Graph, fn NodeFunc[T], only map[string]
 				case sem <- struct{}{}:
 					defer func() { <-sem }()
 				case <-ctx.Done():
-					finish(name, result[T]{})
-					return nil
+					finish(key, result[T]{})
+					return
 				}
 			}
 
-			out, err := fn(ctx, name, deps)
+			out, err := fn(ctx, key, deps)
 			if err != nil {
-				err = fmt.Errorf("dag: step %q: %w", name, err)
-				finish(name, result[T]{err: err})
-				return err
+				finish(key, result[T]{err: fmt.Errorf("dag: step %q: %w", fmt.Sprint(key), err)})
+				return
 			}
-			finish(name, result[T]{ran: true, out: out})
-			return nil
+			finish(key, result[T]{ran: true, out: out})
 		})
 	}
+	wg.Wait()
 
-	walkErr := grp.Wait()
-
-	nodeOuputMap := make(map[string]T, len(resultsMap))
-	for name, o := range resultsMap {
+	outputs := make(map[K]T, len(resultsMap))
+	var errs []error
+	for _, key := range keys {
+		o := resultsMap[key]
 		if o.ran {
-			nodeOuputMap[name] = o.out
+			outputs[key] = o.out
+		}
+		if o.err != nil {
+			errs = append(errs, o.err)
 		}
 	}
-	return nodeOuputMap, walkErr //nolint:wrapcheck // each step's error is already wrapped with its own step name before grp.Wait sees it
+	return outputs, errors.Join(errs...)
 }

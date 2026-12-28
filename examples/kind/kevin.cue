@@ -10,7 +10,7 @@
 //
 // Use the cluster with the kubeconfig that the step publishes:
 //
-//	KUBECONFIG=.kevin/kubeconfig/kind-example-cluster kubectl get nodes
+//	KUBECONFIG=.kevin/kubeconfig/kind-example-env-cluster kubectl get nodes
 //
 // Every builtin:wait check kind but exec shows up here:
 //

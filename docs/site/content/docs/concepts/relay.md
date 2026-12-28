@@ -17,7 +17,7 @@ The relay has no routing table. The proxy is the only place that routes. The rel
 
 ## Lifecycle
 
-The relay container has a fixed name, `kevin-<project>-relay`. If it is already running, kevin uses it. A `setup` step can depend on the relay's address, such as the DNS forward that a `builtin:kubernetes` cluster keeps. That address must stay the same after the `kevin setup` process exits. `kevin setup` leaves the relay running, `kevin run` uses it, and `kevin teardown` removes it when neither scope needs it.
+The relay container has a fixed name, `kevin-<project>-relay`. If it is already running, kevin uses it. A `setup` step can depend on the relay's address, such as the DNS forward that a `builtin:kubernetes` cluster keeps. That address must stay the same after the `kevin setup` or `kevin run` process exits. `kevin setup` leaves the relay running. `kevin run` leaves it running while a `setup` resource is still live. `kevin teardown` removes it when neither scope needs it and all setup steps are removed.
 
 kevin compares the domain of a running relay with its own. If they differ, it replaces the relay. A new `kevin run` process opens a new tunnel to a relay that it reuses (see below), so a changed proxy address does not replace it.
 
@@ -43,7 +43,7 @@ kevin sends the traffic of every `builtin:container` step to the proxy, with no 
 
 After a container starts, kevin calls the relay's `RegisterCapture` RPC with the path of the container's network namespace. The relay enters that namespace and adds an nftables table with an `output` NAT chain. Each rule redirects one port to the relay, for each address family the relay has an address in. The destination address no longer matters: a container that resolved the real IP of a third-party API reaches the relay the same way as one that resolved a route name.
 
-The relay captures ports 80 and 443. An `intercept: true` route that lists other `ports` calls the relay's `SetIntercepts` RPC, which replaces everything that step registered. The relay opens a listener for each port and updates the capture rules of every registered container, so a route added after a container started still applies to it. When a rerun drops a host or port, or the step fails or is removed, kevin asks the relay to release it. If the release succeeds, the relay stops answering DNS for the host and closes a port that no other step names. A client that already resolved the host keeps the synthetic address it was given.
+The relay captures ports 80 and 443. An `intercept: true` route that lists other `ports` calls the relay's `SetIntercepts` RPC, which replaces everything that step registered. The relay opens a listener for each port and updates the capture rules of every registered container, so a route added after a container started still applies to it. When a rerun drops a host or port, or the step fails or is removed, kevin asks the relay to release it. A `setup` step stays in place when `kevin run` exits, but its intercepts point at that process's proxy, so kevin releases them on exit. If the release succeeds, the relay stops answering DNS for the host and closes a port that no other step names. A client that already resolved the host keeps the synthetic address it was given.
 
 The relay reads the TLS server name or the HTTP `Host` header of a captured connection to find where it goes, then forwards it to the proxy.
 

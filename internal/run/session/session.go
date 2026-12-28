@@ -26,7 +26,9 @@ const (
 
 // Step is one node of the DAG as it's shown to a consumer.
 type Step struct {
-	// Name is the step's identifier, from kevin.cue.
+	// Scope is the DAG the step belongs to.
+	Scope config.Scope
+	// Name is the step's identifier within its scope, from kevin.cue.
 	Name string
 	// Label is the display name the page shows. Empty means the page shows
 	// Name instead.
@@ -95,10 +97,15 @@ type Step struct {
 	Progress float64
 }
 
-// StepProgress is a running step's progress-only update: its name and
+// ID is the step's identity across both scopes.
+func (s Step) ID() config.StepID { return config.StepID{Scope: s.Scope, Name: s.Name} }
+
+// StepProgress is a running step's progress-only update: its identity and
 // estimated completion fraction.
 type StepProgress struct {
-	// Name is the step's identifier.
+	// Scope is the DAG the step belongs to.
+	Scope config.Scope
+	// Name is the step's identifier within its scope.
 	Name string
 	// Progress is the estimated fraction, in [0,1], of the step's
 	// duration that has elapsed. See [Step.Progress].
@@ -123,6 +130,8 @@ type Detail struct {
 
 // Line is one line of output from a step.
 type Line struct {
+	// Scope is the DAG of the step that produced this line.
+	Scope config.Scope
 	// Step is the name of the step that produced this line.
 	Step string
 	// Stream is the output stream this line came from, e.g. "stdout" or
@@ -131,6 +140,9 @@ type Line struct {
 	// Text is the line's content.
 	Text string
 }
+
+// ID is the identity of the step that produced this line.
+func (l Line) ID() config.StepID { return config.StepID{Scope: l.Scope, Name: l.Step} }
 
 // Request is one request that passed through the proxy.
 type Request struct {
@@ -176,8 +188,8 @@ type View struct {
 	Steps []Step
 	// Logs is the "All" tab's tail of output lines, across every step.
 	Logs []Line
-	// StepLogs holds each step's own log tail, by step name.
-	StepLogs map[string][]Line
+	// StepLogs holds each step's own log tail.
+	StepLogs map[config.StepID][]Line
 	// Requests is the Proxy tab's tail of requests, newest first.
 	Requests []Request
 	// ProxyAddr is where the proxy listens, or "" when it hasn't been set.

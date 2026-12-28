@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ import (
 	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/plugins/builtin"
 	"github.com/kevin-env/kevin/internal/plugins/launcher"
+	"github.com/kevin-env/kevin/internal/proxy"
 	"github.com/kevin-env/kevin/internal/relay/relaytest"
 	"github.com/kevin-env/kevin/internal/run/session"
 	"github.com/kevin-env/kevin/internal/statedir"
@@ -208,7 +210,7 @@ func configDir(t *testing.T, src string) string {
 // case that only checks the returned error.
 func runEnv(t *testing.T, dir string) error {
 	t.Helper()
-	return Run(t.Context(), Options{Dir: dir, Scope: config.ScopeEnv})
+	return Run(t.Context(), Options{Dir: dir, Mode: RunEnvironment})
 }
 
 // TestMain points relay.Ref at relaytest.Tag for every test in this
@@ -231,7 +233,11 @@ func TestMain(m *testing.M) {
 func TestRerunStep(t *testing.T) {
 	t.Run("rejects an unknown step without recording it", func(t *testing.T) {
 		store := session.NewStore()
-		r := &run{store: store, steps: map[string]config.Step{"web": {}}}
+		r := &run{
+			store: store,
+			cfg:   &config.Config{Env: map[string]config.Step{"web": {}}},
+			graph: envGraph(map[string]config.Step{"web": {}}, nil),
+		}
 
 		err := r.RerunStep(t.Context(), "nope", false)
 
@@ -287,39 +293,6 @@ func TestWarnDenied(t *testing.T) {
 	})
 }
 
-func TestInterruptedSteps(t *testing.T) {
-	t.Run("a step that started and never completed", func(t *testing.T) {
-		r := &run{}
-		r.state.MarkStarted("a")
-
-		assert.Equal(t, []string{"a"}, r.state.Interrupted())
-	})
-
-	t.Run("a step whose Up failed on its own is left to its plugin", func(t *testing.T) {
-		r := &run{}
-		r.state.MarkStarted("a")
-		r.state.MarkSettled("a")
-
-		assert.Empty(t, r.state.Interrupted())
-	})
-
-	t.Run("a completed step is not interrupted, even when a rerun started it again", func(t *testing.T) {
-		r := &run{}
-		r.state.MarkStarted("a")
-		r.state.Complete(map[string]output.Map{"a": {"k": {String: "v"}}})
-		r.state.MarkStarted("a")
-
-		assert.Empty(t, r.state.Interrupted())
-	})
-
-	t.Run("a step that never called Up", func(t *testing.T) {
-		r := &run{}
-		r.state.Complete(map[string]output.Map{"a": nil})
-
-		assert.Empty(t, r.state.Interrupted())
-	})
-}
-
 // TestExportCrossScopeStepRetriesAfterFailure proves a failed
 // exportCrossScopeStep call - such as one whose context a dropped
 // console/MCP rerun request canceled mid-flight - never poisons a later,
@@ -335,8 +308,10 @@ func TestExportCrossScopeStepRetriesAfterFailure(t *testing.T) {
 			}
 			return step.ExportResult{Out: output.Map{"greeting": {String: "from-setup"}}}, nil
 		})
+	cfg := &config.Config{Setup: map[string]config.Step{"cluster": {Uses: config.StepRef{Plugin: "echo", Step: "echo"}}}}
 	r := &run{
-		cfg:     &config.Config{Setup: map[string]config.Step{"cluster": {Uses: config.StepRef{Plugin: "echo", Step: "echo"}}}},
+		cfg:     cfg,
+		graph:   graphOf(t, cfg),
 		plugins: map[string]stepPlugin{"echo": plugin},
 		caps:    map[string]launcher.Info{"echo": {Steps: []launcher.StepInfo{{Name: "echo", Export: true}}}},
 		env:     step.Env{},
@@ -381,10 +356,10 @@ env: a: uses: "echo:echo"
 			"a declared plugin that no step references must never start")
 	})
 
-	t.Run("a run without a scope", func(t *testing.T) {
+	t.Run("a run without a mode", func(t *testing.T) {
 		err := Run(t.Context(), Options{})
 
-		require.ErrorContains(t, err, "needs a scope")
+		require.ErrorContains(t, err, "needs a mode")
 	})
 
 	t.Run("rejects a reserved namespace before launching anything", func(t *testing.T) {
@@ -455,7 +430,7 @@ func TestRunOnEvent(t *testing.T) {
 				store:   session.NewStore(),
 				stepLog: slog.New(slog.DiscardHandler),
 			}
-			tt.ev(r.onEvent("step"))
+			tt.ev(r.onEvent(envID("step")))
 			assert.Equal(t, tt.want, buf.String())
 		})
 	}
@@ -497,8 +472,8 @@ func TestEnvironment(t *testing.T) {
 	live := &liveServices{ProxyAddr: "127.0.0.1:8080", ConsoleAddr: "127.0.0.1:9090", Relay: "10.0.0.2:1", RelayProxy: "10.0.0.2:3128"}
 
 	t.Run("a session adds only the live fields", func(t *testing.T) {
-		bare := environment(cfg, step.EnginePodman, config.ScopeEnv, nil)
-		full := environment(cfg, step.EnginePodman, config.ScopeEnv, live)
+		bare := environment(cfg, step.EnginePodman, nil)
+		full := environment(cfg, step.EnginePodman, live)
 
 		assert.Empty(t, bare.HTTPProxyAddr)
 		assert.Empty(t, bare.ProxyEnv)
@@ -509,12 +484,14 @@ func TestEnvironment(t *testing.T) {
 		assert.Equal(t, bare, full)
 	})
 
-	t.Run("carries the scope and engine it is given", func(t *testing.T) {
-		env := environment(cfg, step.EnginePodman, config.ScopeSetup, nil)
+	t.Run("names no scope, and a request names its node's", func(t *testing.T) {
+		env := environment(cfg, step.EnginePodman, nil)
 
-		assert.Equal(t, config.ScopeSetup, env.Scope)
+		assert.False(t, env.Scope.Valid(), "Configure applies to both scopes")
 		assert.Equal(t, step.EnginePodman, env.Engine)
 		assert.Equal(t, networkName("demo"), env.Network)
+		r := &run{env: env}
+		assert.Equal(t, config.ScopeSetup, r.envFor(config.StepID{Scope: config.ScopeSetup, Name: "a"}).Scope)
 	})
 }
 
@@ -582,33 +559,45 @@ func TestEventsWriter(t *testing.T) {
 	})
 }
 
-func TestStepContainersFor(t *testing.T) {
+func TestInputsFor(t *testing.T) {
 	backend := []step.Container{{ID: "abc", Name: "kevin-demo-backend"}}
 	cluster := []step.Container{{ID: "def", Name: "kevin-demo-cluster-worker"}}
+	app := envID("app")
 
 	t.Run("a same-scope need with containers contributes an entry", func(t *testing.T) {
 		r := &run{}
-		r.state.SetContainers("backend", backend)
+		r.state.SetContainers(envID("backend"), backend)
+		r.state.SetSystem(envID("backend"), output.Map{"forward_http": {String: "127.0.0.1:1"}})
 
-		got := r.stepContainersFor(map[string]output.Map{"backend": {}}, nil)
-		require.Len(t, got, 1)
-		assert.Equal(t, "backend", got[0].Step)
-		assert.Equal(t, backend, got[0].Containers)
+		got := r.inputsFor(app, map[config.StepID]output.Map{envID("backend"): {"k": {String: "v"}}})
+		assert.Equal(t, map[string]output.Map{"backend": {"k": {String: "v"}}}, got.Needs)
+		assert.Empty(t, got.Setup)
+		assert.Equal(t, map[string]output.Map{"backend": {"forward_http": {String: "127.0.0.1:1"}}}, got.System)
+		assert.Equal(t, []step.StepContainers{{Scope: config.ScopeEnv, Step: "backend", Containers: backend}}, got.Containers)
 	})
 
 	t.Run("a same-scope need with no containers contributes nothing", func(t *testing.T) {
 		r := &run{}
-		got := r.stepContainersFor(map[string]output.Map{"waiter": {}}, nil)
-		assert.Empty(t, got)
+		got := r.inputsFor(app, map[config.StepID]output.Map{envID("waiter"): {}})
+		assert.Empty(t, got.Containers)
 	})
 
-	t.Run("a cross-scope need carries the setup scope", func(t *testing.T) {
+	t.Run("a setup need of an env node keeps the setup scope", func(t *testing.T) {
 		r := &run{}
-		got := r.stepContainersFor(nil, map[string][]step.Container{"cluster": cluster})
-		require.Len(t, got, 1)
-		assert.Equal(t, config.ScopeSetup, got[0].Scope)
-		assert.Equal(t, "cluster", got[0].Step)
-		assert.Equal(t, cluster, got[0].Containers)
+		setup := config.StepID{Scope: config.ScopeSetup, Name: "cluster"}
+		r.state.SetContainers(setup, cluster)
+		got := r.inputsFor(app, map[config.StepID]output.Map{setup: {"name": {String: "c"}}})
+		assert.Empty(t, got.Needs)
+		assert.Equal(t, map[string]output.Map{"cluster": {"name": {String: "c"}}}, got.Setup)
+		assert.Equal(t, map[string]output.Map{"setup.cluster": {"name": {String: "c"}}}, got.wireDeps())
+		assert.Equal(t, []step.StepContainers{{Scope: config.ScopeSetup, Step: "cluster", Containers: cluster}}, got.Containers)
+	})
+
+	t.Run("a dependency absent from deps contributes nothing", func(t *testing.T) {
+		r := &run{}
+		r.state.SetContainers(envID("backend"), backend)
+		r.state.SetSystem(envID("backend"), output.Map{"forward_http": {String: "127.0.0.1:1"}})
+		assert.Equal(t, nodeInputs{}, r.inputsFor(app, nil))
 	})
 }
 
@@ -618,7 +607,7 @@ func TestClearFaults(t *testing.T) {
 		// clearFaults returns before dereferencing it when there is
 		// nothing recorded for name.
 		r := &run{}
-		r.clearFaults(t.Context(), "never-applied-anything")
+		r.clearFaults(t.Context(), envID("never-applied-anything"))
 	})
 }
 
@@ -631,10 +620,10 @@ func TestCloseStepForwards(t *testing.T) {
 	t.Run("closeStepForwards closes only that step's forwards", func(t *testing.T) {
 		r := &run{}
 		web, db := &fakeForward{}, &fakeForward{}
-		r.addForward("web", web)
-		r.addForward("db", db)
+		r.addForward(envID("web"), web)
+		r.addForward(envID("db"), db)
 
-		r.closeStepForwards("web")
+		r.closeStepForwards(envID("web"))
 		assert.Equal(t, 1, web.closed)
 		assert.Equal(t, 0, db.closed)
 
@@ -674,13 +663,64 @@ func TestMergeStepProperty(t *testing.T) {
 	})
 }
 
+type mockFailureRecorder struct{ errors chan string }
+
+func (*mockFailureRecorder) Logf(string, ...any) {}
+func (r *mockFailureRecorder) Errorf(format string, args ...any) {
+	r.errors <- fmt.Sprintf(format, args...)
+}
+func (*mockFailureRecorder) FailNow() { panic("underlying FailNow called") }
+
+func TestWorkerMockFailure(t *testing.T) {
+	recorder := &mockFailureRecorder{errors: make(chan string, 1)}
+	var m mock.Mock
+	workerMock(recorder, &m)
+	done := make(chan any, 1)
+	go func() {
+		defer func() { done <- recover() }()
+		m.MethodCalled("unexpected")
+	}()
+	select {
+	case recovered := <-done:
+		assert.Equal(t, "unexpected mock call", recovered)
+		select {
+		case message := <-recorder.errors:
+			assert.Contains(t, message, "unexpected")
+		default:
+			t.Error("mock failure was not reported")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("unexpected mock call did not return")
+	}
+}
+
+type workerMockT struct{ mock.TestingT }
+
+func (workerMockT) FailNow() { panic("unexpected mock call") }
+
+func workerMock(t mock.TestingT, mocks ...*mock.Mock) {
+	for _, m := range mocks {
+		m.Test(workerMockT{t})
+	}
+}
+
 // newUpRun builds a run whose single step "a" uses the given plugin, relay
 // and route table, with no process, proxy or docker daemon behind them.
 func newUpRun(t *testing.T, plugin stepPlugin, routes routeTable, rl trafficRelay) *run {
 	t.Helper()
+	if m, ok := plugin.(*mockstepPlugin); ok {
+		workerMock(t, &m.Mock)
+	}
+	if m, ok := routes.(*mockrouteTable); ok {
+		workerMock(t, &m.Mock)
+	}
+	if m, ok := rl.(*mocktrafficRelay); ok {
+		workerMock(t, &m.Mock)
+	}
+	steps := map[string]config.Step{"a": {Uses: config.StepRef{Plugin: "echo", Step: "echo"}}}
 	r := &run{
-		cfg:     &config.Config{},
-		steps:   map[string]config.Step{"a": {Uses: config.StepRef{Plugin: "echo", Step: "echo"}}},
+		cfg:     &config.Config{Env: steps},
+		graph:   envGraph(steps, nil),
 		plugins: map[string]stepPlugin{"echo": plugin},
 		proxy:   routes,
 		relay:   rl,
@@ -689,7 +729,7 @@ func newUpRun(t *testing.T, plugin stepPlugin, routes routeTable, rl trafficRela
 		stepLog: slog.New(slog.DiscardHandler),
 	}
 	r.store = session.NewStore()
-	require.NoError(t, r.registerScopeSteps(r.store))
+	require.NoError(t, r.registerSteps(r.store))
 	return r
 }
 
@@ -705,17 +745,19 @@ func configuredRun(t *testing.T, body string) (*run, *mockstepPlugin) {
 	require.NoError(t, err)
 	plugin := newMockstepPlugin(t)
 	routes := newMockrouteTable(t)
+	rl := newMocktrafficRelay(t)
+	workerMock(t, &plugin.Mock, &routes.Mock, &rl.Mock)
 	routes.EXPECT().SetEgress(mock.Anything, mock.Anything).Return().Maybe()
 	routes.EXPECT().SetRoutes(mock.Anything, mock.Anything).Return().Maybe()
 	routes.EXPECT().ClearStep(mock.Anything).Return().Maybe()
 	r := &run{
-		cfg: cfg, scope: config.ScopeEnv, steps: cfg.Env,
+		cfg: cfg, graph: graphOf(t, cfg),
 		plugins: map[string]stepPlugin{"echo": plugin}, proxy: routes,
-		relay: newMocktrafficRelay(t), store: session.NewStore(), events: io.Discard,
+		relay: rl, store: session.NewStore(), events: io.Discard,
 		stepLog: slog.New(slog.DiscardHandler), project: statedir.For(dir, "").Vars(),
 		caps: map[string]launcher.Info{"echo": {Steps: []launcher.StepInfo{{Name: "echo", Down: true}}}},
 	}
-	require.NoError(t, r.registerScopeSteps(r.store))
+	require.NoError(t, r.registerSteps(r.store))
 	return r, plugin
 }
 
@@ -772,7 +814,7 @@ func TestDownRendering(t *testing.T) {
 		return nil
 	}).Times(2)
 	require.NoError(t, r.up(t.Context()))
-	require.NoError(t, r.down(t.Context()))
+	require.NoError(t, r.down(t.Context(), config.ScopeEnv))
 }
 
 func TestProjectRendering(t *testing.T) {
@@ -820,11 +862,10 @@ env: a: {uses: "echo:echo", with: {message: "${vars.greeting}", export: token: "
 func TestRunScope(t *testing.T) {
 	r, plugin := configuredRun(t, `setup: trust: {uses: "echo:echo", with: message: "installing"}
 env: api: {uses: "echo:echo", with: message: "serving"}`)
-	r.scope = config.ScopeSetup
-	r.steps = r.cfg.Setup
+	r.graph = r.graph.scope(config.ScopeSetup)
 	r.store = session.NewStore()
-	require.NoError(t, r.registerScopeSteps(r.store))
-	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+	require.NoError(t, r.registerSteps(r.store))
+	plugin.EXPECT().Ensure(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
 		assert.Equal(t, "trust", req.Step)
 		assert.JSONEq(t, `{"message":"installing"}`, string(req.Config))
 		return step.Result{}, nil
@@ -841,13 +882,13 @@ func TestRunFailure(t *testing.T) {
 		assert.Equal(t, "a", req.Step)
 		return step.Result{}, nil
 	}).Times(2)
-	plugin.EXPECT().Down(mock.Anything, mock.MatchedBy(func(req step.DownRequest) bool { return req.Step == "a" }), mock.Anything).Return(nil).Once()
+	plugin.EXPECT().Down(mock.Anything, mock.MatchedBy(func(req step.DownRequest) bool { return req.Step == "a" || req.Step == "boom" }), mock.Anything).Return(nil).Twice()
 	require.Error(t, r.up(t.Context()))
 	require.Error(t, r.finalStepErr())
-	require.NoError(t, r.down(t.Context()))
+	require.NoError(t, r.down(t.Context(), config.ScopeEnv))
 	rows := r.store.Snapshot().Steps
 	assert.Equal(t, session.Removed, rows[0].State)
-	assert.Equal(t, session.Failed, rows[1].State)
+	assert.Equal(t, session.Removed, rows[1].State, "a failed Up may have left something behind, so it gets a Down")
 	assert.Equal(t, session.Skipped, rows[2].State)
 }
 
@@ -882,4 +923,196 @@ func consolePage(t *testing.T, r *run) string {
 	r.newMux(r.cfg, t.TempDir(), newEgressProxy(t), nil).ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	require.Equal(t, http.StatusOK, recorder.Code)
 	return recorder.Body.String()
+}
+
+// graphOf builds the execution graph of cfg, for a run a test builds by hand.
+func graphOf(t *testing.T, cfg *config.Config) *executionGraph {
+	t.Helper()
+	g, err := newExecutionGraph(cfg)
+	require.NoError(t, err)
+	return g
+}
+
+// addEnvStep adds the env step name to a run built by newUpRun.
+func addEnvStep(r *run, name string, s config.Step) {
+	r.cfg.Env[name] = s
+	r.graph = envGraph(r.cfg.Env, nil)
+}
+
+// lifecycleCaps declares echo:echo with Prepare, Ensure and Down.
+func lifecycleCaps() map[string]launcher.Info {
+	return map[string]launcher.Info{"echo": {Steps: []launcher.StepInfo{{Name: "echo", Prepare: true, Ensure: true, Down: true}}}}
+}
+
+// callLog records plugin calls from the walk's goroutines.
+type callLog struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (l *callLog) add(call string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, call)
+}
+
+func (l *callLog) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.calls)
+}
+
+func TestCombinedRun(t *testing.T) {
+	r, plugin := configuredRun(t, `setup: db: {uses: "echo:echo", with: message: "db"}
+env: app: {uses: "echo:echo", needs: ["setup.db"], with: message: "host=${setup.db.out.host}"}`)
+	r.caps = lifecycleCaps()
+	var log callLog
+	plugin.EXPECT().Prepare(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest) (step.PrepareResult, error) {
+		log.add("prepare " + req.Env.Scope.String() + "." + req.Step)
+		return step.PrepareResult{}, nil
+	}).Times(2)
+	plugin.EXPECT().Ensure(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+		log.add("ensure " + req.Env.Scope.String() + "." + req.Step)
+		return step.Result{Outputs: output.Map{"host": {String: "db.internal"}}}, nil
+	}).Once()
+	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+		log.add("up " + req.Env.Scope.String() + "." + req.Step)
+		assert.JSONEq(t, `{"message":"host=db.internal"}`, string(req.Config), "the setup output of this run, with no Export")
+		assert.Equal(t, output.Map{"host": {String: "db.internal"}}, req.Deps["setup.db"])
+		return step.Result{}, nil
+	}).Once()
+
+	require.NoError(t, r.up(t.Context()))
+
+	assert.Equal(t, []string{"prepare setup.db", "ensure setup.db", "prepare env.app", "up env.app"}, log.all())
+	for _, s := range r.store.Snapshot().Steps {
+		assert.Equal(t, session.Ready, s.State, s.ID())
+	}
+}
+
+func TestEnvDoesNotWaitForSetup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, plugin := configuredRun(t, `setup: slow: uses: "echo:echo"
+env: free: uses: "echo:echo"`)
+		r.caps = lifecycleCaps()
+		plugin.EXPECT().Prepare(mock.Anything, mock.Anything).Return(step.PrepareResult{}, nil).Times(2)
+		setupRunning := make(chan struct{})
+		release := make(chan struct{})
+		envStarted := make(chan struct{})
+		plugin.EXPECT().Ensure(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(context.Context, step.UpRequest, step.Events) (step.Result, error) {
+			close(setupRunning)
+			<-release
+			return step.Result{}, nil
+		}).Once()
+		plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(context.Context, step.UpRequest, step.Events) (step.Result, error) {
+			close(envStarted)
+			return step.Result{}, nil
+		}).Once()
+		done := make(chan error, 1)
+		go func() { done <- r.up(t.Context()) }()
+
+		<-setupRunning
+		<-envStarted
+		close(release)
+		require.NoError(t, <-done)
+	})
+}
+
+func TestCombinedRunFailure(t *testing.T) {
+	r, plugin := configuredRun(t, `setup: {bad: uses: "echo:echo", ok: uses: "echo:echo"}
+env: {dep: {uses: "echo:echo", needs: ["setup.bad"]}, free: uses: "echo:echo"}`)
+	r.caps = lifecycleCaps()
+	plugin.EXPECT().Prepare(mock.Anything, mock.Anything).Return(step.PrepareResult{}, nil).Times(3)
+	plugin.EXPECT().Ensure(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+		if req.Step == "bad" {
+			return step.Result{}, assert.AnError
+		}
+		return step.Result{}, nil
+	}).Times(2)
+	plugin.EXPECT().Up(mock.MatchedBy(func(context.Context) bool { return true }), mock.MatchedBy(func(req step.UpRequest) bool { return req.Step == "free" }), mock.Anything).Return(step.Result{}, nil).Once()
+
+	require.ErrorIs(t, r.up(t.Context()), assert.AnError)
+
+	states := make(map[config.StepID]session.State)
+	for _, s := range r.store.Snapshot().Steps {
+		states[s.ID()] = s.State
+	}
+	assert.Equal(t, map[config.StepID]session.State{
+		{Scope: config.ScopeSetup, Name: "bad"}: session.Failed,
+		{Scope: config.ScopeSetup, Name: "ok"}:  session.Ready,
+		envID("dep"):                            session.Skipped,
+		envID("free"):                           session.Ready,
+	}, states)
+}
+
+func TestSameNameAcrossScopes(t *testing.T) {
+	r, plugin := configuredRun(t, `setup: web: uses: "echo:echo"
+env: web: uses: "echo:echo"`)
+	r.caps = lifecycleCaps()
+	routes := newMockrouteTable(t)
+	workerMock(t, &routes.Mock)
+	r.proxy = routes
+	for _, scope := range []string{"setup", "env"} {
+		routes.EXPECT().SetEgress(scope+".web", []string{scope + ".example.com"}).Return().Times(2)
+		routes.EXPECT().SetRoutes(scope+".web", []proxy.Route{{Host: scope + ".test", Upstream: "127.0.0.1:1"}}).Return().Times(2)
+	}
+	plugin.EXPECT().Prepare(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest) (step.PrepareResult, error) {
+		return step.PrepareResult{EgressAllow: []string{req.Env.Scope.String() + ".example.com"}}, nil
+	}).Times(4)
+	result := func(req step.UpRequest) step.Result {
+		scope := req.Env.Scope.String()
+		return step.Result{
+			Outputs: output.Map{"v": {String: scope}},
+			Routes:  []step.Route{{Host: scope + ".test", Upstream: step.Upstream{Addr: "127.0.0.1:1"}}},
+		}
+	}
+	plugin.EXPECT().Ensure(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+		return result(req), nil
+	}).Times(2)
+	plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+		return result(req), nil
+	}).Times(2)
+	setup := config.StepID{Scope: config.ScopeSetup, Name: "web"}
+
+	require.NoError(t, r.up(t.Context()))
+	assert.Equal(t, map[config.StepID]output.Map{setup: {"v": {String: "setup"}}, envID("web"): {"v": {String: "env"}}}, r.state.Current())
+
+	require.NoError(t, r.RerunStep(t.Context(), "setup.web", false), "a setup rerun goes through Ensure")
+	require.NoError(t, r.RerunStep(t.Context(), "env.web", false), "an env rerun goes through Up")
+	require.ErrorIs(t, r.RerunStep(t.Context(), "web", false), config.ErrAmbiguousSelector)
+	assert.Equal(t, map[config.StepID]output.Map{setup: {"v": {String: "setup"}}, envID("web"): {"v": {String: "env"}}}, r.state.Current())
+}
+
+func TestMaxParallelAcrossScopes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, plugin := configuredRun(t, `engine: max_parallel: 1
+setup: s: uses: "echo:echo"
+env: e: uses: "echo:echo"`)
+		r.caps = lifecycleCaps()
+		plugin.EXPECT().Prepare(mock.Anything, mock.Anything).Return(step.PrepareResult{}, nil).Times(2)
+		entered := make(chan string, 2)
+		release := make(chan struct{})
+		call := func(_ context.Context, req step.UpRequest, _ step.Events) (step.Result, error) {
+			entered <- req.Env.Scope.String()
+			<-release
+			return step.Result{}, nil
+		}
+		plugin.EXPECT().Ensure(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(call).Once()
+		plugin.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(call).Once()
+		done := make(chan error, 1)
+		go func() { done <- r.up(t.Context()) }()
+
+		first := <-entered
+		synctest.Wait()
+		select {
+		case second := <-entered:
+			assert.Failf(t, "steps overlap", "%s and %s", first, second)
+		default:
+		}
+		release <- struct{}{}
+		second := <-entered
+		assert.NotEqual(t, first, second)
+		release <- struct{}{}
+		require.NoError(t, <-done)
+	})
 }

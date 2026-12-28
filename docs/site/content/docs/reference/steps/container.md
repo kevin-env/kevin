@@ -22,7 +22,7 @@ web: {
 | Field | Type | Default | Description |
 |:------|:----:|:-------:|:------------|
 | `image` | `string` | - | The container image to run. Set exactly one of image and build. |
-| `build` | `#Build` | - | Builds the image from a local Dockerfile on every run, then runs it. Set exactly one of image and build. |
+| `build` | `#Build` | - | Builds the image from a local Dockerfile when creating the container. A container that matches is reused without rebuilding, in either scope. Set exactly one of image and build. |
 | `pull` | `bool` | - | Fetches the image before the container starts. It cannot be set together with build. |
 | `cmd` | `[...string]` | - | Replaces the command of the image. |
 | `entrypoint` | `[...string]` | - | Replaces the entrypoint of the image, such as [`"sh"`, `"-c"`]. Unset keeps the image's own entrypoint. |
@@ -78,11 +78,12 @@ For each `expose` entry with `relay: true`:
 
 - Steps reach each other by step name on the project network.
 - A container step does not give itself a name on the environment domain. Use a [`builtin:route`]({{< relref "/docs/reference/steps/route" >}}) step.
-- Supports export: `id`, `name`, `ip`, and `host_<port>`, for a `setup.<step>` need or a command. Export fails if the container is not running.
-- With `build`, every start of the step builds the image, tags it `kevin-<project>-<step>:latest` in lowercase, and runs that tag. The build output appears in the step's log.
+- Supports export: `id`, `name`, `ip`, and `host_<port>`, for a command, the MCP `export_step` tool, or `kevin teardown`. Export fails if the container is not running.
+- With `build`, creating the container builds the image, tags it `kevin-<project>-<scope>-<step>:latest` in lowercase, and runs that tag. The build output appears in the step's log. A container that matches is reused without rebuilding.
 - Teardown removes the container and keeps a built image.
+- In `env` and in `setup`, the step reuses the container under its name when kevin created it from the same settings and the image has the same ID, and starts it if it stopped. Otherwise it removes that container and creates a new one: changed settings, a container kevin did not create, or an image that a moved tag or a rebuild changed.
 - Build traffic is not proxied, and `proxy.egress.deny` does not apply to it.
-- Removed on teardown.
+- Teardown removes whatever container has the step's name, in either scope.
 
 ```cue
 commands: sh: {

@@ -24,7 +24,7 @@ weight: 10
    kevin run
    ```
 
-3. Save a file under `src/`. kevin logs `change in src/main.go, rerunning` for the step and reruns it, along with the steps that depend on it.
+3. Save a file under `src/`. kevin logs `change in src/main.go, rerunning` and reruns the step. Eligible dependents run too. See [Rerunning a step]({{< relref "/docs/concepts/dag-engine#rerunning-a-step" >}}) for the selection rules.
 
 ## Validate the paths
 

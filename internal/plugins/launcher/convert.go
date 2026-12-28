@@ -34,12 +34,17 @@ func envToProto(env step.Env) *pb.Environment {
 	}
 }
 
-// scopeToProto lowers s to its wire form. Any scope other than setup is env.
+// scopeToProto lowers s to its wire form. The zero scope, which Configure
+// sends because it applies to both scopes, is SCOPE_UNSPECIFIED.
 func scopeToProto(s config.Scope) pb.Scope {
-	if s == config.ScopeSetup {
+	switch s {
+	case config.ScopeSetup:
 		return pb.Scope_SCOPE_SETUP
+	case config.ScopeEnv:
+		return pb.Scope_SCOPE_ENV
+	default:
+		return pb.Scope_SCOPE_UNSPECIFIED
 	}
-	return pb.Scope_SCOPE_ENV
 }
 
 // depsToProto lowers each dependency's outputs to its wire form.
@@ -71,27 +76,30 @@ func upRequestToProto(req step.UpRequest) *pb.UpRequest {
 		Config:     req.Config,
 		Deps:       depsToProto(req.Deps),
 		Containers: containers,
+		Ownership:  ownershipsToProto(req.Ownership),
 	}
 }
 
 // downRequestToProto lowers req to its wire form.
 func downRequestToProto(req step.DownRequest) *pb.DownRequest {
 	return &pb.DownRequest{
-		Step:    req.Step,
-		Type:    req.Type,
-		Env:     envToProto(req.Env),
-		Config:  req.Config,
-		Outputs: outputsToProto(req.Outputs),
+		Step:      req.Step,
+		Type:      req.Type,
+		Env:       envToProto(req.Env),
+		Config:    req.Config,
+		Outputs:   outputsToProto(req.Outputs),
+		Ownership: ownershipsToProto(req.Ownership),
 	}
 }
 
 // exportRequestToProto lowers req to its wire form.
 func exportRequestToProto(req step.ExportRequest) *pb.ExportRequest {
 	return &pb.ExportRequest{
-		Step:   req.Step,
-		Type:   req.Type,
-		Env:    envToProto(req.Env),
-		Config: req.Config,
+		Step:      req.Step,
+		Type:      req.Type,
+		Env:       envToProto(req.Env),
+		Config:    req.Config,
+		Ownership: ownershipsToProto(req.Ownership),
 	}
 }
 
@@ -133,6 +141,9 @@ func resultFromProto(res *pb.Result) step.Result {
 	out := step.Result{
 		Outputs:    outputsFromProto(res.GetOutputs()),
 		Containers: containersFromProto(res.GetContainers()),
+	}
+	for _, o := range res.GetOwnership() {
+		out.Ownership = append(out.Ownership, ownershipFromProto(o))
 	}
 	for _, r := range res.GetRoutes() {
 		out.Routes = append(out.Routes, routeFromProto(r))
@@ -266,8 +277,57 @@ func kindFromProto(k pb.StepKind) step.Kind {
 	}
 }
 
-// dispatchEvent hands a log or progress event to ev. An event of any other
-// kind is ignored.
+// ownershipsToProto lowers a step.Ownership list to its wire form.
+func ownershipsToProto(entries []step.Ownership) []*pb.Ownership {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]*pb.Ownership, len(entries))
+	for i, o := range entries {
+		out[i] = &pb.Ownership{Key: o.Key, Identity: o.Identity, State: ownershipStateToProto(o.State)}
+	}
+	return out
+}
+
+// ownershipFromProto lifts a wire Ownership.
+func ownershipFromProto(o *pb.Ownership) step.Ownership {
+	return step.Ownership{Key: o.GetKey(), Identity: o.GetIdentity(), State: ownershipStateFromProto(o.GetState())}
+}
+
+// ownershipStateToProto lowers s to its wire form.
+func ownershipStateToProto(s step.OwnershipState) pb.OwnershipState {
+	switch s {
+	case step.OwnershipStateCreating:
+		return pb.OwnershipState_OWNERSHIP_STATE_CREATING
+	case step.OwnershipStateCreated:
+		return pb.OwnershipState_OWNERSHIP_STATE_CREATED
+	case step.OwnershipStateAbsent:
+		return pb.OwnershipState_OWNERSHIP_STATE_ABSENT
+	case step.OwnershipStateUnspecified:
+		return pb.OwnershipState_OWNERSHIP_STATE_UNSPECIFIED
+	default:
+		return pb.OwnershipState_OWNERSHIP_STATE_UNSPECIFIED
+	}
+}
+
+// ownershipStateFromProto lifts a wire ownership state.
+func ownershipStateFromProto(s pb.OwnershipState) step.OwnershipState {
+	switch s {
+	case pb.OwnershipState_OWNERSHIP_STATE_CREATING:
+		return step.OwnershipStateCreating
+	case pb.OwnershipState_OWNERSHIP_STATE_CREATED:
+		return step.OwnershipStateCreated
+	case pb.OwnershipState_OWNERSHIP_STATE_ABSENT:
+		return step.OwnershipStateAbsent
+	case pb.OwnershipState_OWNERSHIP_STATE_UNSPECIFIED:
+		return step.OwnershipStateUnspecified
+	default:
+		return step.OwnershipStateUnspecified
+	}
+}
+
+// dispatchEvent hands a log, progress, or ownership event to ev. An event of
+// any other kind is ignored.
 func dispatchEvent(ev step.Events, e *pb.Event) {
 	switch {
 	case e.GetLog() != nil:
@@ -276,6 +336,8 @@ func dispatchEvent(ev step.Events, e *pb.Event) {
 	case e.GetProgress() != nil:
 		p := e.GetProgress()
 		ev.Progress(p.GetLabel(), p.GetCurrent(), p.GetTotal())
+	case e.GetOwnership() != nil:
+		ev.Ownership(ownershipFromProto(e.GetOwnership()))
 	}
 }
 

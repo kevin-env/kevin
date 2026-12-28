@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -84,52 +85,147 @@ func (Container) Kind() plugin.StepKind { return plugin.StepKindResource }
 // Container must keep satisfying plugin.IdempotentStep.
 var _ plugin.IdempotentStep = Container{}
 
-// Idempotent reports that a container step is idempotent. Up always removes
-// any stale container of the same name before creating a fresh one.
+// Idempotent reports that a container step is idempotent. Up and Ensure reuse
+// a container that matches and replace any other one under the name.
 func (Container) Idempotent() bool { return true }
 
 // Container must keep satisfying plugin.TypedPreparer.
 var _ plugin.TypedPreparer[config] = Container{}
 
-// Prepare reports the hosts that the with block's egress lets the container reach.
-func (Container) Prepare(_ context.Context, cfg config, _ *plugin.UpRequest) (*plugin.PrepareResult, error) {
-	return &plugin.PrepareResult{EgressAllow: cfg.Egress}, nil
+// Prepare reports the hosts that the with block's egress lets the container
+// reach, and the ownership key of the step's container.
+func (Container) Prepare(_ context.Context, cfg config, req *plugin.UpRequest) (*plugin.PrepareResult, error) {
+	name := containerName(req.Env.Project, req.Env.Scope, req.Step)
+	// The step reports no ownership entry, but declaring the key lets the
+	// engine catch two steps that name one container.
+	return &plugin.PrepareResult{EgressAllow: cfg.Egress, OwnershipKeys: []string{ownershipKey(name)}}, nil
 }
 
-// Up creates the container.
+// ownershipKey is the key of the ownership entry for the container called name.
+func ownershipKey(name string) string { return "container/" + name }
+
+// Up brings the container up. A container under the name that matches the
+// declared settings and image is reused, and started if it stopped. Any other
+// container under the name, whoever made it, is removed and created afresh.
 func (Container) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
+	return bringUp(ctx, cfg, req, out)
+}
+
+// Container must keep satisfying plugin.TypedEnsurer.
+var _ plugin.TypedEnsurer[config] = Container{}
+
+// Ensure brings the container up exactly as Up does, in either scope. The
+// scopes differ in how long the container lives, not in what is done to one
+// that exists.
+func (Container) Ensure(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
+	return bringUp(ctx, cfg, req, out)
+}
+
+// bringUp is Up and Ensure.
+func bringUp(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
 	timeout, err := time.ParseDuration(cfg.StartTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("container: start_timeout %q: %w", cfg.StartTimeout, err)
 	}
 
 	runtime := newRuntime(req.Env)
+	name := containerName(req.Env.Project, req.Env.Scope, req.Step)
 
-	name := containerName(req.Env.Project, req.Step)
-
-	// A previous run can leave a container behind. Remove it first so that a
-	// second Up does not fail on the name.
-	if err = runtime.Remove(ctx, name); err != nil {
+	info, err := runtime.Inspect(ctx, name)
+	if errors.Is(err, container.ErrNotFound) {
+		return create(ctx, runtime, cfg, req, name, timeout, out)
+	}
+	if err != nil {
 		return nil, err
 	}
 
+	if why := mismatch(ctx, runtime, cfg, req, info); why != "" {
+		out.Log("stdout", fmt.Sprintf("replacing %s: %s", name, why))
+		if err = runtime.Remove(ctx, name); err != nil {
+			return nil, err
+		}
+		return create(ctx, runtime, cfg, req, name, timeout, out)
+	}
+
+	if !info.Running {
+		out.Log("stdout", "starting "+name)
+		if err = runtime.Start(ctx, info.ID); err != nil {
+			return nil, err
+		}
+	} else {
+		out.Log("stdout", "reusing "+name)
+	}
+	return finish(ctx, runtime, cfg, req, info.ID, name, time.Now().Add(timeout), out)
+}
+
+// mismatch says why the existing container is not the one the step declares,
+// or returns an empty string when it is. A container matches when it carries
+// the hash of the declared settings and was created from the image that the
+// reference names now, so a tag that moved or an image that was rebuilt
+// replaces it. A container that kevin did not create has no hash, and an image
+// that the engine cannot show cannot be shown to match.
+func mismatch(ctx context.Context, runtime engineRuntime, cfg config, req *plugin.UpRequest, info container.Container) string {
+	have := info.Labels[container.LabelSpec]
+	if have == "" {
+		return "kevin did not create it"
+	}
+	if have != fingerprint(cfg, req) {
+		return "its settings changed"
+	}
+	want, err := runtime.ImageID(ctx, imageRef(cfg, req))
+	if err != nil {
+		return "its image is not available"
+	}
+	if want != info.ImageID {
+		return "its image changed"
+	}
+	return ""
+}
+
+// imageRef is the image that the step runs: the one it names, or the tag that
+// its build produces.
+func imageRef(cfg config, req *plugin.UpRequest) string {
+	if cfg.Build != nil {
+		return imageTag(req.Env.Project, req.Env.Scope, req.Step)
+	}
+	return cfg.Image
+}
+
+// create builds the image if the step has a build entry, runs a new
+// container, and waits for it.
+func create(ctx context.Context, runtime engineRuntime, cfg config, req *plugin.UpRequest, name string, timeout time.Duration, out plugin.Emitter) (*plugin.Result, error) {
 	labels := map[string]string{
 		container.LabelProject: req.Env.Project,
 		container.LabelScope:   container.ScopeLabel(req.Env.Project, req.Env.Scope.String()),
 		container.LabelURN:     container.URNLabel(req.Env.Project, req.Env.Scope.String(), req.Step),
+		container.LabelSpec:    fingerprint(cfg, req),
 	}
 
-	image := cfg.Image
+	image := imageRef(cfg, req)
 	if cfg.Build != nil {
-		image = imageTag(req.Env.Project, req.Step)
 		out.Progress("building", 0, 0)
-		err = runtime.Build(ctx, buildSpec(cfg.Build, image, req.Env.ProjectDir, labels), plugin.NewLineWriter(out, "build"))
+		err := runtime.Build(ctx, buildSpec(cfg.Build, image, req.Env.ProjectDir, labels), plugin.NewLineWriter(out, "build"))
 		if err != nil {
 			return nil, err
 		}
 		out.Progress("starting", 0, 0)
 	}
 
+	spec := runSpec(cfg, req, name, image, labels)
+	out.Log("stdout", "starting "+image)
+	id, err := runtime.Run(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+
+	// The deadline starts once the engine has created the container. Run
+	// pulls a missing image first, and a slow pull must not use up the time
+	// that start_timeout gives the container to start.
+	return finish(ctx, runtime, cfg, req, id, name, time.Now().Add(timeout), out)
+}
+
+// runSpec builds the container the with block declares.
+func runSpec(cfg config, req *plugin.UpRequest, name, image string, labels map[string]string) container.RunSpec {
 	spec := container.RunSpec{
 		Image:      image,
 		Name:       name,
@@ -153,18 +249,28 @@ func (Container) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out 
 	if req.Env.Relay != "" {
 		spec.DNS = []string{req.Env.Relay}
 	}
+	return spec
+}
 
-	out.Log("stdout", "starting "+image)
-	id, err := runtime.Run(ctx, spec)
-	if err != nil {
-		return nil, err
+// fingerprint hashes the settings that make a container the one the step
+// declares. It leaves out the network and DNS address, which belong to the
+// session, and it names the image by reference. The ID of the image is
+// compared apart from it, in [mismatch].
+func fingerprint(cfg config, req *plugin.UpRequest) string {
+	spec := runSpec(cfg, req, "", imageRef(cfg, req), nil)
+	spec.Network, spec.DNS = "", nil
+	var build buildConfig
+	if cfg.Build != nil {
+		build = *cfg.Build
 	}
+	// %#v prints map entries in key order, so the text is stable.
+	raw := fmt.Sprintf("%#v|%#v|%t", spec, build, cfg.Build != nil)
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
 
-	// The deadline starts once the engine has created the container. Run
-	// pulls a missing image first, and a slow pull must not use up the time
-	// that start_timeout gives the container to start.
-	deadline := time.Now().Add(timeout)
-
+// finish waits for the container to run and reports it.
+func finish(ctx context.Context, runtime engineRuntime, cfg config, req *plugin.UpRequest, id, name string, deadline time.Time, out plugin.Emitter) (*plugin.Result, error) {
 	info, err := waitRunning(ctx, runtime, name, deadline, out)
 	if err != nil {
 		return nil, err
@@ -187,8 +293,8 @@ func (Container) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out 
 
 // imageTag names the image that a build step produces. Image names must be
 // lowercase.
-func imageTag(project, step string) string {
-	return strings.ToLower("kevin-" + project + "-" + step + ":latest")
+func imageTag(project string, scope plugin.Scope, step string) string {
+	return strings.ToLower("kevin-" + project + "-" + scope.String() + "-" + step + ":latest")
 }
 
 // buildSpec turns a build entry into a [container.BuildSpec]. The context resolves
@@ -307,10 +413,17 @@ func exposedPorts(cfg config, info container.Container, step, relaySOCKS5Addr st
 	return out, nil
 }
 
-// Down removes the container.
+// Down removes the container under the step's name, in either scope, whoever
+// made it, since Up replaces one there. A container that is absent is not an
+// error.
 func (Container) Down(ctx context.Context, _ config, req *plugin.DownRequest, out plugin.Emitter) error {
 	runtime := newRuntime(req.Env)
-	name := containerName(req.Env.Project, req.Step)
+	name := containerName(req.Env.Project, req.Env.Scope, req.Step)
+	if _, err := runtime.Inspect(ctx, name); errors.Is(err, container.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	out.Log("stdout", "removing "+name)
 	return runtime.Remove(ctx, name)
 }
@@ -327,7 +440,7 @@ var _ plugin.TypedExporter[config] = Container{}
 // hasn't come up yet or isn't running.
 func (Container) Export(ctx context.Context, _ config, req *plugin.ExportRequest) (*plugin.ExportResult, error) {
 	runtime := newRuntime(req.Env)
-	name := containerName(req.Env.Project, req.Step)
+	name := containerName(req.Env.Project, req.Env.Scope, req.Step)
 	info, err := runtime.Inspect(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("container: %q has no container yet, run `kevin run` or `kevin setup` first: %w", name, err)
@@ -346,6 +459,7 @@ func (Container) Export(ctx context.Context, _ config, req *plugin.ExportRequest
 // building an image, and running, inspecting and removing a container.
 type engineRuntime interface {
 	container.Containers
+	container.Starter
 	container.Images
 }
 
@@ -354,11 +468,11 @@ var newRuntime = func(env plugin.Env) engineRuntime { // a var so tests can subs
 	return engines.Of(env.Engine)
 }
 
-// containerName builds the container name for one step of one project, with
-// a short hash of both to tell hyphenated names apart.
-func containerName(project, step string) string {
-	sum := sha256.Sum256([]byte(project + "\x00" + step))
-	return "kevin-" + project + "-" + step + "-" + hex.EncodeToString(sum[:4])
+// containerName builds the container name for one step of one scope of one
+// project, with a short hash of all three to tell hyphenated names apart.
+func containerName(project string, scope plugin.Scope, step string) string {
+	sum := sha256.Sum256([]byte(project + "\x00" + scope.String() + "\x00" + step))
+	return "kevin-" + project + "-" + scope.String() + "-" + step + "-" + hex.EncodeToString(sum[:4])
 }
 
 // buildEnv merges the environment of the step with SSL_CERT_FILE, when the

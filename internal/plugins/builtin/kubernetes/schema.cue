@@ -3,7 +3,9 @@
 	// "minikube".
 	driver!: "kind" | "k3d" | "minikube"
 
-	// name is the cluster name. Defaults to "<project>-<step>".
+	// name is the cluster name. Defaults to "<project>-<scope>-<step>",
+	// where the scope is "env" or "setup". A default name that is too long
+	// for the driver is shortened and ends in a hash.
 	name?: string
 
 	// workers creates one worker node for each key, in addition to the

@@ -24,6 +24,8 @@ func (c *capture) Log(stream, text string) {
 
 func (c *capture) Progress(string, int64, int64) {}
 
+func (*capture) Own(Ownership) {}
+
 func TestNewLineWriter(t *testing.T) {
 	t.Run("forwards complete lines to the named stream", func(t *testing.T) {
 		out := &capture{}

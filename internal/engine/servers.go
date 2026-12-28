@@ -52,7 +52,7 @@ func startConsole(ctx context.Context, handler http.Handler, listen string) (*co
 	done := make(chan error, 1)
 	go func() { done <- httpserver.Serve(serveCtx, ln, handler) }()
 
-	return &consoleServer{serving: serving{stop: stop, done: done}, addr: ln.Addr().String()}, nil
+	return &consoleServer{stop: stop, done: done, addr: ln.Addr().String()}, nil
 }
 
 // proxyServer is a running proxy and the means to stop it.
@@ -159,7 +159,7 @@ func startProxy(ctx context.Context, rt gatewayLookup, authority *ca.CA, opts pr
 	go func() { done <- p.Serve(serveCtx, listeners...) }()
 
 	return &proxyServer{
-		serving:     serving{stop: stop, done: done},
+		stop: stop, done: done,
 		proxy:       p,
 		addr:        ln.Addr().String(),
 		gatewayAddr: gatewayAddr,

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mattn/go-isatty"
@@ -20,7 +21,6 @@ import (
 	"github.com/kevin-env/kevin/internal/command"
 	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/container"
-	"github.com/kevin-env/kevin/internal/dag"
 	"github.com/kevin-env/kevin/internal/logging"
 	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/pki/ca"
@@ -103,8 +103,8 @@ type Options struct {
 	// StartRelay starts the traffic relay. Nil uses relay.Start.
 	StartRelay func(context.Context, container.Containers, relay.Options) (Relay, error)
 
-	// Scope selects which DAG to run: config.ScopeSetup or config.ScopeEnv.
-	Scope config.Scope
+	// Mode selects what Run brings up: [RunEnvironment] or [RunSetup].
+	Mode RunMode
 
 	// Keep waits for ctx like a normal run, but removes no step on exit.
 	Keep bool
@@ -133,17 +133,45 @@ type Options struct {
 	OnEnvironment func(step.Env)
 }
 
-// Run loads the environment, starts its plugins, and creates the steps of the
-// selected scope. Run then blocks until ctx is canceled, and removes the steps
-// in reverse order. Run removes the steps it created even when a step failed.
+// RunMode selects what Run brings up.
+type RunMode uint8
+
+const (
+	// RunEnvironment walks one graph of every setup and env step: setup
+	// steps through Ensure, env steps through Up. On exit Run removes the
+	// env steps and keeps the setup steps.
+	RunEnvironment RunMode = iota + 1
+
+	// RunSetup walks the setup steps only, through Ensure, and removes
+	// nothing on exit.
+	RunSetup
+)
+
+// Valid reports whether m is one of the run modes.
+func (m RunMode) Valid() bool {
+	return m == RunEnvironment || m == RunSetup
+}
+
+// selects returns the part of g that m walks.
+func (m RunMode) selects(g *executionGraph) *executionGraph {
+	if m == RunSetup {
+		return g.scope(config.ScopeSetup)
+	}
+	return g
+}
+
+// Run loads the environment, starts its plugins, and brings up the steps that
+// opts.Mode selects, in one walk of their dependency graph. Run then blocks
+// until ctx is canceled, and removes the env steps in reverse order, even
+// when a step failed. Run never removes a setup step.
 //
 // With [Options.Keep], Run still blocks until ctx is canceled, but removes
 // nothing.
 func Run(ctx context.Context, opts Options) (runErr error) {
-	if !opts.Scope.Valid() {
-		return fmt.Errorf("engine: run needs a scope, got %v", opts.Scope)
+	if !opts.Mode.Valid() {
+		return fmt.Errorf("engine: run needs a mode, got %d", opts.Mode)
 	}
-	h, err := bootstrap(ctx, opts)
+	h, err := bootstrapRun(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -153,39 +181,23 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	// point has already created some project-labeled docker resource
 	// (network, relay). committed flips true only once r.up is about to
 	// run - shutdown owns cleanup from there.
-	r := &run{cfg: cfg, runtime: rt, scope: opts.Scope, events: h.Events}
+	r := &run{cfg: cfg, runtime: rt, mode: opts.Mode, graph: opts.Mode.selects(h.Graph), events: h.Events}
 	committed := false
 	var logs *sessionLogs
 	var svc *services
-	var watchDone <-chan struct{}
 	defer func() {
 		if !committed {
 			runErr = errors.Join(runErr, r.shutdown(ctx, r.relay, false))
 		}
-		done := r.reruns.stop()
-		closeOwned := func() error {
-			<-done
-			if watchDone != nil {
-				<-watchDone
-			}
-			closeErr := r.closeForwards()
-			if svc != nil {
-				closeErr = errors.Join(closeErr, svc.Close())
-			}
-			if logs != nil {
-				logs.Close()
-			}
-			h.Close()
-			return closeErr
+		closeErr := r.closeForwards()
+		if svc != nil {
+			closeErr = errors.Join(closeErr, svc.Close())
 		}
-		// Defer closing resources while the process remains alive; process exit
-		// can interrupt this background cleanup.
-		select {
-		case <-done:
-			runErr = errors.Join(runErr, closeOwned())
-		default:
-			go func() { _ = closeOwned() }()
+		if logs != nil {
+			logs.Close()
 		}
+		h.Close()
+		runErr = errors.Join(runErr, closeErr)
 	}()
 
 	workspace, authority, err := prepare(ctx, cfg, rt, opts.IPv6)
@@ -204,7 +216,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	}
 	store, rl := r.store, svc.relay
 
-	env := environment(cfg, opts.Engine, opts.Scope, &liveServices{
+	env := environment(cfg, opts.Engine, &liveServices{
 		ProxyAddr:           svc.proxy.addr,
 		ConsoleAddr:         svc.web.addr,
 		Relay:               rl.Addr(),
@@ -221,7 +233,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 		return err
 	}
 
-	if err := r.registerScopeSteps(store); err != nil {
+	if err := r.registerSteps(store); err != nil {
 		return err
 	}
 
@@ -235,22 +247,18 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	stopWatch := r.startWatch(ctx, opts.NoWait)
 	awaitDone(ctx, opts.NoWait)
 	r.reruns.stop()
-	stopped := make(chan struct{})
-	watchDone = stopped
-	go func() {
-		stopWatch()
-		close(stopped)
-	}()
+	stopWatch()
+
+	// The session's error reflects the steps still Failed when the caller
+	// canceled ctx, not r.up's original upErr: a step a rerun fixed along
+	// the way does not count against the exit code. It is read before
+	// shutdown, whose Down turns a failed step's row into Removed.
+	stepErr := r.finalStepErr()
 
 	// keep leaves the environment's own resources (containers, network,
 	// CA, relay) in place; this process's own proxy/console still shut
 	// down normally either way.
-	shutdownErr := r.shutdown(ctx, rl, opts.Keep || opts.NoWait)
-
-	// The session's error reflects the steps still Failed when the caller
-	// canceled ctx, not r.up's original upErr - a step a rerun fixed along
-	// the way no longer counts against the exit code.
-	return errors.Join(r.finalStepErr(), shutdownErr)
+	return errors.Join(stepErr, r.shutdown(ctx, rl, opts.Keep || opts.NoWait))
 }
 
 // awaitDone waits for ctx to be canceled, unless noWait is set. Reaching
@@ -275,9 +283,10 @@ func openBrowser(ctx context.Context, url string) {
 // orphans to be removed.
 const shutdownTimeout = 5 * time.Minute
 
-// shutdown removes the run's steps. keep leaves everything, including the
-// relay, in place; otherwise the relay only stops if the other scope
-// isn't still live and sharing it.
+// shutdown removes the run's env steps and releases the routes the session
+// registered for its setup steps. keep leaves every resource, including the
+// relay, in place; otherwise the relay only stops if no setup resource is
+// still live and sharing it.
 func (r *run) shutdown(ctx context.Context, rl trafficRelay, keep bool) error {
 	// Removal needs a live context. Reaching this line usually means that the
 	// user pressed Ctrl-C, which already canceled ctx. The timeout keeps a
@@ -288,14 +297,20 @@ func (r *run) shutdown(ctx context.Context, rl trafficRelay, keep bool) error {
 }
 
 func (r *run) drainAndShutdown(ctx context.Context, rl trafficRelay, keep bool) error {
-	select {
-	case <-r.reruns.stop():
-	case <-ctx.Done():
-		return fmt.Errorf("engine: drain reruns: cleanup incomplete: %w", ctx.Err())
-	}
+	r.reruns.stop()
+	// A setup run has no authority to destroy retained setup resources, even
+	// when it fails before any steps are dispatched.
+	keep = keep || r.mode == RunSetup
 	var downErr error
 	if !keep {
-		downErr = r.down(ctx)
+		downErr = r.down(ctx, config.ScopeEnv)
+	}
+	// Setup resources outlive the session, but the intercepts the session
+	// registered for them point at this process's proxy.
+	r.releaseIntercepts(ctx, config.ScopeSetup)
+	if downErr != nil {
+		// Reaping could remove prerequisites kept by the reverse walk.
+		return downErr
 	}
 
 	var relayErr error
@@ -304,11 +319,11 @@ func (r *run) drainAndShutdown(ctx context.Context, rl trafficRelay, keep bool) 
 		// relay ever started. Stop the relay before reap removes the
 		// network: a container still joined to the network blocks the
 		// removal.
-		relayErr = r.stopRelayIfAlone(ctx, rl)
+		relayErr = r.stopRelayIfAlone(ctx, rl, config.ScopeEnv)
 	}
 	var reapErr error
 	if !keep {
-		reapErr = r.reap(ctx)
+		reapErr = r.reap(ctx, config.ScopeEnv)
 	}
 	return errors.Join(downErr, relayErr, reapErr)
 }
@@ -319,7 +334,7 @@ func (r *run) finalStepErr() error {
 	var errs []error
 	for _, s := range r.store.Snapshot().Steps {
 		if s.State == session.Failed {
-			errs = append(errs, fmt.Errorf("%s: %s", s.Name, s.Message))
+			errs = append(errs, fmt.Errorf("%s: %s", r.label(s.ID()), s.Message))
 		}
 	}
 	return errors.Join(errs...)
@@ -331,7 +346,8 @@ type relayStart struct {
 	// through the tunnel that Start opens.
 	ProxyAddr string
 
-	// Scope is the DAG scope that starts the relay.
+	// Scope labels the relay container: setup for a setup-only run, env
+	// otherwise.
 	Scope config.Scope
 
 	// Authority mints the relay's control channel certificates.
@@ -472,10 +488,11 @@ type liveServices struct {
 	RelaySOCKS5UDPAddrs map[int]string
 }
 
-// environment is the plugin environment for work on scope. live is nil when
-// no proxy, console or relay runs: Teardown, and a command that only
-// exports steps.
-func environment(cfg *config.Config, engine step.Engine, scope config.Scope, live *liveServices) step.Env {
+// environment is the plugin environment of the session. It names no scope:
+// Configure is scope-neutral, and each lifecycle request sets the scope of
+// its own node (see envFor). live is nil when no proxy, console or relay
+// runs: Teardown, and a command that only exports steps.
+func environment(cfg *config.Config, engine step.Engine, live *liveServices) step.Env {
 	network := networkName(cfg.Project)
 	env := step.Env{
 		Project:    cfg.Project,
@@ -484,7 +501,6 @@ func environment(cfg *config.Config, engine step.Engine, scope config.Scope, liv
 		CAPath:     statedir.ForUser().RootCert(),
 		Domain:     cfg.Domain,
 		ProjectDir: cfg.Dir,
-		Scope:      scope,
 		Engine:     engine,
 	}
 	if live != nil {
@@ -498,9 +514,11 @@ func environment(cfg *config.Config, engine step.Engine, scope config.Scope, liv
 	return env
 }
 
-// Teardown removes the steps of the setup scope. It runs Down for every step,
-// in reverse dependency order, whether or not the step is present. A Down must
-// be idempotent, thus a step that is gone already is not an error.
+// Teardown removes the declared setup steps, in reverse dependency order,
+// whether or not each is present. A Down must be idempotent, thus a step that
+// is gone already is not an error. Inputs come from Export, since no run is
+// live. A step whose inputs cannot be recovered is not removed, and neither
+// is anything it needs; independent branches are still removed.
 func Teardown(ctx context.Context, opts Options) error {
 	h, err := bootstrap(ctx, opts)
 	if err != nil {
@@ -509,8 +527,7 @@ func Teardown(ctx context.Context, opts Options) error {
 	defer h.Close()
 	cfg, rt, workspace := h.Config, h.Runtime, h.Workspace
 
-	steps := cfg.Steps(config.ScopeSetup)
-	env := environment(cfg, opts.Engine, config.ScopeSetup, nil)
+	env := environment(cfg, opts.Engine, nil)
 	if err = h.Configure(ctx, env); err != nil {
 		return err
 	}
@@ -524,7 +541,7 @@ func Teardown(ctx context.Context, opts Options) error {
 	r := &run{
 		cfg:     cfg,
 		runtime: rt,
-		scope:   config.ScopeSetup,
+		graph:   h.Graph.scope(config.ScopeSetup),
 		events:  h.Events,
 		// Teardown serves no page - just a store for r's step-mutation calls
 		// and, when live, the terminal UI to read.
@@ -532,56 +549,73 @@ func Teardown(ctx context.Context, opts Options) error {
 		env:     env,
 		timings: loadTimings(ctx, filepath.Join(workspace, timingsFileName)),
 		stepLog: stepLog.Logger,
+
+		ownership: loadOwnership(ctx, filepath.Join(workspace, ownershipFileName)),
 	}
 	// No proxy runs during Teardown, so unlike Run, there's no
 	// http_proxy_addr in r.project to offer - the CA files still exist on
 	// disk regardless.
 	r.fill(h)
-	// There is no state file for step outputs. Every step is a candidate
-	// for removal, and Down carries no outputs.
-	r.unexported = make(map[string]error)
-	candidates := make(map[string]output.Map, len(steps))
-	for name := range steps {
-		candidates[name] = nil
-	}
-	r.state.Complete(candidates)
+	r.recoverSetupInputs(ctx)
 
-	// Backfills a same-scope "needs.<name>.out.*" reference for Down's own
-	// rendering, the same way exportCrossScopeStep already does for a
-	// cross-scope one. Dependencies go first, so a step's own Export can read
-	// their outputs. A step whose Export fails keeps nil outputs and is
-	// recorded in r.unexported: Down still runs for it, but a dependent that
-	// cannot render without its outputs is skipped.
-	for _, name := range dag.New(r.downNeeds(candidates)).TopoSort() {
-		ref := steps[name].Uses
-		if !stepExports(h.Caps[ref.Plugin], ref.Step) {
-			continue
-		}
-		exported, expErr := r.exportCrossScopeStep(ctx, name)
-		if expErr != nil {
-			r.unexported[name] = expErr
-			continue
-		}
-		r.state.Complete(map[string]output.Map{name: exported.Outputs})
-	}
-
-	if err := r.registerScopeSteps(r.store); err != nil {
+	if err := r.registerSteps(r.store); err != nil {
 		return err
 	}
 
 	defer h.startUI(ctx, r.store)()
 
-	downErr := r.down(ctx)
+	downErr := r.down(ctx, config.ScopeSetup)
+	if downErr != nil {
+		return downErr
+	}
 
 	// Teardown is the only place a setup-owned relay is ever removed for
-	// good - shutdown leaves it up while env is still live, reap always
+	// good - shutdown leaves it up while setup is still live, reap always
 	// skips it. Stop it before reap removes the network, same as shutdown.
 	relayErr := r.closeSetupRelay(ctx, cfg)
 
 	// reap runs last: it sweeps any orphaned container behind, then the
 	// project network - but only once nothing in the env scope is still
 	// live and sharing that network with this project's setup scope.
-	return errors.Join(downErr, relayErr, r.reap(ctx))
+	return errors.Join(downErr, relayErr, r.reap(ctx, config.ScopeSetup))
+}
+
+// recoverSetupInputs records every declared setup node as a removal
+// candidate, with the outputs its Export recovers. Dependencies go first, so
+// a step's own Export can read their outputs. A step whose Export fails keeps
+// nil outputs and is recorded in r.unexported: Down still runs for it, but a
+// dependent whose with block needs those outputs fails to render and is not
+// removed.
+func (r *run) recoverSetupInputs(ctx context.Context) {
+	r.unexported = make(map[config.StepID]error)
+	for _, id := range r.graph.dag().TopoSort() {
+		r.state.Complete(id, nil)
+		var outputs output.Map
+		var err error
+		if grp, ok := r.graph.group(id); ok {
+			outputs, err = r.recoverGroupOutputs(id, grp)
+		} else {
+			var exported exportedStep
+			exported, err = r.exportCrossScopeStep(ctx, id.Name)
+			outputs = exported.Outputs
+		}
+		if err != nil {
+			r.unexported[id] = r.withoutOutputs(id, err)
+			continue
+		}
+		r.state.Complete(id, outputs)
+	}
+}
+
+// recoverGroupOutputs evaluates the outputs of the setup group id from the
+// outputs its members recovered.
+func (r *run) recoverGroupOutputs(id config.StepID, grp config.Group) (output.Map, error) {
+	current := r.state.Current()
+	members := make(map[string]output.Map, len(grp.Members))
+	for _, member := range grp.Members {
+		members[member] = current[config.StepID{Scope: id.Scope, Name: config.MemberName(id.Name, member)}]
+	}
+	return evalGroupOutputs(id.Name, grp, members)
 }
 
 // closeSetupRelay removes the project's relay container, if one exists and
@@ -591,17 +625,23 @@ func (r *run) closeSetupRelay(ctx context.Context, cfg *config.Config) error {
 	if err != nil || rl == nil {
 		return err
 	}
-	return r.stopRelayIfAlone(ctx, rl)
+	return r.stopRelayIfAlone(ctx, rl, config.ScopeSetup)
 }
 
 type run struct {
-	cfg        *config.Config
-	runtime    projectRuntime
-	proxy      routeTable
-	store      *session.Store
-	scope      config.Scope
-	steps      map[string]config.Step
-	groups     map[string]config.Group
+	cfg     *config.Config
+	runtime projectRuntime
+	proxy   routeTable
+	store   *session.Store
+
+	// mode is what Run brings up; zero outside Run.
+	mode RunMode
+
+	// graph holds the nodes this command acts on and their edges: both
+	// scopes for a run, the setup scope for a setup run or Teardown. Every
+	// node carries its own scope, so nothing below decides by a run-wide one.
+	graph *executionGraph
+
 	plugins    map[string]stepPlugin
 	caps       map[string]launcher.Info
 	env        step.Env
@@ -611,47 +651,48 @@ type run struct {
 	events     io.Writer
 	timings    *timingStore
 	stepLog    *slog.Logger
+	ownership  *ownershipStore
 
-	state  runState
-	reruns rerunGate
+	state   runState
+	reruns  rerunGate
+	rerunMu sync.Mutex
 
 	// exportGroup deduplicates concurrent exportCrossScopeStep calls for
-	// the same setup step name, so several consumers up at once share one
-	// Export call instead of each triggering their own. Unlike a plain
-	// cache, singleflight forgets a call once it completes - a failed
-	// call (e.g. a canceled console/MCP rerun request) never poisons a
-	// later, independent retry.
+	// the same setup step name, so several consumers share one Export call
+	// instead of each triggering their own. Unlike a plain cache,
+	// singleflight forgets a call once it completes - a failed call never
+	// poisons a later, independent retry.
 	exportGroup singleflight.Group
 
-	// unexported holds the Export error of each step Teardown could not
-	// recover outputs for, keyed by step name.
-	unexported map[string]error
+	// unexported holds the Export error of each node Teardown could not
+	// recover outputs for.
+	unexported map[config.StepID]error
 }
 
-// graph builds the DAG for r's own scope, keeping only needs entries that
-// name a step or group in this scope. A "setup."-prefixed cross-scope
-// entry is dropped here and resolved separately by crossScopeDeps. Every
-// group gets an entry too, needing all its own members - the virtual "the
-// whole group is done" node, whether or not anything actually needs it.
-func (r *run) graph() *dag.Graph {
-	needs := make(map[string][]string, len(r.steps)+len(r.groups))
-	for name, step := range r.steps {
-		filtered := make([]string, 0, len(step.Needs))
-		for _, dep := range step.Needs {
-			if resolved, ok := r.resolveNeed(name, dep); ok {
-				filtered = append(filtered, resolved)
-			}
-		}
-		needs[name] = filtered
+// envFor returns the session's plugin environment for a request about id.
+func (r *run) envFor(id config.StepID) step.Env {
+	env := r.env
+	env.Scope = id.Scope
+	return env
+}
+
+// label is how id appears in event lines and messages: its bare name, or its
+// scoped name when both scopes use that name.
+func (r *run) label(id config.StepID) string {
+	if r.cfg == nil {
+		return id.Name
 	}
-	for name, grp := range r.groups {
-		deps := make([]string, 0, len(grp.Members))
-		for _, member := range grp.Members {
-			deps = append(deps, config.MemberName(name, member))
-		}
-		needs[name] = deps
+	other := config.ScopeSetup
+	if id.Scope == config.ScopeSetup {
+		other = config.ScopeEnv
 	}
-	return dag.New(needs)
+	if _, ok := r.cfg.Steps(other)[id.Name]; ok {
+		return id.String()
+	}
+	if _, ok := r.cfg.Groups(other)[id.Name]; ok {
+		return id.String()
+	}
+	return id.Name
 }
 
 // services are the servers and relay a running session owns.
@@ -691,7 +732,11 @@ func (r *run) startServices(ctx context.Context, h *host, opts Options, p prepar
 	}()
 	log.Ctx(ctx).Info("proxy listening", "addr", server.addr)
 
-	rl, err := opts.startRelay(ctx, h.Runtime, cfg, relayStart{ProxyAddr: server.addr, Scope: opts.Scope, Authority: p.Authority})
+	relayScope := config.ScopeEnv
+	if opts.Mode == RunSetup {
+		relayScope = config.ScopeSetup
+	}
+	rl, err := opts.startRelay(ctx, h.Runtime, cfg, relayStart{ProxyAddr: server.addr, Scope: relayScope, Authority: p.Authority})
 	if err != nil {
 		return nil, err
 	}
@@ -703,7 +748,8 @@ func (r *run) startServices(ctx context.Context, h *host, opts Options, p prepar
 	r.fill(h)
 	r.timings = loadTimings(ctx, filepath.Join(p.Workspace, timingsFileName))
 	r.stepLog = p.Logs.Step.Logger
-	tools, toolRoutes := collectTools(ctx, r.steps, h.Caps)
+	r.ownership = loadOwnership(ctx, filepath.Join(p.Workspace, ownershipFileName))
+	tools, toolRoutes := collectTools(ctx, r.graph.steps(), h.Caps)
 	r.toolRoutes = toolRoutes
 
 	web, err := startConsole(ctx, r.newMux(cfg, p.Workspace, server.proxy, tools), cfg.Console.Listen)

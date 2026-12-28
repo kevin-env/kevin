@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/run/api"
 	"github.com/kevin-env/kevin/internal/run/session"
@@ -60,6 +61,7 @@ type Server struct {
 // controller is what Server asks of the running environment to act on it -
 // satisfied by the engine's run.
 type controller interface {
+	Resolve(selector string) (config.StepID, error)
 	Rerun(ctx context.Context, req api.RerunRequest) (api.RerunResult, error)
 	Export(ctx context.Context, step string) (output.Map, error)
 	CallTool(ctx context.Context, step, tool string, args json.RawMessage) (ToolResult, error)
@@ -138,10 +140,9 @@ func (s *Server) Handler() http.Handler {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "rerun_step",
 		Description: "Re-run one step - useful after fixing a config problem that made it fail, " +
-			"or to recreate a resource. With cascade=true, also re-runs the step's dependents: a " +
-			"dependent that already completed only re-runs if its step type is idempotent (safe " +
-			"to call Up on again), but a dependent that never completed (skipped because this " +
-			"step had failed) always re-runs. Returns full status, details, and logs for every " +
+			"or to recreate a resource. With cascade=true, also selects dependents: one with a " +
+			"current result only if its step type is idempotent, one without a current result " +
+			"regardless. Selected steps need current dependency results to run. Returns full status, details, and logs for every " +
 			"step whose status actually changed as a result, plus any proxy requests the " +
 			"environment denied while the rerun was in flight - a likely cause if a step failed " +
 			"reaching a host it needed.",

@@ -26,6 +26,10 @@ const (
 	LabelRole    = LabelPrefix + "role"
 )
 
+// LabelSpec carries a fingerprint of the settings a container was created
+// from, so a later run can tell a compatible container from a changed one.
+const LabelSpec = LabelPrefix + "spec"
+
 // ScopeLabel builds the value of [LabelScope]: project qualified by scope.
 func ScopeLabel(project, scope string) string { return project + ":" + scope }
 
@@ -164,6 +168,9 @@ type Container struct {
 
 	// Labels holds every label that the container carries.
 	Labels map[string]string
+
+	// ImageID is the ID of the image that the container was created from.
+	ImageID string
 }
 
 // NetworkOptions configures [Runtime.NetworkCreate].
@@ -210,6 +217,13 @@ type Containers interface {
 	Inspect(ctx context.Context, name string) (Container, error)
 }
 
+// Starter restarts a container that stopped.
+type Starter interface {
+	// Start starts a stopped container, by ID or name. Start is idempotent: a
+	// container that runs already is not an error.
+	Start(ctx context.Context, id string) error
+}
+
 // Execer runs commands inside a container that exists already, such as one of
 // kind's node containers.
 type Execer interface {
@@ -222,8 +236,13 @@ type Execer interface {
 	ExecInput(ctx context.Context, container string, stdin io.Reader, args ...string) (string, error)
 }
 
-// Images builds and exports images.
+// Images builds, identifies and exports images.
 type Images interface {
+	// ImageID reports the ID of a local image, which a tag that moved or a
+	// rebuild changes. It returns an error when the engine has no such
+	// image.
+	ImageID(ctx context.Context, image string) (string, error)
+
 	// Build builds an image from a local Dockerfile and streams the output
 	// of the build to out.
 	Build(ctx context.Context, spec BuildSpec, out io.Writer) error
@@ -306,6 +325,7 @@ type RootlessEngine interface {
 type Runtime interface {
 	Prober
 	Containers
+	Starter
 	Execer
 	Images
 	Networks

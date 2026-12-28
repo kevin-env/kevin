@@ -98,7 +98,8 @@ type Env struct {
 
 	// Scope is which DAG this step belongs to. A plugin should carry its
 	// String form as the "kevin.scope" label alongside
-	// "kevin.project"/"kevin.urn".
+	// "kevin.project"/"kevin.urn". It is ScopeUnspecified in Configure, which
+	// applies to steps of both scopes.
 	Scope Scope
 }
 
@@ -119,7 +120,8 @@ func (e Engine) String() string {
 	return "docker"
 }
 
-// Scope is one of the two independent DAGs of an environment.
+// Scope is the lifetime of a step: setup steps persist, env steps are removed
+// when the run ends.
 type Scope uint8
 
 // The scopes of an environment. ScopeUnspecified is the zero value.
@@ -165,7 +167,49 @@ type UpRequest struct {
 	// dependency's container identity directly. Only a needs-step that
 	// reported any appears here.
 	Containers []StepContainers
+
+	// Ownership is what the supervisor holds for this step. It is an
+	// advisory record: what exists on the machine overrides it, and it can
+	// be empty although the step holds something.
+	Ownership []Ownership
 }
+
+// Ownership is one thing a step holds, such as a resource it created.
+type Ownership struct {
+	// Key names the thing. Only the plugin knows what it means; the
+	// supervisor only compares keys, and refuses one that two steps declare
+	// in the same session.
+	Key string
+
+	// Identity is the set of immutable ids of what exists under Key, such as
+	// the node ids of a cluster. Order and duplicates carry no meaning, and
+	// the supervisor hands it back sorted, without duplicates. Empty when the
+	// tool offers none or the step does not know them yet.
+	Identity []string
+
+	// State says how far the step got.
+	State OwnershipState
+}
+
+// OwnershipState says how far a step got with what an [Ownership] names.
+type OwnershipState uint8
+
+// The states of an [Ownership]. The supervisor ignores an entry in
+// OwnershipStateUnspecified, the zero value.
+const (
+	OwnershipStateUnspecified OwnershipState = iota
+	// OwnershipStateCreating means the step is about to call its tool and
+	// does not know the outcome yet.
+	OwnershipStateCreating
+	// OwnershipStateCreated means the step knows the identity, or the tool
+	// returned.
+	OwnershipStateCreated
+	// OwnershipStateAbsent means the step confirmed that the resource does not
+	// exist. The supervisor removes the entry it holds under the key, and
+	// never records one in this state. A step reports it for a key it declared
+	// or reported before, such as after a failed create that left nothing.
+	OwnershipStateAbsent
+)
 
 // PrepareResult is what a step needs before its Up runs.
 type PrepareResult struct {
@@ -175,6 +219,14 @@ type PrepareResult struct {
 	// failure can leave the current or previous contribution in place. Other
 	// steps and global policy can also allow hosts.
 	EgressAllow []string
+
+	// OwnershipKeys are the keys of the [Ownership] entries the step will
+	// hold. The supervisor fails the step before Up or Ensure when another
+	// step declared or reported one of them in the same session, so a step
+	// that reports ownership declares its keys here. A reported key that was
+	// not declared is accepted unless another step declared or reported it,
+	// which fails the step once Up or Ensure returns.
+	OwnershipKeys []string
 }
 
 // DownRequest asks the plugin to remove one step.
@@ -190,6 +242,11 @@ type DownRequest struct {
 
 	// Outputs is what Up published for this step.
 	Outputs map[string]Value
+
+	// Ownership is what the supervisor holds for this step. It is an
+	// advisory record: remove only what the live target shows to be the
+	// step's own.
+	Ownership []Ownership
 }
 
 // ExportRequest asks a step how to reach what it created.
@@ -204,6 +261,11 @@ type ExportRequest struct {
 
 	// Config is the with block of the step, in JSON form.
 	Config []byte
+
+	// Ownership is what the supervisor holds for this step. It is an
+	// advisory record: what exists on the machine overrides it, and it can be
+	// empty when the record is lost.
+	Ownership []Ownership
 }
 
 // ExportResult carries what a step exports: Out, structured outputs for
@@ -228,6 +290,11 @@ type ToolDef struct {
 	// document. It must not declare a "step" property - the supervisor
 	// injects that one itself.
 	InputSchema []byte
+
+	// ReadOnly reports that the tool changes nothing. The supervisor runs a
+	// read-only tool while a lifecycle operation is active. A tool that
+	// leaves ReadOnly false is treated as one that changes state.
+	ReadOnly bool
 }
 
 // ToolCallRequest asks a step to run one of its declared tools.
@@ -458,6 +525,11 @@ type Result struct {
 	// Faults are the network impairments this step wants the relay to
 	// apply - see NetworkFault.
 	Faults []NetworkFault
+
+	// Ownership is everything the step holds. It replaces what the
+	// supervisor held for the step, entries reported through [Emitter.Own]
+	// included.
+	Ownership []Ownership
 }
 
 // ContainerInfo is what a plugin reports about one container it manages -
@@ -539,6 +611,15 @@ type Emitter interface {
 	// Progress reports advancement toward total. A total of 0 means that the
 	// total is unknown.
 	Progress(label string, current, total int64)
+
+	// Own reports one entry while the call runs, so the supervisor has
+	// evidence of it even when the call never returns a result. Call it in
+	// [OwnershipStateCreating] before calling the tool, and in
+	// [OwnershipStateCreated] once the identity is known or the tool
+	// returned. Call it in [OwnershipStateAbsent] to withdraw an entry once
+	// the step confirmed that there is nothing under the key. Own does not wait
+	// for the supervisor to store the entry.
+	Own(entry Ownership)
 }
 
 // Step is a step type, implemented by a plugin.
@@ -565,6 +646,18 @@ type Step interface {
 // error from Prepare fails the step, and Up does not run.
 type Preparer interface {
 	Prepare(ctx context.Context, req *UpRequest) (*PrepareResult, error)
+}
+
+// Ensurer is an interface that indicates a step can be brought up while
+// preserving what already exists. The supervisor calls Ensure, never Up, for a
+// persistent setup step. It receives the request that Up receives and returns
+// the same Result.
+//
+// Ensure creates a missing resource and reuses a compatible one. It returns an
+// error rather than replace or delete a resource that has drifted or that the
+// step cannot show to be its own.
+type Ensurer interface {
+	Ensure(ctx context.Context, req *UpRequest, out Emitter) (*Result, error)
 }
 
 // Downer is an interface that indicates a step has a tear-down implementation.

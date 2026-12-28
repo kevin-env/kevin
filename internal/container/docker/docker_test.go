@@ -11,7 +11,6 @@ import (
 
 	"github.com/kevin-env/kevin/internal/command/commandtest"
 	"github.com/kevin-env/kevin/internal/container"
-	"github.com/kevin-env/kevin/internal/container/clirt"
 )
 
 func TestDialect(t *testing.T) {
@@ -23,7 +22,7 @@ func TestDialect(t *testing.T) {
 				created = append(created, cmd.Args...)
 				return nil
 			})
-		c := Client{Client: clirt.Client[flavor]{Runner: runner}}
+		c := Client{Runner: runner}
 
 		require.NoError(t, c.NetworkCreate(t.Context(), "n", container.NetworkOptions{}))
 

@@ -104,7 +104,21 @@ func main() {
 }
 ```
 
-`schema` is the CUE source of the `with` block. `Typed` takes it, so the step has no `Schema` method. A default only reaches your step when the schema declares the field without `?`, as in `wait: string | *"5m"`. To pass optional methods through, implement `plugin.TypedPreparer[C]`, `plugin.TypedDowner[C]`, `plugin.TypedExporter[C]`, or `plugin.TypedToolProvider[C]`. Each takes `cfg C` before the request.
+`schema` is the CUE source of the `with` block. `Typed` takes it, so the step has no `Schema` method. A default only reaches your step when the schema declares the field without `?`, as in `wait: string | *"5m"`. To pass optional methods through, implement `plugin.TypedPreparer[C]`, `plugin.TypedEnsurer[C]`, `plugin.TypedDowner[C]`, `plugin.TypedExporter[C]`, or `plugin.TypedToolProvider[C]`. Each takes `cfg C` before the request.
+
+## Support setup steps
+
+Implement `plugin.Ensurer` to support setup:
+
+```go
+Ensure(ctx context.Context, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error)
+```
+
+For a step wrapped with `plugin.Typed`, implement `plugin.TypedEnsurer[C]` with `cfg C` before the request. Create a missing resource and reuse a compatible one. Decide what to do with a drifted resource, or one you cannot show belongs to the step, and do it the same way in both scopes. Replace it, or return an error if replacing could lose data that a user cannot recreate.
+
+## Declare ownership
+
+Declare the opaque keys your step will report in `PrepareResult.OwnershipKeys`. kevin checks for conflicts with other steps in the same session before `Up` or `Ensure`. Report ownership with `out.Own`: use `plugin.OwnershipStateCreating` before invoking the tool, `plugin.OwnershipStateCreated` once the identity is known or the tool returns, and `plugin.OwnershipStateAbsent` only after confirming nothing exists under the key. On successful `Up` or `Ensure`, return the complete set of ownership entries the step holds in `Result.Ownership`. This replaces the previously held entries, including those reported with `out.Own`. The record is advisory; check the live resource before reusing or removing it. See [The plugin protocol]({{< relref "plugin-protocol" >}}) for conflict handling.
 
 ## Allow outbound hosts
 
@@ -130,7 +144,7 @@ If `Up` creates something, implement `plugin.Downer`:
 Down(ctx context.Context, req *plugin.DownRequest, out plugin.Emitter) error
 ```
 
-`Down` must be safe to call for a step that never started or is already gone. kevin keeps no state file, so find what to remove from what exists, for example by container labels (see [Request data](#request-data)). `req.Outputs` has the step's outputs when the same kevin process ran its `Up`. After `kevin teardown` in a new process, it can be empty, so do not depend on it.
+`Down` must be safe to call for a step that never started or is already gone. Find what to remove from what exists, for example by container labels (see [Request data](#request-data)). kevin keeps advisory ownership records, but they are not an authoritative resource ledger. `req.Outputs` has the step's outputs when the same kevin process ran its `Up`. After `kevin teardown` in a new process, it can be empty, so do not depend on it.
 
 A step type with nothing to remove does not implement `Downer`, and kevin does not call `Down` for it.
 
@@ -142,7 +156,7 @@ If `Up` creates something that tools outside kevin can reach, implement `plugin.
 Export(ctx context.Context, req *plugin.ExportRequest) (*plugin.ExportResult, error)
 ```
 
-`ExportResult.Out` has the same type as `Result.Outputs`. `Export` must report how to reach what exists, and must not create or change anything. kevin calls it for a `setup.<step>` need, for `kevin do`, and for the MCP `export_step` tool.
+`ExportResult.Out` has the same type as `Result.Outputs`. `Export` must report how to reach what exists, and must not create or change anything. kevin calls it for `kevin do`, for the MCP `export_step` tool, and for `kevin teardown`, which recovers a step's inputs from the `Export` of its dependencies.
 
 ## Add MCP tools
 
@@ -164,7 +178,7 @@ Every request has a `plugin.Env`:
 | Field | Value |
 |:------|:------|
 | `Project` | Project name. |
-| `Scope` | The scope of the step the request names: `plugin.ScopeSetup` or `plugin.ScopeEnv`. Call `.String()` for `"setup"` or `"env"`. An export of a setup step during `kevin run` or `kevin do` carries `ScopeSetup`. |
+| `Scope` | The scope of the step the request names: `plugin.ScopeSetup` or `plugin.ScopeEnv`. Call `.String()` for `"setup"` or `"env"`. In `Configure`, it is `plugin.ScopeUnspecified`, because the configuration applies to steps of both scopes, and `.String()` returns `""`. |
 | `Workspace` | The project's `.kevin` state directory. |
 | `ProjectDir` | The project directory. Resolve relative paths in `with` against it. |
 | `Network` | Name of the project network. |
@@ -241,6 +255,7 @@ type capture struct{ logs []string }
 
 func (c *capture) Log(_, text string)               { c.logs = append(c.logs, text) }
 func (c *capture) Progress(label string, _, _ int64) {}
+func (c *capture) Own(plugin.Ownership)              {}
 
 func TestUp(t *testing.T) {
     out := &capture{}

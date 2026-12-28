@@ -64,9 +64,9 @@ func (f *reapRuntime) NetworkRemove(context.Context, string) error {
 // does not skip the remaining orphans or the network removal.
 func TestReapContinuesPastRemoveError(t *testing.T) {
 	rt := &reapRuntime{names: []string{"a", "b", "c"}, failOn: "a"}
-	r := &run{cfg: &config.Config{Project: "reap-continue"}, runtime: rt, scope: config.ScopeEnv, events: io.Discard}
+	r := &run{cfg: &config.Config{Project: "reap-continue"}, runtime: rt, events: io.Discard}
 
-	err := r.reap(t.Context())
+	err := r.reap(t.Context(), config.ScopeEnv)
 
 	require.ErrorIs(t, err, assert.AnError)
 	assert.Equal(t, []string{"a", "b", "c"}, rt.removed)
@@ -77,9 +77,9 @@ func TestReapContinuesPastRemoveError(t *testing.T) {
 // attached container is not a reap failure.
 func TestReapToleratesANetworkInUse(t *testing.T) {
 	rt := &reapRuntime{networkErr: container.ErrNetworkInUse}
-	r := &run{cfg: &config.Config{Project: "reap-in-use"}, runtime: rt, scope: config.ScopeEnv, events: io.Discard}
+	r := &run{cfg: &config.Config{Project: "reap-in-use"}, runtime: rt, events: io.Discard}
 
-	require.NoError(t, r.reap(t.Context()))
+	require.NoError(t, r.reap(t.Context(), config.ScopeEnv))
 	assert.True(t, rt.networkRem)
 }
 
@@ -87,7 +87,7 @@ func TestReapToleratesANetworkInUse(t *testing.T) {
 // is reported.
 func TestReapReportsANetworkFailure(t *testing.T) {
 	rt := &reapRuntime{networkErr: assert.AnError}
-	r := &run{cfg: &config.Config{Project: "reap-net-fail"}, runtime: rt, scope: config.ScopeEnv, events: io.Discard}
+	r := &run{cfg: &config.Config{Project: "reap-net-fail"}, runtime: rt, events: io.Discard}
 
-	require.ErrorIs(t, r.reap(t.Context()), assert.AnError)
+	require.ErrorIs(t, r.reap(t.Context(), config.ScopeEnv), assert.AnError)
 }

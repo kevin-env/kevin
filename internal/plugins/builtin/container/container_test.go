@@ -73,12 +73,17 @@ func TestSchemaValidation(t *testing.T) {
 }
 
 func TestContainerName(t *testing.T) {
-	t.Run("starts with the project and step", func(t *testing.T) {
-		assert.Regexp(t, `^kevin-demo-api-[0-9a-f]{8}$`, containerName("demo", "api"))
+	t.Run("starts with the project, scope and step", func(t *testing.T) {
+		assert.Regexp(t, `^kevin-demo-env-api-[0-9a-f]{8}$`, containerName("demo", plugin.ScopeEnv, "api"))
+	})
+
+	t.Run("differs between scopes for one step name", func(t *testing.T) {
+		assert.NotEqual(t, containerName("demo", plugin.ScopeSetup, "db"), containerName("demo", plugin.ScopeEnv, "db"))
+		assert.NotEqual(t, imageTag("demo", plugin.ScopeSetup, "db"), imageTag("demo", plugin.ScopeEnv, "db"))
 	})
 
 	t.Run("differs when only the hyphen split moves", func(t *testing.T) {
-		assert.NotEqual(t, containerName("a", "b-c"), containerName("a-b", "c"))
+		assert.NotEqual(t, containerName("a", plugin.ScopeEnv, "b-c"), containerName("a-b", plugin.ScopeEnv, "c"))
 	})
 }
 
@@ -347,10 +352,22 @@ func TestBuildPorts(t *testing.T) {
 	assert.Equal(t, []string{"8080:80", "127.0.0.1::5432"}, got, "a relay entry never gets a docker --publish spec")
 }
 
-type noopEmitter struct{}
+// noopEmitter drops logs and progress. It keeps the ownership entries, and
+// onOwn, when set, sees each one as it is reported.
+type noopEmitter struct {
+	owned []plugin.Ownership
+	onOwn func(plugin.Ownership)
+}
 
-func (noopEmitter) Log(string, string)            {}
-func (noopEmitter) Progress(string, int64, int64) {}
+func (*noopEmitter) Log(string, string)            {}
+func (*noopEmitter) Progress(string, int64, int64) {}
+
+func (e *noopEmitter) Own(entry plugin.Ownership) {
+	e.owned = append(e.owned, entry)
+	if e.onOwn != nil {
+		e.onOwn(entry)
+	}
+}
 
 // fakeRuntime is a hand-written engineRuntime double. It lets a test drive
 // Up/Down's orchestration logic (deadlines, exit codes, call order) without
@@ -360,6 +377,27 @@ type fakeRuntime struct {
 	remove  func(ctx context.Context, name string) error
 	inspect func(ctx context.Context, name string) (container.Container, error)
 	build   func(ctx context.Context, spec container.BuildSpec, out io.Writer) error
+	start   func(ctx context.Context, id string) error
+
+	// imageID answers ImageID. Without it, every image has the ID testImageID.
+	imageID func(ctx context.Context, image string) (string, error)
+}
+
+// testImageID is the ID of every image of a fakeRuntime that sets no imageID.
+const testImageID = "sha256:img"
+
+func (f fakeRuntime) ImageID(ctx context.Context, image string) (string, error) {
+	if f.imageID == nil {
+		return testImageID, nil
+	}
+	return f.imageID(ctx, image)
+}
+
+func (f fakeRuntime) Start(ctx context.Context, id string) error {
+	if f.start == nil {
+		return nil
+	}
+	return f.start(ctx, id)
 }
 
 func (f fakeRuntime) Build(ctx context.Context, spec container.BuildSpec, out io.Writer) error {
@@ -381,6 +419,9 @@ func (f fakeRuntime) Remove(ctx context.Context, name string) error {
 }
 
 func (f fakeRuntime) Inspect(ctx context.Context, name string) (container.Container, error) {
+	if f.inspect == nil {
+		return container.Container{}, container.ErrNotFound
+	}
 	return f.inspect(ctx, name)
 }
 
@@ -421,6 +462,17 @@ func TestPrepare(t *testing.T) {
 			assert.Equal(t, tt.want, got.EgressAllow)
 		})
 	}
+
+	t.Run("declares the key of the step's container", func(t *testing.T) {
+		got, err := typed(Container{}).Prepare(t.Context(), &plugin.UpRequest{
+			Step:   "web",
+			Env:    plugin.Env{Project: "demo", Scope: plugin.ScopeSetup},
+			Config: withDefaults(t, `{"image":"nginx"}`),
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"container/" + containerName("demo", plugin.ScopeSetup, "web")}, got.OwnershipKeys)
+	})
 }
 
 func TestUpWithFakeEngine(t *testing.T) {
@@ -448,15 +500,18 @@ func TestUpWithFakeEngine(t *testing.T) {
 		assert.Equal(t, []string{"remove", "run"}, calls, "Up must remove a leftover container before it runs a new one")
 	})
 
-	t.Run("propagates a run failure without inspecting", func(t *testing.T) {
+	t.Run("propagates a run failure without inspecting again", func(t *testing.T) {
 		inspected := false
 		useFakeRuntime(t, fakeRuntime{
 			run: func(context.Context, container.RunSpec) (string, error) {
 				return "", assert.AnError
 			},
 			inspect: func(context.Context, string) (container.Container, error) {
+				if inspected {
+					assert.Fail(t, "Up must not inspect a container that never ran")
+				}
 				inspected = true
-				return container.Container{}, nil
+				return container.Container{}, container.ErrNotFound
 			},
 		})
 
@@ -465,7 +520,6 @@ func TestUpWithFakeEngine(t *testing.T) {
 			Config: withDefaults(t, `{"image":"nginx"}`),
 		}, &noopEmitter{})
 		require.ErrorIs(t, err, assert.AnError)
-		assert.False(t, inspected, "Up must not inspect a container that never ran")
 	})
 
 	t.Run("rejects a start_timeout that is not a duration", func(t *testing.T) {
@@ -645,13 +699,13 @@ func TestUpWithFakeEngine(t *testing.T) {
 
 		result, err := typed(Container{}).Up(t.Context(), &plugin.UpRequest{
 			Step:   "web",
-			Env:    plugin.Env{Project: "demo"},
+			Env:    plugin.Env{Project: "demo", Scope: plugin.ScopeEnv},
 			Config: withDefaults(t, `{"image":"nginx"}`),
 		}, &noopEmitter{})
 		require.NoError(t, err)
 		require.Len(t, result.Containers, 1)
 		assert.Equal(t, plugin.ContainerInfo{
-			ID: "abc123", Name: containerName("demo", "web"), NetnsPath: "/proc/123/ns/net",
+			ID: "abc123", Name: containerName("demo", plugin.ScopeEnv, "web"), NetnsPath: "/proc/123/ns/net",
 		}, result.Containers[0])
 	})
 }
@@ -695,12 +749,12 @@ func TestUpBuild(t *testing.T) {
 		assert.Equal(t, container.BuildSpec{
 			Context:    "/proj/api",
 			Dockerfile: "/proj/api/Dockerfile.dev",
-			Tag:        "kevin-demo-api:latest",
+			Tag:        "kevin-demo-env-api:latest",
 			Args:       map[string]string{"GO_VERSION": "1.25"},
 			Target:     "dev",
 			Labels:     gotRun.Labels,
 		}, gotBuild)
-		assert.Equal(t, "kevin-demo-api:latest", gotRun.Image)
+		assert.Equal(t, "kevin-demo-env-api:latest", gotRun.Image)
 		assert.Equal(t, "Demo:env:api", gotRun.Labels[container.LabelURN])
 		assert.Equal(t, "Demo", gotRun.Labels[container.LabelProject])
 	})
@@ -773,22 +827,48 @@ func TestUpBuild(t *testing.T) {
 }
 
 func TestDownWithFakeEngine(t *testing.T) {
-	t.Run("removes the container", func(t *testing.T) {
-		var removed string
-		useFakeRuntime(t, fakeRuntime{
-			remove: func(_ context.Context, name string) error {
-				removed = name
-				return nil
-			},
+	for _, scope := range []plugin.Scope{plugin.ScopeSetup, plugin.ScopeEnv} {
+		down := &plugin.DownRequest{Step: "web", Env: plugin.Env{Project: "demo", Scope: scope}}
+		name := containerName("demo", scope, "web")
+
+		t.Run("removes the container under the name in the "+scope.String()+" scope, whoever made it", func(t *testing.T) {
+			var removed string
+			useFakeRuntime(t, fakeRuntime{
+				inspect: func(context.Context, string) (container.Container, error) {
+					return container.Container{ID: "abc123"}, nil
+				},
+				remove: func(_ context.Context, name string) error {
+					removed = name
+					return nil
+				},
+			})
+
+			require.NoError(t, typed(Container{}).Down(t.Context(), down, &noopEmitter{}))
+			assert.Equal(t, name, removed)
 		})
 
-		err := typed(Container{}).Down(t.Context(), &plugin.DownRequest{
-			Step: "web",
-			Env:  plugin.Env{Project: "demo"},
-		}, &noopEmitter{})
-		require.NoError(t, err)
-		assert.Equal(t, containerName("demo", "web"), removed)
-	})
+		t.Run("an absent container is not an error in the "+scope.String()+" scope", func(t *testing.T) {
+			useFakeRuntime(t, fakeRuntime{
+				inspect: func(context.Context, string) (container.Container, error) {
+					return container.Container{}, container.ErrNotFound
+				},
+				remove: func(context.Context, string) error { t.Fatal("must not remove"); return nil },
+			})
+
+			require.NoError(t, typed(Container{}).Down(t.Context(), down, &noopEmitter{}))
+		})
+
+		t.Run("an inspect failure is an error in the "+scope.String()+" scope", func(t *testing.T) {
+			useFakeRuntime(t, fakeRuntime{
+				inspect: func(context.Context, string) (container.Container, error) {
+					return container.Container{}, assert.AnError
+				},
+				remove: func(context.Context, string) error { t.Fatal("must not remove"); return nil },
+			})
+
+			require.ErrorIs(t, typed(Container{}).Down(t.Context(), down, &noopEmitter{}), assert.AnError)
+		})
+	}
 }
 
 func TestExportWithFakeEngine(t *testing.T) {
@@ -801,15 +881,15 @@ func TestExportWithFakeEngine(t *testing.T) {
 
 		result, err := typed(Container{}).Export(t.Context(), &plugin.ExportRequest{
 			Step: "web",
-			Env:  plugin.Env{Project: "demo", Network: "net"},
+			Env:  plugin.Env{Project: "demo", Scope: plugin.ScopeEnv, Network: "net"},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, containerName("demo", "web"), result.Out["name"].Reveal())
+		assert.Equal(t, containerName("demo", plugin.ScopeEnv, "web"), result.Out["name"].Reveal())
 		assert.Equal(t, "abc123", result.Out["id"].Reveal())
 		assert.Equal(t, "10.0.0.2", result.Out["ip"].Reveal())
 		require.Len(t, result.Containers, 1)
 		assert.Equal(t, "abc123", result.Containers[0].ID)
-		assert.Equal(t, containerName("demo", "web"), result.Containers[0].Name)
+		assert.Equal(t, containerName("demo", plugin.ScopeEnv, "web"), result.Containers[0].Name)
 	})
 
 	t.Run("fails when the container is not running", func(t *testing.T) {
@@ -864,4 +944,239 @@ func decode(data []byte) (config, error) {
 	}
 	err := json.Unmarshal(data, &cfg)
 	return cfg, err
+}
+
+// TestBringUpWithFakeEngine covers what Up and Ensure do the same, in both
+// scopes: reuse a container that matches, replace any other one.
+func TestBringUpWithFakeEngine(t *testing.T) {
+	calls := map[string]func(context.Context, *plugin.UpRequest, plugin.Emitter) (*plugin.Result, error){
+		"Up":     typed(Container{}).Up,
+		"Ensure": ensurer(t).Ensure,
+	}
+	for _, scope := range []plugin.Scope{plugin.ScopeSetup, plugin.ScopeEnv} {
+		for method, call := range calls {
+			t.Run(method+" in the "+scope.String()+" scope", func(t *testing.T) {
+				testBringUp(t, scope, call)
+			})
+		}
+	}
+
+	t.Run("the fingerprint ignores session addresses and tracks settings", func(t *testing.T) {
+		req := bringUpRequest(t, plugin.ScopeSetup)
+		cfg, err := decode(req.Config)
+		require.NoError(t, err)
+		other := bringUpRequest(t, plugin.ScopeSetup)
+		other.Env.Relay, other.Env.Network = "10.9.9.9", "other"
+		assert.Equal(t, fingerprint(cfg, req), fingerprint(cfg, other))
+		cfg.Env = map[string]string{"A": "2"}
+		assert.NotEqual(t, bringUpSpec(t, req), fingerprint(cfg, req))
+	})
+}
+
+func bringUpRequest(t *testing.T, scope plugin.Scope) *plugin.UpRequest {
+	t.Helper()
+	return &plugin.UpRequest{
+		Step:   "db",
+		Env:    plugin.Env{Project: "demo", Scope: scope, Network: "net"},
+		Config: withDefaults(t, `{"image":"postgres:17","env":{"A":"1"}}`),
+	}
+}
+
+// bringUpSpec is the settings hash of the request.
+func bringUpSpec(t *testing.T, req *plugin.UpRequest) string {
+	t.Helper()
+	cfg, err := decode(req.Config)
+	require.NoError(t, err)
+	return fingerprint(cfg, req)
+}
+
+func testBringUp(t *testing.T, scope plugin.Scope, call func(context.Context, *plugin.UpRequest, plugin.Emitter) (*plugin.Result, error)) {
+	t.Helper()
+	req := bringUpRequest(t, scope)
+	name := containerName("demo", scope, "db")
+	// existing is a container that matches the step, unless a test changes it.
+	existing := func(running bool) container.Container {
+		return container.Container{
+			ID: "abc123", Running: running, Exited: !running, ImageID: testImageID,
+			Labels: map[string]string{container.LabelSpec: bringUpSpec(t, req)},
+		}
+	}
+	// replaces runs the call against the container, which it must remove by
+	// name and replace with a new one, and returns what the call logged.
+	replaces := func(t *testing.T, rt fakeRuntime, current container.Container) string {
+		t.Helper()
+		var calls []string
+		first := true
+		rt.inspect = func(context.Context, string) (container.Container, error) {
+			if first {
+				first = false
+				return current, nil
+			}
+			return container.Container{ID: "new456", Running: true}, nil
+		}
+		rt.remove = func(_ context.Context, removed string) error {
+			assert.Equal(t, name, removed)
+			calls = append(calls, "remove")
+			return nil
+		}
+		rt.run = func(_ context.Context, spec container.RunSpec) (string, error) {
+			calls = append(calls, "run")
+			assert.Equal(t, bringUpSpec(t, req), spec.Labels[container.LabelSpec])
+			return "new456", nil
+		}
+		useFakeRuntime(t, rt)
+		out := &recordingEmitter{}
+
+		res, err := call(t.Context(), req, out)
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"remove", "run"}, calls)
+		assert.Equal(t, "new456", res.Outputs["id"].Reveal())
+		assert.Empty(t, res.Ownership)
+		return strings.Join(out.logs, "\n")
+	}
+
+	t.Run("creates a missing container without removing anything", func(t *testing.T) {
+		var calls []string
+		first := true
+		useFakeRuntime(t, fakeRuntime{
+			remove: func(context.Context, string) error { calls = append(calls, "remove"); return nil },
+			run: func(_ context.Context, spec container.RunSpec) (string, error) {
+				calls = append(calls, "run")
+				assert.Equal(t, bringUpSpec(t, req), spec.Labels[container.LabelSpec])
+				return "abc123", nil
+			},
+			inspect: func(context.Context, string) (container.Container, error) {
+				if first {
+					first = false
+					return container.Container{}, container.ErrNotFound
+				}
+				return container.Container{Running: true}, nil
+			},
+		})
+
+		_, err := call(t.Context(), req, &noopEmitter{})
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"run"}, calls)
+	})
+
+	t.Run("reuses a running container that matches", func(t *testing.T) {
+		useFakeRuntime(t, fakeRuntime{
+			inspect: func(context.Context, string) (container.Container, error) { return existing(true), nil },
+			remove:  func(context.Context, string) error { t.Fatal("must not remove"); return nil },
+			run:     func(context.Context, container.RunSpec) (string, error) { t.Fatal("must not run"); return "", nil },
+			start:   func(context.Context, string) error { t.Fatal("must not start"); return nil },
+		})
+		out := &recordingEmitter{}
+
+		res, err := call(t.Context(), req, out)
+
+		require.NoError(t, err)
+		assert.Equal(t, "abc123", res.Outputs["id"].Reveal())
+		assert.Contains(t, out.logs, "reusing "+name)
+		assert.Empty(t, res.Ownership)
+	})
+
+	t.Run("starts a stopped container that matches by ID", func(t *testing.T) {
+		started := ""
+		running := false
+		useFakeRuntime(t, fakeRuntime{
+			inspect: func(context.Context, string) (container.Container, error) { return existing(running), nil },
+			start:   func(_ context.Context, id string) error { started, running = id, true; return nil },
+			remove:  func(context.Context, string) error { t.Fatal("must not remove"); return nil },
+		})
+
+		_, err := call(t.Context(), req, &noopEmitter{})
+
+		require.NoError(t, err)
+		assert.Equal(t, "abc123", started)
+	})
+
+	t.Run("replaces a container with other settings", func(t *testing.T) {
+		current := existing(true)
+		current.Labels[container.LabelSpec] = "old"
+		assert.Contains(t, replaces(t, fakeRuntime{}, current), "replacing "+name+": its settings changed")
+	})
+
+	t.Run("replaces a container that kevin did not create", func(t *testing.T) {
+		assert.Contains(t, replaces(t, fakeRuntime{}, container.Container{ID: "x", Running: true}), "replacing "+name+": kevin did not create it")
+	})
+
+	t.Run("replaces a stopped container with other settings", func(t *testing.T) {
+		current := existing(false)
+		current.Labels[container.LabelSpec] = "old"
+		replaces(t, fakeRuntime{start: func(context.Context, string) error { t.Fatal("must not start"); return nil }}, current)
+	})
+
+	t.Run("replaces a container made from another image", func(t *testing.T) {
+		current := existing(true)
+		current.ImageID = "sha256:old"
+		assert.Contains(t, replaces(t, fakeRuntime{}, current), "its image changed")
+	})
+
+	t.Run("replaces a container whose image the engine cannot show", func(t *testing.T) {
+		rt := fakeRuntime{imageID: func(context.Context, string) (string, error) { return "", assert.AnError }}
+		out := replaces(t, rt, existing(true))
+		assert.Contains(t, out, "replacing "+name+": its image is not available")
+		assert.NotContains(t, out, assert.AnError.Error())
+	})
+
+	t.Run("asks for the image that the step names", func(t *testing.T) {
+		var asked string
+		useFakeRuntime(t, fakeRuntime{
+			inspect: func(context.Context, string) (container.Container, error) { return existing(true), nil },
+			imageID: func(_ context.Context, image string) (string, error) { asked = image; return testImageID, nil },
+		})
+
+		_, err := call(t.Context(), req, &noopEmitter{})
+
+		require.NoError(t, err)
+		assert.Equal(t, "postgres:17", asked)
+	})
+
+	t.Run("a failing removal is an error and creates nothing", func(t *testing.T) {
+		current := existing(true)
+		current.Labels[container.LabelSpec] = "old"
+		useFakeRuntime(t, fakeRuntime{
+			inspect: func(context.Context, string) (container.Container, error) { return current, nil },
+			remove:  func(context.Context, string) error { return assert.AnError },
+			run:     func(context.Context, container.RunSpec) (string, error) { t.Fatal("must not run"); return "", nil },
+		})
+
+		_, err := call(t.Context(), req, &noopEmitter{})
+
+		require.ErrorIs(t, err, assert.AnError)
+	})
+
+	t.Run("an inspect failure is an error, not a creation", func(t *testing.T) {
+		useFakeRuntime(t, fakeRuntime{
+			inspect: func(context.Context, string) (container.Container, error) {
+				return container.Container{}, assert.AnError
+			},
+			remove: func(context.Context, string) error { t.Fatal("must not remove"); return nil },
+			run:    func(context.Context, container.RunSpec) (string, error) { t.Fatal("must not run"); return "", nil },
+		})
+
+		_, err := call(t.Context(), req, &noopEmitter{})
+
+		require.ErrorIs(t, err, assert.AnError)
+	})
+}
+
+// recordingEmitter is a noopEmitter that keeps what the step logs.
+type recordingEmitter struct {
+	noopEmitter
+
+	logs []string
+}
+
+func (e *recordingEmitter) Log(_, line string) { e.logs = append(e.logs, line) }
+
+// ensurer is the step's Ensure, as the SDK's typed adapter exposes it.
+func ensurer(t *testing.T) plugin.Ensurer { //nolint:ireturn // the adapter is the SDK contract
+	t.Helper()
+	e, ok := plugin.Typed(schema, Container{}).(plugin.Ensurer)
+	require.True(t, ok)
+	return e
 }

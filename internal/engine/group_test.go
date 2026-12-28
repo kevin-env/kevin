@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +11,36 @@ import (
 	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/run/session"
 )
+
+func TestGroupConcurrentAttempts(t *testing.T) {
+	r := newUpRun(t, newMockstepPlugin(t), newMockrouteTable(t), newMocktrafficRelay(t))
+	r.graph = envGraph(map[string]config.Step{
+		"db.primary": {Uses: config.StepRef{Plugin: "echo", Step: "echo"}},
+		"consumer":   {Uses: config.StepRef{Plugin: "echo", Step: "echo"}, Needs: []config.Need{{Step: "db"}}},
+	}, map[string]config.Group{"db": {Members: []string{"primary"}}})
+	member, group, consumer := envID("db.primary"), envID("db"), envID("consumer")
+	r.state.Complete(member, output.Map{})
+	deps := map[config.StepID]output.Map{member: {}}
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	var startOnce sync.Once
+	r.store.OnChange(func(event session.Event) {
+		if s, ok := event.(session.Step); ok && s.ID() == group && s.State == session.Running {
+			startOnce.Do(func() { close(started) })
+			<-release
+		}
+	})
+	done := make(chan error, 1)
+	go func() { _, err := r.upNode(t.Context(), group, deps); done <- err }()
+	<-started
+	r.state.Complete(consumer, output.Map{"v": {String: "kept"}})
+	_, err := r.upNode(t.Context(), group, deps)
+	require.ErrorIs(t, err, session.ErrStepBusy)
+	assert.Contains(t, r.state.Current(), consumer)
+	once.Do(func() { close(release) })
+	require.NoError(t, <-done)
+}
 
 func TestEvalGroupOutputs(t *testing.T) {
 	members := map[string]output.Map{
@@ -37,18 +68,17 @@ func TestEvalGroupOutputs(t *testing.T) {
 // own cross-scope need, still reaches the console.
 func TestRegisterScopeStepsHidesGroupNeedsFromMembers(t *testing.T) {
 	r := &run{
-		steps: map[string]config.Step{
+		graph: envGraph(map[string]config.Step{
 			"net":        {Uses: config.StepRef{Plugin: "echo", Step: "echo"}},
 			"db.primary": {Uses: config.StepRef{Plugin: "echo", Step: "echo"}, Needs: []config.Need{{Step: "net"}}},
 			"db.replica": {Uses: config.StepRef{Plugin: "echo", Step: "echo"}, Needs: []config.Need{{Step: "net"}, {Step: "primary"}, {Setup: true, Step: "cluster"}}},
-		},
-		groups: map[string]config.Group{
+		}, map[string]config.Group{
 			"db": {Needs: []config.Need{{Step: "net"}}, Members: []string{"primary", "replica"}},
-		},
+		}),
 	}
 
 	store := session.NewStore()
-	require.NoError(t, r.registerScopeSteps(store))
+	require.NoError(t, r.registerSteps(store))
 
 	byName := make(map[string]session.Step)
 	for _, s := range store.Snapshot().Steps {

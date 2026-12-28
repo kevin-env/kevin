@@ -73,7 +73,17 @@ func (echo) Up(ctx context.Context, req *plugin.UpRequest, out plugin.Emitter) (
 		details = append(details, plugin.Detail{Label: d.Label, Value: plugin.String(d.Value), Copyable: d.Copyable, Href: d.Href})
 	}
 
-	return &plugin.Result{Outputs: plugin.StringMap(outputs), Details: details}, nil
+	// A step reports the same values from Up and Export, as a real
+	// plugin does, so a consumer reads one value from either. An outputs
+	// entry wins a key that export also sets, so a test can tell what Up
+	// returned from what Export returns.
+	values := exported(cfg)
+	maps.Copy(values, plugin.StringMap(outputs))
+	return &plugin.Result{Outputs: values, Details: details}, nil
+}
+
+func (e echo) Ensure(ctx context.Context, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
+	return e.Up(ctx, req, out)
 }
 
 // Down logs "removing <step>", then cfg.Message if the with block sets one.
@@ -105,6 +115,16 @@ func (echo) Export(_ context.Context, req *plugin.ExportRequest) (*plugin.Export
 	if cfg.Fail {
 		return nil, plugin.Wrap(ErrRequested, "a step that fails has nothing to export")
 	}
+	out := exported(cfg)
+	// exportCalls lets a test prove a caller memoizes Export instead of
+	// calling it once per consumer.
+	out["export_calls"] = plugin.String(strconv.Itoa(int(exportCalls.Add(1))))
+	return &plugin.ExportResult{Out: out}, nil
+}
+
+// exported returns cfg.Export as values, with any key named in
+// cfg.ExportSensitive wrapped plugin.Sensitive.
+func exported(cfg config) map[string]plugin.Value {
 	out := plugin.StringMap(cfg.Export)
 	if out == nil {
 		out = make(map[string]plugin.Value, 1)
@@ -114,10 +134,7 @@ func (echo) Export(_ context.Context, req *plugin.ExportRequest) (*plugin.Export
 			out[k] = plugin.Sensitive{Value: v}
 		}
 	}
-	// exportCalls lets a test prove a caller memoizes Export instead of
-	// calling it once per consumer.
-	out["export_calls"] = plugin.String(strconv.Itoa(int(exportCalls.Add(1))))
-	return &plugin.ExportResult{Out: out}, nil
+	return out
 }
 
 // exportCalls counts every Export call this process has served.

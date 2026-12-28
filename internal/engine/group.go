@@ -12,13 +12,6 @@ import (
 	"github.com/kevin-env/kevin/internal/run/session"
 )
 
-// resolveNeed resolves one of name's own needs entries to its DAG node name,
-// or reports false for a cross-scope "setup." entry, which crossScopeDeps
-// resolves separately.
-func (r *run) resolveNeed(name string, dep config.Need) (string, bool) {
-	return config.ResolveNeed(name, dep, r.steps, r.groups)
-}
-
 // localizeDeps rewrites deps for CEL rendering from a group member's own
 // perspective: a sibling member's dag node name ("<group>.<sibling>",
 // resolveNeed's own output) is exposed under its own bare name too,
@@ -59,47 +52,43 @@ func subtractNeeds(needs, exclude []config.Need) []config.Need {
 	return out
 }
 
-// hasStep reports whether name is a step of the run, a group member included.
-func (r *run) hasStep(name string) bool {
-	_, ok := r.steps[name]
-	return ok
-}
-
 // qualifySiblings returns needs with each bare sibling member name replaced
 // by its "<group>.<member>" step name, the one a console row is keyed by.
-func (r *run) qualifySiblings(group string, needs []config.Need) []config.Need {
+func (r *run) qualifySiblings(scope config.Scope, group string, needs []config.Need) []config.Need {
 	out := make([]config.Need, len(needs))
 	for i, n := range needs {
 		out[i] = n
 		if n.Setup {
 			continue
 		}
-		if qualified := config.MemberName(group, n.Step); r.hasStep(qualified) {
+		qualified := config.MemberName(group, n.Step)
+		if _, ok := r.graph.step(config.StepID{Scope: scope, Name: qualified}); ok {
 			out[i] = config.Need{Step: qualified}
 		}
 	}
 	return out
 }
 
-// registerScopeSteps adds every step and group in r's own scope to store,
-// each with the display fields its console row needs. A group's own row
-// comes from its Group metadata directly, with no plugin to ask about
-// kind/icon. A member's display label falls back to its own bare name,
-// not its engine-internal "<group>.<member>" one, when it sets none
+// registerSteps adds every step and group this command acts on, in either
+// scope, to store, each with the display fields its console row needs. A
+// group's own row comes from its Group metadata directly, with no plugin to
+// ask about kind/icon. A member's display label falls back to its own bare
+// name, not its engine-internal "<group>.<member>" one, when it sets none
 // itself.
-func (r *run) registerScopeSteps(store *session.Store) error {
+func (r *run) registerSteps(store *session.Store) error {
 	// Topological order, not map order: the sidebar and the card grid then
 	// read roughly as installation order, a dependency after what it needs.
-	for _, name := range r.graph().TopoSort() {
-		if grp, ok := r.groups[name]; ok {
-			store.AddStep(session.Step{Name: name, Label: grp.Label, Kind: "group", Needs: grp.Needs, IsGroup: true})
+	for _, id := range r.graph.dag().TopoSort() {
+		name := id.Name
+		if grp, ok := r.graph.group(id); ok {
+			store.AddStep(session.Step{Scope: id.Scope, Name: name, Label: grp.Label, Kind: "group", Needs: grp.Needs, IsGroup: true})
 			// A group is a pure recompute, always safe to sweep into a
 			// cascading rerun.
-			store.SetStepIdempotent(name, true)
+			store.SetStepIdempotent(id, true)
 			continue
 		}
 
-		step := r.steps[name]
+		step, _ := r.graph.step(id)
 		ref := step.Uses
 		kindLabel := stepKind(r.caps[ref.Plugin], ref.Step).String()
 
@@ -119,49 +108,49 @@ func (r *run) registerScopeSteps(store *session.Store) error {
 			// sibling reference, or a need unique to this member, e.g. its
 			// own "setup.<name>") is real information the group's row
 			// doesn't carry, so it still reaches the console.
-			needs = subtractNeeds(needs, r.groups[group].Needs)
-			needs = r.qualifySiblings(group, needs)
+			grp, _ := r.graph.group(config.StepID{Scope: id.Scope, Name: group})
+			needs = subtractNeeds(needs, grp.Needs)
+			needs = r.qualifySiblings(id.Scope, group, needs)
 		}
 		store.AddStep(session.Step{
-			Name: name, Label: label, Kind: kindLabel, Provider: ref.Plugin,
+			Scope: id.Scope, Name: name, Label: label, Kind: kindLabel, Provider: ref.Plugin,
 			Icon: r.caps[ref.Plugin].Icon, Needs: needs,
 			Compact: isCompactStep(kindLabel, ref.Plugin, ref.Step), Group: group,
 		})
-		store.SetStepIdempotent(name, stepIdempotent(r.caps[ref.Plugin], ref.Step))
+		store.SetStepIdempotent(id, stepIdempotent(r.caps[ref.Plugin], ref.Step))
 	}
 	return nil
 }
 
-// upGroup is upStep's branch for a virtual group node: it makes no plugin
+// upGroup is upNode's branch for a virtual group node: it makes no plugin
 // call, it evaluates the group's own outputs block against deps, which
 // already carries every member's output.Map.
-func (r *run) upGroup(ctx context.Context, name string, grp config.Group, deps map[string]output.Map) (output.Map, error) {
-	r.store.SetStep(name, session.Running, "")
+func (r *run) upGroup(ctx context.Context, id config.StepID, grp config.Group, deps map[config.StepID]output.Map) (output.Map, error) {
+	name := id.Name
+	r.store.SetStep(id, session.Running, "")
 
 	memberOutputs := make(map[string]output.Map, len(grp.Members))
 	for _, member := range grp.Members {
-		memberOutputs[member] = deps[config.MemberName(name, member)]
+		memberOutputs[member] = deps[config.StepID{Scope: id.Scope, Name: config.MemberName(name, member)}]
 	}
 	outputs, err := evalGroupOutputs(name, grp, memberOutputs)
 	if err != nil {
-		r.reportUpFailure(ctx, name, err)
+		r.reportUpFailure(ctx, id, err)
 		return nil, err
 	}
 
-	r.emit(name, "ready")
-	r.store.SetStep(name, session.Ready, "")
 	return outputs, nil
 }
 
-// doExportCrossScopeGroup mirrors doExportCrossScopeStep for a setup-scope
+// doExportCrossScopeGroup mirrors doExportStep for a setup-scope
 // group: it exports every member (the same live, no-state-file Export call
-// doExportCrossScopeStep already makes for one step), then evaluates the
+// doExportStep already makes for one step), then evaluates the
 // group's own outputs block against those - the cross-scope counterpart to
 // upGroup, which does the same evaluation against a live Up's own deps.
 func (r *run) doExportCrossScopeGroup(ctx context.Context, name string, grp config.Group) (exportedStep, error) {
 	memberOutputs := make(map[string]output.Map, len(grp.Members))
 	for _, member := range grp.Members {
-		exported, err := r.doExportCrossScopeStep(ctx, config.MemberName(name, member))
+		exported, err := r.doExportStep(ctx, config.ScopeSetup, config.MemberName(name, member))
 		if err != nil {
 			return exportedStep{}, err
 		}

@@ -153,7 +153,7 @@ func TestMinikubeDriverCreateLabelRace(t *testing.T) {
 
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrLabelRace)
-		assert.Equal(t, []string{"delete demo", "start", "delete demo"}, *calls, "the stale cluster, the start, then the rollback")
+		assert.Equal(t, []string{"start", "delete demo"}, *calls, "the start, then the rollback")
 	})
 
 	t.Run("a cancelled context stops the retries", func(t *testing.T) {

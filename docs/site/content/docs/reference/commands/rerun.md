@@ -7,11 +7,13 @@ weight: 14
 
 # `kevin rerun`
 
-Reruns one step of a running `kevin run`, the same as the console's rerun button. It returns once the rerun finishes, prints the state of the step and of any other step that changed, and exits nonzero if the step failed. It fails if the step does not exist or is already running, or if kevin is shutting down or is not running for this project and environment. Interrupting the command cancels the rerun request; a remote plugin may continue working after cancellation.
+Reruns one step of a running `kevin run`, the same as the console's rerun button. It returns once the rerun finishes, prints the state of the step and of any other step that changed, and exits nonzero if the step failed. It fails if the step does not exist or another rerun is running, or if kevin is shutting down or is not running for this project and environment. Interrupting the command cancels the rerun request; a remote plugin may continue working after cancellation.
 
-With `--cascade`, kevin also reruns the steps that depend on the step. A dependent that never completed always runs. A dependent that already completed runs only if its step type is idempotent.
+With `--cascade`, kevin also selects transitive dependents that have no current result or whose type is idempotent. A selected step runs only if each direct dependency has a current result.
 
-`kevin rerun` covers `env` steps only.
+`kevin rerun` covers steps of both scopes. Write `setup.<name>` or `env.<name>` to name a step. A name that both scopes use is ambiguous without a prefix. An unambiguous name works without one.
+
+Each direct dependency of the named step must have a current result. When a step starts again, its result and its dependents' results become unavailable as inputs. A successful rerun restores only the results it produces. Intermediate steps may need to run again before their dependents can run.
 
 ```sh
 kevin rerun web

@@ -68,10 +68,10 @@ func TestPage(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
 		store.SetProxyAddr("127.0.0.1:8080")
-		store.AddStep(session.Step{Name: "web"})
-		store.SetStep("web", session.Ready, "")
-		store.AddStepDetail("web", session.Detail{Value: "web.kevin.test", Href: "https://web.kevin.test"})
-		store.Log("web", "stdout", "hello")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web"})
+		store.SetStep(envID("web"), session.Ready, "")
+		store.AddStepDetail(envID("web"), session.Detail{Value: "web.kevin.test", Href: "https://web.kevin.test"})
+		store.Log(envID("web"), "stdout", "hello")
 		store.Record(session.Request{Method: "GET", Host: "web.kevin.test", Path: "/", Status: 200, Routed: true})
 
 		rec := httptest.NewRecorder()
@@ -83,11 +83,11 @@ func TestPage(t *testing.T) {
 		assert.Contains(t, body, `hx-sse:connect="/events"`, "the page must open the stream")
 		assert.Contains(t, body, `id="steps"`)
 		assert.Contains(t, body, `id="log-all"`)
-		assert.Contains(t, body, `id="log-web"`, "a step gets its own log panel")
+		assert.Contains(t, body, `id="log-env.web"`, "a step gets its own log panel")
 		assert.Contains(t, body, `id="traffic"`)
 		assert.Contains(t, body, `id="cards"`)
-		assert.Contains(t, body, `<li id="step-web"`)
-		assert.Contains(t, body, `id="card-web"`)
+		assert.Contains(t, body, `<li id="step-env.web"`)
+		assert.Contains(t, body, `id="card-env.web"`)
 		assert.Contains(t, body, "web.kevin.test")
 		assert.Contains(t, body, "hello")
 		assert.Contains(t, body, "/static/htmx.min.js")
@@ -97,14 +97,14 @@ func TestPage(t *testing.T) {
 	t.Run("gives a running step's progress bar a stable id, hidden until an estimate exists", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "web"})
-		store.SetStep("web", session.Running, "")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web"})
+		store.SetStep(envID("web"), session.Running, "")
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 
 		body := rec.Body.String()
-		assert.Contains(t, body, `id="bar-web"`,
+		assert.Contains(t, body, `id="bar-env.web"`,
 			"the bar must exist before the first progress tick, since a later tick only patches it, never creates it")
 		assert.Contains(t, body, `class="bar bar-hidden"`, "no estimate yet, so the bar stays hidden rather than showing 0%")
 	})
@@ -123,9 +123,9 @@ func TestPage(t *testing.T) {
 	t.Run("a sensitive detail is masked but stays copyable", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "db"})
-		store.SetStep("db", session.Ready, "")
-		store.AddStepDetail("db", session.Detail{
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "db"})
+		store.SetStep(envID("db"), session.Ready, "")
+		store.AddStepDetail(envID("db"), session.Detail{
 			Label: "admin password", Value: "hunter2", Href: "https://admin.kevin.test", Copyable: true, Sensitive: true,
 		})
 
@@ -145,10 +145,10 @@ func TestPage(t *testing.T) {
 	t.Run("a cross-scope need gets a badge", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "a"})
-		store.AddStep(session.Step{Name: "b", Needs: []config.Need{{Step: "a"}, {Setup: true, Step: "cluster"}}})
-		store.AddStep(session.Step{Name: "p", Kind: "probe", Needs: []config.Need{{Setup: true, Step: "cluster"}}, Compact: true})
-		store.AddStep(session.Step{Name: "g", Kind: "group", Needs: []config.Need{{Setup: true, Step: "cluster"}}, IsGroup: true})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "a"})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "b", Needs: []config.Need{{Step: "a"}, {Setup: true, Step: "cluster"}}})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "p", Kind: "probe", Needs: []config.Need{{Setup: true, Step: "cluster"}}, Compact: true})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "g", Kind: "group", Needs: []config.Need{{Setup: true, Step: "cluster"}}, IsGroup: true})
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
@@ -162,21 +162,21 @@ func TestPage(t *testing.T) {
 	t.Run("a group nests its members, collapsed by default", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "db", Kind: "group", Needs: []config.Need{{Step: "net"}}, IsGroup: true})
-		store.AddStep(session.Step{Name: "db.primary", Provider: "echo", Group: "db"})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "db", Kind: "group", Needs: []config.Need{{Step: "net"}}, IsGroup: true})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "db.primary", Provider: "echo", Group: "db"})
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 
 		body := rec.Body.String()
-		assert.Contains(t, body, `<li id="step-db" class="group"`, "the group gets its own collapsible row")
-		assert.Contains(t, body, `id="group-header-db"`)
-		assert.Contains(t, body, `<li id="step-db.primary"`, "a member nests inside its group's row")
-		assert.Contains(t, body, `<input type="checkbox" id="group-toggle-db" class="group-toggle">`,
+		assert.Contains(t, body, `<li id="step-env.db" class="group"`, "the group gets its own collapsible row")
+		assert.Contains(t, body, `id="group-header-env.db"`)
+		assert.Contains(t, body, `<li id="step-env.db.primary"`, "a member nests inside its group's row")
+		assert.Contains(t, body, `<input type="checkbox" id="group-toggle-env.db" class="group-toggle">`,
 			"collapsed by default: the toggle carries no checked attribute")
-		assert.Equal(t, 1, strings.Count(body, `id="step-db.primary"`), "a member never appears a second time at the top level")
-		assert.NotContains(t, body, `id="detail-db"`, "a group's own row has no plugin behind it, so it gets no detail dialog")
-		assert.Contains(t, body, `id="detail-db.primary"`, "a group member is a real step and still gets its own detail dialog")
+		assert.Equal(t, 1, strings.Count(body, `id="step-env.db.primary"`), "a member never appears a second time at the top level")
+		assert.NotContains(t, body, `id="detail-env.db"`, "a group's own row has no plugin behind it, so it gets no detail dialog")
+		assert.Contains(t, body, `id="detail-env.db.primary"`, "a group member is a real step and still gets its own detail dialog")
 	})
 
 	t.Run("a denied request renders differently from an allowed one", func(t *testing.T) {
@@ -261,18 +261,18 @@ func TestStepDetailDialog(t *testing.T) {
 	t.Run("a step gets a detail dialog with its details, inputs, and outputs", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "db"})
-		store.SetStep("db", session.Ready, "")
-		store.AddStepDetail("db", session.Detail{Label: "address", Value: "localhost:55432"})
-		store.SetStepInputs("db", []session.Detail{{Label: "image", Value: "postgres:16"}})
-		store.SetStepOutputs("db", []session.Detail{{Label: "endpoint", Value: "localhost:55432"}})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "db"})
+		store.SetStep(envID("db"), session.Ready, "")
+		store.AddStepDetail(envID("db"), session.Detail{Label: "address", Value: "localhost:55432"})
+		store.SetStepInputs(envID("db"), []session.Detail{{Label: "image", Value: "postgres:16"}})
+		store.SetStepOutputs(envID("db"), []session.Detail{{Label: "endpoint", Value: "localhost:55432"}})
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 
 		body := rec.Body.String()
-		assert.Contains(t, body, `<dialog id="detail-db"`)
-		assert.Contains(t, body, `data-step="db"`, "the sidebar row and card header must carry the step name openDetail() reads")
+		assert.Contains(t, body, `<dialog id="detail-env.db"`)
+		assert.Contains(t, body, `data-step="env.db"`, "the sidebar row and card header must carry the step name openDetail() reads")
 		assert.Contains(t, body, ">address<")
 		assert.Contains(t, body, ">image<", "the Inputs tab must show the step's resolved with fields")
 		assert.Contains(t, body, ">endpoint<", "the Outputs tab must show the step's published outputs")
@@ -281,9 +281,9 @@ func TestStepDetailDialog(t *testing.T) {
 	t.Run("a sensitive input or output is masked", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "db"})
-		store.SetStepInputs("db", []session.Detail{{Label: "password", Value: "hunter2", Sensitive: true}})
-		store.SetStepOutputs("db", []session.Detail{{Label: "dsn", Value: "postgres://x:hunter2@db", Sensitive: true}})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "db"})
+		store.SetStepInputs(envID("db"), []session.Detail{{Label: "password", Value: "hunter2", Sensitive: true}})
+		store.SetStepOutputs(envID("db"), []session.Detail{{Label: "dsn", Value: "postgres://x:hunter2@db", Sensitive: true}})
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
@@ -300,14 +300,14 @@ func TestStepItem(t *testing.T) {
 	t.Run("a step is one row: state dot, kind mark, name, state text", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "web", Kind: "resource", Provider: "acme"})
-		store.SetStep("web", session.Ready, "")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web", Kind: "resource", Provider: "acme"})
+		store.SetStep(envID("web"), session.Ready, "")
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 
 		body := rec.Body.String()
-		sidebarItem := body[strings.Index(body, `<li id="step-web"`):strings.Index(body, `</li>`)]
+		sidebarItem := body[strings.Index(body, `<li id="step-env.web"`):strings.Index(body, `</li>`)]
 		assert.Contains(t, sidebarItem, `class="row state-ready"`)
 		assert.Contains(t, sidebarItem, `class="state-dot"`)
 		kind := strings.Index(sidebarItem, `class="kind-mark kind-resource" title="resource"`)
@@ -325,13 +325,13 @@ func TestStepItem(t *testing.T) {
 	t.Run("a step with no plugin icon keeps an empty slot", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "web", Provider: "builtin"})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web", Provider: "builtin"})
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 
 		body := rec.Body.String()
-		item := body[strings.Index(body, `<li id="step-web"`):strings.Index(body, `</li>`)]
+		item := body[strings.Index(body, `<li id="step-env.web"`):strings.Index(body, `</li>`)]
 		slot := strings.Index(item, `class="plugin-slot"`)
 		require.NotEqual(t, -1, slot, "without it the name shifts into the plugin column")
 		assert.Less(t, slot, strings.Index(item, `class="name"`))
@@ -342,10 +342,10 @@ func TestStepItem(t *testing.T) {
 func TestGraph(t *testing.T) {
 	store := session.NewStore()
 	s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-	store.AddStep(session.Step{Name: "db", Label: "Database", Kind: "group", IsGroup: true})
-	store.AddStep(session.Step{Name: "db.primary", Label: "Primary", Group: "db"})
-	store.AddStep(session.Step{Name: "web", Kind: "resource", Provider: "builtin", Needs: []config.Need{{Step: "db"}}})
-	store.AddStep(session.Step{Name: "cache", Provider: "acme", Icon: []byte("\x89PNG\r\n\x1a\n")})
+	store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "db", Label: "Database", Kind: "group", IsGroup: true})
+	store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "db.primary", Label: "Primary", Group: "db"})
+	store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web", Kind: "resource", Provider: "builtin", Needs: []config.Need{{Step: "db"}}})
+	store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "cache", Provider: "acme", Icon: []byte("\x89PNG\r\n\x1a\n")})
 	get := func(t *testing.T, target string) string {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -359,15 +359,15 @@ func TestGraph(t *testing.T) {
 		assert.Contains(t, body, `<label for="tab-graph">Graph</label>`)
 		_, graph, found := strings.Cut(body, `<div id="graph"`)
 		require.True(t, found)
-		assert.Contains(t, graph, `data-group="db" onclick="toggleGraphGroup(this)"`)
-		assert.NotContains(t, graph, `data-step="db.primary"`, "a collapsed group's member gets no box of its own")
+		assert.Contains(t, graph, `data-group="env.db" onclick="toggleGraphGroup(this)"`)
+		assert.NotContains(t, graph, `data-step="env.db.primary"`, "a collapsed group's member gets no box of its own")
 		assert.Contains(t, graph, `class="graph-kind kind-resource"`, "a step's kind shows as its icon")
 		assert.NotContains(t, graph, ">resource<", "the icon stands in for the kind's name")
 	})
 
 	t.Run("a plugin's icon sits before its box's label, builtin gets none", func(t *testing.T) {
 		body := get(t, "/graph")
-		_, cache, found := strings.Cut(body, `data-step="cache"`)
+		_, cache, found := strings.Cut(body, `data-step="env.cache"`)
 		require.True(t, found)
 		cache, _, _ = strings.Cut(cache, "</g>")
 		assert.Contains(t, cache, `<image class="graph-plugin" href="data:image/png;base64,`)
@@ -375,16 +375,16 @@ func TestGraph(t *testing.T) {
 		assert.Contains(t, cache, `<text class="graph-name" x="30"`)
 		assert.Contains(t, cache, "<title>acme</title>")
 
-		_, web, found := strings.Cut(body, `data-step="web"`)
+		_, web, found := strings.Cut(body, `data-step="env.web"`)
 		require.True(t, found)
 		web, _, _ = strings.Cut(web, "</g>")
 		assert.NotContains(t, web, "graph-plugin")
 	})
 
 	t.Run("a long label wraps to two lines and widens its box", func(t *testing.T) {
-		store.AddStep(session.Step{Name: "long", Label: strings.Repeat("n", 80), Provider: "builtin"})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "long", Label: strings.Repeat("n", 80), Provider: "builtin"})
 
-		_, long, found := strings.Cut(get(t, "/graph"), `data-step="long"`)
+		_, long, found := strings.Cut(get(t, "/graph"), `data-step="env.long"`)
 		require.True(t, found)
 		long, _, _ = strings.Cut(long, "</g>")
 		assert.Contains(t, long, `<rect class="graph-box" width="308"`)
@@ -394,15 +394,15 @@ func TestGraph(t *testing.T) {
 	})
 
 	t.Run("open expands the named groups", func(t *testing.T) {
-		body := get(t, "/graph?open=db")
-		assert.Contains(t, body, `data-step="db.primary" onclick="openDetail(this)"`)
-		assert.Contains(t, body, `class="graph-collapse" data-group="db"`)
+		body := get(t, "/graph?open=env.db")
+		assert.Contains(t, body, `data-step="env.db.primary" onclick="openDetail(this)"`)
+		assert.Contains(t, body, `class="graph-collapse" data-group="env.db"`)
 		assert.Contains(t, body, "<span>Database</span>")
 	})
 
 	t.Run("an unknown name in open is ignored", func(t *testing.T) {
-		body := get(t, "/graph?open=nope,,db")
-		assert.Contains(t, body, `data-step="db.primary"`)
+		body := get(t, "/graph?open=nope,,env.db")
+		assert.Contains(t, body, `data-step="env.db.primary"`)
 		assert.NotContains(t, body, `data-group="nope"`)
 	})
 }
@@ -411,14 +411,14 @@ func TestRerunActions(t *testing.T) {
 	t.Run("a ready step gets a split button with a cascade menu", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "web"})
-		store.SetStep("web", session.Ready, "")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web"})
+		store.SetStep(envID("web"), session.Ready, "")
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 
 		body := rec.Body.String()
-		assert.Contains(t, body, `id="rerun-menu-web" class="rerun-menu-toggle"`)
+		assert.Contains(t, body, `id="rerun-menu-env.web" class="rerun-menu-toggle"`)
 		assert.Contains(t, body, `class="rerun-menu"`)
 		assert.Contains(t, body, "+ idempotent deps", "the cascade option lives in the menu, not a second visible button")
 	})
@@ -426,8 +426,8 @@ func TestRerunActions(t *testing.T) {
 	t.Run("a failed step gets one inline cascade button, no menu", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "web"})
-		store.SetStep("web", session.Failed, "boom")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web"})
+		store.SetStep(envID("web"), session.Failed, "boom")
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
@@ -435,7 +435,7 @@ func TestRerunActions(t *testing.T) {
 		body := rec.Body.String()
 		assert.Contains(t, body, `class="rerun-failed"`)
 		assert.Contains(t, body, `hx-vals="{&#34;cascade&#34;:&#34;true&#34;}"`, "a failed step's only rerun always cascades")
-		assert.NotContains(t, body, "rerun-menu-web", "a failed step has nothing of its own to choose between, so no caret")
+		assert.NotContains(t, body, "rerun-menu-env.web", "a failed step has nothing of its own to choose between, so no caret")
 	})
 }
 
@@ -443,10 +443,10 @@ func TestLogsPanel(t *testing.T) {
 	t.Run("lists steps as a vertical list, marking a running one", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "web"})
-		store.SetStep("web", session.Ready, "")
-		store.AddStep(session.Step{Name: "db"})
-		store.SetStep("db", session.Running, "")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web"})
+		store.SetStep(envID("web"), session.Ready, "")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "db"})
+		store.SetStep(envID("db"), session.Running, "")
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
@@ -454,8 +454,8 @@ func TestLogsPanel(t *testing.T) {
 		body := rec.Body.String()
 		assert.Contains(t, body, `class="log-steps"`)
 		assert.Contains(t, body, `class="log-panels"`)
-		webIdx := strings.Index(body, `for="logtab-web"`)
-		dbIdx := strings.Index(body, `for="logtab-db"`)
+		webIdx := strings.Index(body, `for="logtab-env.web"`)
+		dbIdx := strings.Index(body, `for="logtab-env.db"`)
 		require.GreaterOrEqual(t, webIdx, 0)
 		require.GreaterOrEqual(t, dbIdx, 0)
 		assert.NotContains(t, body[webIdx:dbIdx], "log-live-dot", "a ready step's log label carries no live-stream dot")
@@ -523,8 +523,8 @@ func TestServicesTab(t *testing.T) {
 	t.Run("carries an empty-state hint, shown only while no card is exposed", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "web"})
-		store.SetStep("web", session.Ready, "")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web"})
+		store.SetStep(envID("web"), session.Ready, "")
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
@@ -539,18 +539,18 @@ func TestEvents(t *testing.T) {
 	t.Run("sends a snapshot at once", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "web"})
-		store.SetStep("web", session.Ready, "")
-		store.Log("web", "stdout", "already here")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web"})
+		store.SetStep(envID("web"), session.Ready, "")
+		store.Log(envID("web"), "stdout", "already here")
 
 		frame := readFrame(t, s)
 
 		// A browser that reconnects would otherwise hold stale rows until the
 		// next change, which may never come.
-		assert.Contains(t, frame, `<li id="step-web"`)
+		assert.Contains(t, frame, `<li id="step-env.web"`)
 		assert.Contains(t, frame, "already here")
 		assert.Contains(t, frame, `hx-target="#log-all"`)
-		assert.Contains(t, frame, `hx-target="#log-web"`, "a step's own panel is also repainted")
+		assert.Contains(t, frame, `hx-target="[id=&#34;log-env.web&#34;]"`, "a step's own panel is also repainted")
 		assert.Contains(t, frame, `hx-target="#traffic"`)
 	})
 
@@ -577,11 +577,11 @@ func TestEvents(t *testing.T) {
 			return len(s.clients) == 1
 		}, time.Second, 5*time.Millisecond)
 
-		store.SetStep("api", session.Running, "")
+		store.SetStep(envID("api"), session.Running, "")
 		store.Record(session.Request{Method: "GET", Host: "api.test", Path: "/x", Status: 201, Routed: true})
 
 		require.Eventually(t, func() bool {
-			return strings.Contains(rec.String(), "step-api") &&
+			return strings.Contains(rec.String(), "step-env.api") &&
 				strings.Contains(rec.String(), "201")
 		}, 2*time.Second, 10*time.Millisecond)
 
@@ -596,7 +596,7 @@ func TestEvents(t *testing.T) {
 	t.Run("a group's state change swaps only its header, not the whole row", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "db", Kind: "group", IsGroup: true})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "db", Kind: "group", IsGroup: true})
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -616,27 +616,27 @@ func TestEvents(t *testing.T) {
 			return len(s.clients) == 1
 		}, time.Second, 5*time.Millisecond)
 
-		store.SetStep("db", session.Ready, "")
+		store.SetStep(envID("db"), session.Ready, "")
 
 		require.Eventually(t, func() bool {
-			return strings.Contains(rec.String(), "group-header-db")
+			return strings.Contains(rec.String(), "group-header-env.db")
 		}, 2*time.Second, 10*time.Millisecond)
 
 		cancel()
 		<-done
 
 		body := rec.String()
-		assert.Contains(t, body, `id="group-header-db" hx-swap-oob="true"`,
+		assert.Contains(t, body, `id="group-header-env.db" hx-swap-oob="true"`,
 			"only the header swaps, so an already-expanded group's checkbox is never replaced")
-		assert.NotContains(t, body, `<li id="step-db"`,
+		assert.NotContains(t, body, `<li id="step-env.db"`,
 			"the group's outer row must never be replaced whole - that would reset its expand/collapse state")
 	})
 
 	t.Run("a progress tick patches only the bar, not the whole row", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
-		store.AddStep(session.Step{Name: "web"})
-		store.SetStep("web", session.Running, "")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web"})
+		store.SetStep(envID("web"), session.Running, "")
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -657,22 +657,22 @@ func TestEvents(t *testing.T) {
 		}, time.Second, 5*time.Millisecond)
 
 		require.Eventually(t, func() bool {
-			return strings.Contains(rec.String(), `<li id="step-web"`)
+			return strings.Contains(rec.String(), `<li id="step-env.web"`)
 		}, time.Second, 5*time.Millisecond, "the opening snapshot lands first")
 
 		before := len(rec.String())
-		store.SetStepProgress("web", 0.5)
+		store.SetStepProgress(envID("web"), 0.5)
 
 		require.Eventually(t, func() bool {
-			return strings.Contains(rec.String()[before:], `id="bar-web"`)
+			return strings.Contains(rec.String()[before:], `id="bar-env.web"`)
 		}, 2*time.Second, 10*time.Millisecond)
 
 		cancel()
 		<-done
 
 		tick := rec.String()[before:]
-		assert.Contains(t, tick, `hx-target="#bar-web"`, "a progress tick targets just the bar")
-		assert.NotContains(t, tick, `<li id="step-web"`,
+		assert.Contains(t, tick, `hx-target="[id=&#34;bar-env.web&#34;]"`, "a progress tick targets just the bar")
+		assert.NotContains(t, tick, `<li id="step-env.web"`,
 			"the step's own row must never be replaced by a progress tick - that would defeat any CSS animation running on it")
 	})
 
@@ -698,7 +698,7 @@ func TestEvents(t *testing.T) {
 			return len(s.clients) == 1
 		}, time.Second, 5*time.Millisecond)
 
-		store.Log("web", "stdout", "building the image")
+		store.Log(envID("web"), "stdout", "building the image")
 
 		require.Eventually(t, func() bool {
 			return strings.Contains(rec.String(), "building the image")
@@ -709,7 +709,7 @@ func TestEvents(t *testing.T) {
 
 		body := rec.String()
 		assert.Contains(t, body, `hx-target="#log-all"`, "the line reaches the All panel")
-		assert.Contains(t, body, `hx-target="#log-web"`, "the same line also reaches the step's own panel")
+		assert.Contains(t, body, `hx-target="[id=&#34;log-env.web&#34;]"`, "the same line also reaches the step's own panel")
 	})
 
 	t.Run("publish drops a client that falls behind", func(t *testing.T) {
@@ -720,7 +720,7 @@ func TestEvents(t *testing.T) {
 		// Fill the buffer and then some. The supervisor must never block on a
 		// browser that stopped reading.
 		for range clientBuffer + 10 {
-			store.SetStep("web", session.Running, "")
+			store.SetStep(envID("web"), session.Running, "")
 		}
 
 		s.clientsMu.Lock()
@@ -855,6 +855,14 @@ func TestRerun(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, post(s, "/steps/web/rerun").Code)
 	})
 
+	t.Run("reports a dependency without outputs", func(t *testing.T) {
+		s := withRerun(func(context.Context, api.RerunRequest) (api.RerunResult, error) {
+			return api.RerunResult{}, session.ErrMissingDependency
+		})
+
+		assert.Equal(t, http.StatusConflict, post(s, "/steps/web/rerun").Code)
+	})
+
 	t.Run("reports a step that does not exist", func(t *testing.T) {
 		s := withRerun(func(context.Context, api.RerunRequest) (api.RerunResult, error) {
 			return api.RerunResult{}, session.ErrUnknownStep
@@ -920,7 +928,7 @@ func TestEventsWriteFailures(t *testing.T) {
 	t.Run("stops when a later event cannot be written", func(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Store: store})
-		store.AddStep(session.Step{Name: "web"})
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web"})
 		w := &failingWriter{ResponseRecorder: httptest.NewRecorder(), failAfter: 1}
 
 		done := make(chan struct{})
@@ -934,7 +942,7 @@ func TestEventsWriteFailures(t *testing.T) {
 			return len(s.clients) == 1
 		}, time.Second, 5*time.Millisecond)
 
-		store.SetStep("web", session.Ready, "")
+		store.SetStep(envID("web"), session.Ready, "")
 
 		select {
 		case <-done:
@@ -971,4 +979,9 @@ func TestRender(t *testing.T) {
 
 		assert.Empty(t, ch)
 	})
+}
+
+// envID is the identity of the env step name.
+func envID(name string) config.StepID {
+	return config.StepID{Scope: config.ScopeEnv, Name: name}
 }

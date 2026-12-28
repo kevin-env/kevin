@@ -191,6 +191,7 @@ func TestRunArgs(t *testing.T) {
 // returns, reduced to the fields that kevin reads.
 const inspectFixture = `{
   "Id": "9f2c4a",
+  "Image": "sha256:abc",
   "Name": "/kevin-demo-api",
   "State": {"Running": true, "ExitCode": 0, "Pid": 4242},
   "NetworkSettings": {
@@ -215,6 +216,7 @@ func TestFromInspect(t *testing.T) {
 
 		assert.Equal(t, "9f2c4a", c.ID)
 		assert.Equal(t, "kevin-demo-api", c.Name, "the leading slash must go")
+		assert.Equal(t, "sha256:abc", c.ImageID)
 		assert.True(t, c.Running)
 
 		assert.Equal(t, map[string]string{"kevin-demo": "172.20.0.3"}, c.IPs,
@@ -766,4 +768,29 @@ func TestHostPortInUse(t *testing.T) {
 			assert.Equal(t, tt.want, HostPortInUse(tt.err))
 		})
 	}
+}
+
+func TestImageID(t *testing.T) {
+	t.Run("reports the ID of the image", func(t *testing.T) {
+		runner := commandtest.NewMockRunner(t)
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+			reply("sha256:abc\n", "", nil, func(cmd *exec.Cmd) {
+				assert.Equal(t, []string{"docker", "image", "inspect", "--format", "{{.Id}}", "img:1"}, cmd.Args)
+			})).Once()
+
+		got, err := (Client[testFlavor]{Runner: runner}).ImageID(t.Context(), "img:1")
+
+		require.NoError(t, err)
+		assert.Equal(t, "sha256:abc", got)
+	})
+
+	t.Run("wraps a failure", func(t *testing.T) {
+		runner := commandtest.NewMockRunner(t)
+		runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(reply("", "", container.ErrUnavailable, nil)).Once()
+
+		_, err := (Client[testFlavor]{Runner: runner}).ImageID(t.Context(), "img:1")
+
+		require.ErrorIs(t, err, container.ErrUnavailable)
+		assert.ErrorContains(t, err, `inspect image "img:1"`)
+	})
 }

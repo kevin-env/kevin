@@ -7,19 +7,14 @@
 //
 //	kevin -C examples/setup-env setup
 //
-// Then run the env scope as many times as you like; it depends on
-// "setup.db" and reads the value setup.db's Export RPC reports back, via
-// the "${setup.db.out.DSN}" expression:
+// Then run the env scope as many times as you like. `kevin run` walks
+// setup.db and app as one graph: setup.db stays up between runs, and
+// app reads its DSN output through "${setup.db.out.DSN}":
 //
 //	kevin -C examples/setup-env run
 //
-// app never brings setup.db up itself - "kevin run" never starts the setup
-// scope in-process - it only calls setup.db's Export RPC to resolve DSN.
-// That's why setup.db must already be up (`kevin setup` first): Export
-// reports back whatever the already-running step last configured, it does
-// not start anything.
-//
-// Tear the persistent scope down when you're done with it:
+// Ctrl-C removes app and leaves setup.db. Tear the persistent scope down
+// when you're done with it:
 //
 //	kevin -C examples/setup-env teardown
 

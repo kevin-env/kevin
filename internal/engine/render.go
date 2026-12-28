@@ -3,45 +3,99 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/config/cueschema"
 	"github.com/kevin-env/kevin/internal/config/expr"
 	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/plugins/launcher"
+	"github.com/kevin-env/kevin/internal/step"
 )
 
-// scopesFor builds the expr.Scopes name's `with` block renders against:
-// deps' own outputs plus the recorded system outputs of those deps, and
-// setupDeps for any cross-scope "setup.<name>" needs entry.
-func (r *run) scopesFor(name string, deps, setupDeps map[string]output.Map) expr.Scopes {
-	system := r.state.System(deps)
+// nodeInputs is what a node's dependency results become for rendering and
+// for the wire: graph results are keyed by scoped identity, while a with
+// block and UpRequest.Deps name a same-scope dependency by its bare name and
+// a setup dependency of an env node as "setup.<name>".
+type nodeInputs struct {
+	// Needs holds the same-scope dependencies' outputs, by name.
+	Needs map[string]output.Map
 
+	// Setup holds an env node's setup dependencies' outputs, by name.
+	Setup map[string]output.Map
+
+	// System holds the recorded system values of the same-scope
+	// dependencies, by name.
+	System map[string]output.Map
+
+	// Containers holds every dependency's reported containers.
+	Containers []step.StepContainers
+}
+
+// inputsFor converts the dependency results deps of the node id into its
+// inputs. deps decides which results are valid: a dependency absent from it
+// contributes nothing, not even its recorded system values or containers.
+func (r *run) inputsFor(id config.StepID, deps map[config.StepID]output.Map) nodeInputs {
+	var in nodeInputs
+	for dep, out := range deps {
+		if dep.Scope != id.Scope {
+			in.Setup = withEntry(in.Setup, dep.Name, out)
+		} else {
+			in.Needs = withEntry(in.Needs, dep.Name, out)
+			if values, ok := r.state.System(dep); ok {
+				in.System = withEntry(in.System, dep.Name, values)
+			}
+		}
+		if containers := r.state.Containers(dep); len(containers) > 0 {
+			in.Containers = append(in.Containers, step.StepContainers{Scope: dep.Scope, Step: dep.Name, Containers: containers})
+		}
+	}
+	slices.SortFunc(in.Containers, func(a, b step.StepContainers) int {
+		return config.CompareStepID(config.StepID{Scope: a.Scope, Name: a.Step}, config.StepID{Scope: b.Scope, Name: b.Step})
+	})
+	return in
+}
+
+// withEntry sets m[name] to out, allocating m when it is nil.
+func withEntry(m map[string]output.Map, name string, out output.Map) map[string]output.Map {
+	if m == nil {
+		m = make(map[string]output.Map)
+	}
+	m[name] = out
+	return m
+}
+
+// wireDeps is the UpRequest.Deps form of in.
+func (in nodeInputs) wireDeps() map[string]output.Map {
+	return depsWithSetup(in.Needs, in.Setup)
+}
+
+// scopesFor builds the expr.Scopes the `with` block of id renders against.
+func (r *run) scopesFor(id config.StepID, in nodeInputs) expr.Scopes {
 	// A group member's own needs/with block names a sibling by that
-	// sibling's bare name (graph() joins the DAG edge to its
+	// sibling's bare name (the graph joins the edge to its
 	// "<group>.<sibling>" node internally) - expose it under that bare
 	// name here too, so needs.<sibling>... resolves the way the member
 	// actually wrote it.
-	deps = localizeDeps(name, deps)
-	system = localizeDeps(name, system)
+	deps := localizeDeps(id.Name, in.Needs)
+	system := localizeDeps(id.Name, in.System)
 
-	return expr.Scopes{Needs: deps, System: system, Setup: setupDeps, Env: expr.HostEnv(), Project: r.project, Vars: r.cfg.VariableValues}
+	return expr.Scopes{Needs: deps, System: system, Setup: in.Setup, Env: expr.HostEnv(), Project: r.project, Vars: r.cfg.VariableValues}
 }
 
-// renderWith resolves name's `with` block against deps and the recorded
-// system outputs of those deps, plus setupDeps for any cross-scope
-// "setup.<name>" needs entry, for either an Up or a Down request. The result
-// carries every default its step type's schema declares.
-func (r *run) renderWith(name string, step config.Step, deps, setupDeps map[string]output.Map) (json.RawMessage, error) {
+// renderWith resolves the `with` block of id against in, for an Up, Ensure,
+// Down, Export or tool call. The result carries every default its step
+// type's schema declares.
+func (r *run) renderWith(id config.StepID, step config.Step, in nodeInputs) (json.RawMessage, error) {
 	tpl, err := step.WithTemplate()
 	if err != nil {
-		return nil, fmt.Errorf("%s: with: %w", name, err)
+		return nil, fmt.Errorf("%s: with: %w", id.Name, err)
 	}
-	with, err := tpl.Render(name, r.scopesFor(name, deps, setupDeps))
+	with, err := tpl.Render(id.Name, r.scopesFor(id, in))
 	if err != nil {
-		return nil, fmt.Errorf("%s: with: %w", name, err)
+		return nil, fmt.Errorf("%s: with: %w", id.Name, err)
 	}
-	return r.applySchema(name, step, with)
+	return r.applySchema(id.Name, step, with)
 }
 
 // applySchema checks with - name's fully rendered with block - against its

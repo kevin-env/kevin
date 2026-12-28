@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/run/api"
 	"github.com/kevin-env/kevin/internal/run/runstate"
 	"github.com/kevin-env/kevin/internal/run/session"
@@ -27,8 +28,8 @@ func dialServer(t *testing.T, h http.Handler) *api.Client {
 // Integration tier: console and client together, no container engine.
 func TestClient(t *testing.T) {
 	store := session.NewStore()
-	store.AddStep(session.Step{Name: "web", Label: "Web", Kind: "resource", Provider: "builtin"})
-	store.SetStep("web", session.Ready, "")
+	store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web", Label: "Web", Kind: "resource", Provider: "builtin"})
+	store.SetStep(envID("web"), session.Ready, "")
 	rerun := func(req api.RerunRequest) (api.RerunResult, error) {
 		switch req.Step {
 		case "busy":
@@ -37,8 +38,12 @@ func TestClient(t *testing.T) {
 			return api.RerunResult{}, session.ErrUnknownStep
 		case "broken":
 			return api.RerunResult{Step: req.Step, Failed: true, Changed: []api.StepSummary{{Name: "broken", State: "failed", Message: "boom"}}}, nil
+		case "twice":
+			cfg := &config.Config{Setup: map[string]config.Step{"twice": {}}, Env: map[string]config.Step{"twice": {}}}
+			_, err := cfg.ResolveSelector(req.Step)
+			return api.RerunResult{}, err
 		default:
-			return api.RerunResult{Step: req.Step, Changed: []api.StepSummary{{Name: req.Step, State: "ready"}}}, nil
+			return api.RerunResult{Scope: req.Scope, Step: req.Step, Changed: []api.StepSummary{{Name: req.Step, State: "ready"}}}, nil
 		}
 	}
 	c := dialServer(t, console.New(console.Config{
@@ -52,6 +57,7 @@ func TestClient(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "demo", got.Project)
 		require.Len(t, got.Steps, 1)
+		assert.Equal(t, "env", got.Steps[0].Scope)
 		assert.Equal(t, "web", got.Steps[0].Name)
 		assert.Equal(t, "ready", got.Steps[0].State)
 	})
@@ -73,12 +79,41 @@ func TestClient(t *testing.T) {
 		assert.Equal(t, "boom", got.Changed[0].Message)
 	})
 
+	t.Run("Rerun carries the scope both ways", func(t *testing.T) {
+		got, err := c.Rerun(t.Context(), api.RerunRequest{Scope: config.ScopeSetup, Step: "web"})
+
+		require.NoError(t, err)
+		assert.Equal(t, config.ScopeSetup, got.Scope)
+	})
+
+	t.Run("Rerun reports a name both scopes use", func(t *testing.T) {
+		_, err := c.Rerun(t.Context(), api.RerunRequest{Step: "twice"})
+
+		require.ErrorContains(t, err, `console returned 400 Bad Request: config: selector "twice" is ambiguous: matches setup.twice and env.twice`)
+	})
+
 	t.Run("Rerun maps 404 and 409 to sentinel errors", func(t *testing.T) {
 		_, err := c.Rerun(t.Context(), api.RerunRequest{Step: "nope"})
 		require.ErrorIs(t, err, api.ErrUnknownStep)
 
 		_, err = c.Rerun(t.Context(), api.RerunRequest{Step: "busy"})
 		require.ErrorIs(t, err, api.ErrBusy)
+		var busy *api.BusyError
+		require.ErrorAs(t, err, &busy)
+		assert.Equal(t, session.ErrStepBusy.Error(), busy.Reason, "the console's reason is kept")
+	})
+
+	t.Run("Rerun reports a 409 with no reason as plain ErrBusy", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusConflict)
+		}))
+		t.Cleanup(srv.Close)
+
+		_, err := api.Dial(runstate.Addrs{ConsoleAddr: strings.TrimPrefix(srv.URL, "http://")}).Rerun(t.Context(), api.RerunRequest{Step: "x"})
+
+		require.ErrorIs(t, err, api.ErrBusy)
+		var busy *api.BusyError
+		assert.NotErrorAs(t, err, &busy)
 	})
 }
 
@@ -110,4 +145,9 @@ func TestClientErrors(t *testing.T) {
 
 		require.Error(t, err)
 	})
+}
+
+// envID is the identity of the env step name.
+func envID(name string) config.StepID {
+	return config.StepID{Scope: config.ScopeEnv, Name: name}
 }

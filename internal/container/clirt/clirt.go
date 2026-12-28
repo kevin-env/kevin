@@ -604,6 +604,14 @@ func (c Client[F]) Remove(ctx context.Context, name string) error {
 	return nil
 }
 
+// Start implements [container.Runtime] for the engine.
+func (c Client[F]) Start(ctx context.Context, id string) error {
+	if _, err := c.Output(ctx, nil, "start", id); err != nil {
+		return fmt.Errorf("%s: start %q: %w", c.dialect().Binary, id, err)
+	}
+	return nil
+}
+
 // containerExists asks the engine for the container by exact name, rather than
 // inferring absence from the wording of an error message.
 func (c Client[F]) containerExists(ctx context.Context, name string) (bool, error) {
@@ -619,6 +627,7 @@ func (c Client[F]) containerExists(ctx context.Context, name string) (bool, erro
 // missing field decodes as a zero value.
 type inspectResult struct {
 	ID    string
+	Image string
 	Name  string
 	State struct {
 		Running  bool
@@ -662,6 +671,7 @@ func (c Client[F]) Inspect(ctx context.Context, name string) (container.Containe
 func fromInspect(raw inspectResult) container.Container {
 	c := container.Container{
 		ID:       raw.ID,
+		ImageID:  raw.Image,
 		Name:     strings.TrimPrefix(raw.Name, "/"),
 		Running:  raw.State.Running,
 		Exited:   container.StatusExited(raw.State.Status),
@@ -736,6 +746,15 @@ func (c Client[F]) ExecInput(ctx context.Context, name string, stdin io.Reader, 
 		return "", fmt.Errorf("%s: exec %q: %w", c.dialect().Binary, name, err)
 	}
 	return out, nil
+}
+
+// ImageID reports the ID of a local image.
+func (c Client[F]) ImageID(ctx context.Context, image string) (string, error) {
+	out, err := c.Output(ctx, nil, "image", "inspect", "--format", "{{.Id}}", image)
+	if err != nil {
+		return "", fmt.Errorf("%s: inspect image %q: %w", c.dialect().Binary, image, err)
+	}
+	return strings.TrimSpace(out), nil
 }
 
 // Save streams an image as a tar archive - the format

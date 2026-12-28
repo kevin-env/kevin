@@ -27,6 +27,18 @@ service Plugin {
   // The stream carries log lines and progress. A final Result ends the stream.
   rpc Up(UpRequest) returns (stream Event);
 
+  // Ensure brings the step up while preserving what already exists. It takes
+  // the request that Up takes and ends the same way: the stream carries log
+  // lines and progress, and exactly one final Result ends it.
+  //
+  // Ensure reuses a compatible existing resource and refuses to replace or
+  // delete one that has drifted or that the step cannot show to be its own.
+  // The supervisor calls Ensure for persistent setup steps, and never falls
+  // back to Up for a step type that does not implement it.
+  //
+  // A step type with nothing to preserve does not implement Ensure.
+  rpc Ensure(UpRequest) returns (stream Event);
+
   // Down destroys the resources of the step.
   // The stream carries log lines and progress. But it sends no final Result.
   // A step that does not destroy anything does not implement Down.
@@ -114,6 +126,9 @@ message StepType {
 
   // Prepare is true when this step type implements Prepare.
   bool prepare = 8;
+
+  // Ensure is true when this step type implements Ensure.
+  bool ensure = 9;
 }
 
 // ToolDefinition describes one MCP tool a step type offers, callable
@@ -126,6 +141,11 @@ message ToolDefinition {
   // document. It must not declare a "step" property - the supervisor
   // injects that one itself before showing the schema to an MCP client.
   bytes input_schema = 3;
+
+  // ReadOnly is true when the tool changes nothing, so the supervisor can
+  // run it while a lifecycle operation is active. A tool that does not say
+  // so is treated as one that changes state.
+  bool read_only = 4;
 }
 
 message ConfigureRequest {
@@ -176,7 +196,8 @@ message Environment {
   Engine engine = 11;
 
   // Scope is which DAG this step belongs to. A plugin should carry it as
-  // the "kevin.scope" label alongside "kevin.project"/"kevin.urn".
+  // the "kevin.scope" label alongside "kevin.project"/"kevin.urn". It is
+  // SCOPE_UNSPECIFIED in a ConfigureRequest.
   Scope scope = 13;
 
   // RelaySocks5Addr is the host-reachable address of the relay's SOCKS5
@@ -199,8 +220,12 @@ enum Engine {
   ENGINE_PODMAN = 1;
 }
 
-// Scope is one of the two independent DAGs of an environment.
+// Scope is the lifetime of a step: setup steps persist, env steps are
+// removed when the run ends.
 enum Scope {
+  // SCOPE_UNSPECIFIED is the scope of a ConfigureRequest's environment:
+  // Configure applies to every step of the plugin, in both scopes. Every
+  // lifecycle request carries SCOPE_ENV or SCOPE_SETUP.
   SCOPE_UNSPECIFIED = 0;
   SCOPE_ENV = 1;
   SCOPE_SETUP = 2;
@@ -244,6 +269,39 @@ message UpRequest {
   // dependency's container identity directly. Only a needs-step that
   // reported any appears here.
   repeated StepContainers containers = 6;
+
+  // Ownership is what the supervisor holds for this step. It is an advisory
+  // record: what exists on the machine overrides it.
+  repeated Ownership ownership = 7;
+}
+
+// OwnershipState says how far a step got with what an Ownership entry names.
+enum OwnershipState {
+  OWNERSHIP_STATE_UNSPECIFIED = 0;
+  // OWNERSHIP_STATE_CREATING means the step is about to call its tool and
+  // does not know the outcome yet.
+  OWNERSHIP_STATE_CREATING = 1;
+  // OWNERSHIP_STATE_CREATED means the step knows the identity, or the tool
+  // returned.
+  OWNERSHIP_STATE_CREATED = 2;
+  // OWNERSHIP_STATE_ABSENT means the step confirmed that the resource does
+  // not exist. The supervisor removes the entry it holds under the key, and
+  // never records one in this state.
+  OWNERSHIP_STATE_ABSENT = 3;
+}
+
+// Ownership is one thing a step holds, such as a resource it created.
+message Ownership {
+  // Key names the thing. Only the plugin knows what it means; the supervisor
+  // only compares keys.
+  string key = 1;
+
+  // Identity is the set of immutable ids of what exists under key, such as the
+  // node ids of a cluster. Order and duplicates carry no meaning. Empty when
+  // the tool offers none or the step does not know them yet.
+  repeated string identity = 2;
+
+  OwnershipState state = 3;
 }
 
 // PrepareResponse is what a step needs before its Up runs.
@@ -254,6 +312,11 @@ message PrepareResponse {
   // failure can leave the current or previous contribution in place. Other
   // steps and global policy can also allow hosts.
   repeated string egress_allow = 1;
+
+  // OwnershipKeys are the keys the step will hold. The supervisor fails the
+  // step before Up or Ensure when another step declared or reported one of them
+  // in the same session.
+  repeated string ownership_keys = 2;
 }
 
 message DownRequest {
@@ -272,6 +335,10 @@ message DownRequest {
   // Outputs are used by other steps as inputs to chain together more complex setup operations.
   // These are passed to other steps using its Config.
   Outputs outputs = 6;
+
+  // Ownership is what the supervisor holds for this step. It is an advisory
+  // record: what exists on the machine overrides it.
+  repeated Ownership ownership = 7;
 }
 
 message Event {
@@ -279,6 +346,10 @@ message Event {
     LogLine log = 1;
     Progress progress = 2;
     Result result = 3;
+    // Ownership reports one entry while the call runs. A step sends it before
+    // it calls its tool, and again once it knows the identity or the tool
+    // returned. It sends state absent once it confirmed that there is nothing.
+    Ownership ownership = 4;
   }
 }
 
@@ -322,6 +393,10 @@ message Result {
   // Faults are the network impairments this step wants the relay to
   // apply - see NetworkFault.
   repeated NetworkFault faults = 9;
+
+  // Ownership is everything the step holds. It replaces what the supervisor
+  // held for the step.
+  repeated Ownership ownership = 10;
 }
 
 // ContainerInfo is what a plugin reports about one container it manages -
@@ -483,6 +558,10 @@ message ExportRequest {
 
   // Config is the with block of the step, in JSON form.
   bytes config = 4;
+
+  // Ownership is what the supervisor holds for this step. It is an advisory
+  // record: what exists on the machine overrides it.
+  repeated Ownership ownership = 5;
 }
 
 message ExportResponse {

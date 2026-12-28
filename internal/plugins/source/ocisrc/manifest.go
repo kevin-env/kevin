@@ -9,7 +9,6 @@ import (
 	"cuelabs.dev/go/oci/ociregistry"
 	"cuelabs.dev/go/oci/ociregistry/ociref"
 	digest "github.com/opencontainers/go-digest"
-	specs "github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/kevin-env/kevin/internal/plugins/pkg"
@@ -87,9 +86,9 @@ func createManifest(ctx context.Context, reg ociregistry.Interface, dest ociref.
 		manifests = append(manifests, desc)
 	}
 	idx := ocispec.Index{
-		Versioned: specs.Versioned{SchemaVersion: 2},
-		MediaType: ocispec.MediaTypeImageIndex,
-		Manifests: manifests,
+		SchemaVersion: 2,
+		MediaType:     ocispec.MediaTypeImageIndex,
+		Manifests:     manifests,
 	}
 	data, err := json.Marshal(idx)
 	if err != nil {

@@ -56,5 +56,5 @@ up: command: [
 
 ## Behavior
 
-- Supports export: `stdout`, for a `setup.<step>` need or a command. Export returns the output of the last `up` and does not run the command again. It fails if `up` has not run.
-- When you rerun a step that this step needs, kevin does not rerun this step, because the command might not be safe to run twice.
+- Supports export: `stdout`, for a command, the MCP `export_step` tool, or `kevin teardown`. Export returns the output of the last `up` and does not run the command again. It fails if `up` has not run.
+- A cascading rerun selects this step if it has no current result. It does not select this step when it has a current result.

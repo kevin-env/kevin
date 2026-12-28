@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/run/api"
 	"github.com/kevin-env/kevin/internal/run/session"
 )
@@ -21,8 +22,8 @@ func TestStatus(t *testing.T) {
 		store := session.NewStore()
 		s := New(Config{Project: "demo", Network: "kevin-demo", Store: store})
 		store.SetProxyAddr("127.0.0.1:8080")
-		store.AddStep(session.Step{Name: "web", Label: "Web", Kind: "resource", Provider: "builtin"})
-		store.SetStep("web", session.Ready, "")
+		store.AddStep(session.Step{Scope: config.ScopeEnv, Name: "web", Label: "Web", Kind: "resource", Provider: "builtin"})
+		store.SetStep(envID("web"), session.Ready, "")
 
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/api/status", nil))
@@ -73,14 +74,20 @@ func TestAPIRerun(t *testing.T) {
 		var got api.RerunRequest
 		s := withRerun(func(_ context.Context, req api.RerunRequest) (api.RerunResult, error) {
 			got = req
-			return api.RerunResult{Step: req.Step, Failed: true, Changed: []api.StepSummary{{Name: "web", State: "failed"}}}, nil
+			return api.RerunResult{Scope: config.ScopeEnv, Step: req.Step, Failed: true, Changed: []api.StepSummary{{Scope: "env", Name: "web", State: "failed"}}}, nil
 		})
 
 		rec := post(s, `{"step":"web","cascade":true}`)
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, api.RerunRequest{Step: "web", Cascade: true}, got)
-		assert.JSONEq(t, `{"step":"web","failed":true,"changed":[{"name":"web","state":"failed","idempotent":false}]}`, rec.Body.String())
+		assert.JSONEq(t, `{"scope":"env","step":"web","failed":true,"changed":[{"scope":"env","name":"web","state":"failed","idempotent":false}]}`, rec.Body.String())
+	})
+
+	t.Run("rejects a scope that is neither setup nor env", func(t *testing.T) {
+		s := withRerun(func(context.Context, api.RerunRequest) (api.RerunResult, error) { return api.RerunResult{}, nil })
+
+		assert.Equal(t, http.StatusBadRequest, post(s, `{"scope":"db","step":"web"}`).Code)
 	})
 
 	t.Run("maps a step that did not start to a status", func(t *testing.T) {
@@ -91,6 +98,8 @@ func TestAPIRerun(t *testing.T) {
 		}{
 			{name: "shutting down", err: session.ErrShuttingDown, want: http.StatusServiceUnavailable},
 			{name: "busy", err: session.ErrStepBusy, want: http.StatusConflict},
+			{name: "missing dependency", err: session.ErrMissingDependency, want: http.StatusConflict},
+			{name: "name in both scopes", err: config.ErrAmbiguousSelector, want: http.StatusBadRequest},
 			{name: "unknown", err: session.ErrUnknownStep, want: http.StatusNotFound},
 			{name: "anything else", err: errors.New("boom"), want: http.StatusInternalServerError},
 		}

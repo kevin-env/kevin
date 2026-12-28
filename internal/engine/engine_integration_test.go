@@ -66,8 +66,9 @@ env: a: {uses: "echo:echo", with: {message: "A", secret: "wire-secret", details:
 		ctx, cancel := context.WithCancel(t.Context())
 		w := &watcher{}
 		done := make(chan error, 1)
+		opts := protocolOptions(t, Options{Dir: dir, Mode: RunEnvironment, Events: w, Vars: []string{"greeting=hello"}})
 		go func() {
-			done <- runProtocol(t, ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w, Vars: []string{"greeting=hello"}})
+			done <- Run(ctx, opts)
 		}()
 		t.Cleanup(func() { cancel(); assert.NoError(t, <-done) })
 		waitForCount(t, w, "a                ready", 1, time.Minute)
@@ -105,10 +106,16 @@ env: {
 		assert.Contains(t, out, fmt.Sprintf("%-16s %s", "ok", "ready"),
 			"the echo step type must come up in the same run as the fail step type")
 	})
+	t.Run("a step whose Up failed is removed, and the run still reports the failure", func(t *testing.T) {
+		dir := protocolProject(t, `env: a: {uses: "echo:echo", with: fail: true}`)
+		w, err := runProtocolUntil(t, dir, fmt.Sprintf("%-16s %s", "a", "failed:"))
+		require.Error(t, err)
+		assert.Contains(t, w.String(), fmt.Sprintf("%-16s %s", "a", "removed"))
+	})
 	t.Run("NoWait leaves a populated scope", func(t *testing.T) {
 		dir := protocolProject(t, `env: a: uses: "echo:echo"`)
 		w := &watcher{}
-		require.NoError(t, runProtocol(t, t.Context(), Options{Dir: dir, Scope: config.ScopeEnv, NoWait: true, Events: w}))
+		require.NoError(t, runProtocol(t, t.Context(), Options{Dir: dir, Mode: RunEnvironment, NoWait: true, Events: w}))
 		assert.Contains(t, w.String(), "a                ready")
 		assert.NotContains(t, w.String(), "removed")
 	})
@@ -118,7 +125,7 @@ env: api: uses: "echo:echo"`)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		w := &watcher{until: "trust            ready", cancel: cancel}
-		require.NoError(t, runProtocol(t, ctx, Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, Events: w}))
+		require.NoError(t, runProtocol(t, ctx, Options{Dir: dir, Mode: RunSetup, Keep: true, Events: w}))
 		assert.Contains(t, w.String(), "trust            ready")
 		assert.NotContains(t, w.String(), "api              up")
 		assert.NotContains(t, w.String(), "removed")
@@ -156,12 +163,12 @@ env: {
 }
 
 // TestRunCrossScopeNeeds covers an env step's needs naming a setup-scope
-// step via the "setup.<name>" prefix, resolved through Export rather than
-// Up - and each way that resolution can fail.
+// step via the "setup.<name>" prefix: kevin run brings the setup step up in
+// the same walk and hands its result on, with no Export call.
 func TestRunCrossScopeNeeds(t *testing.T) {
-	t.Run("delivers setup exports to Up", func(t *testing.T) {
+	t.Run("delivers the setup result to Up", func(t *testing.T) {
 		dir := protocolProject(t, `
-setup: cluster: {uses: "echo:echo", with: {export: {greeting: "from-setup", password: "hunter2"}, export_sensitive: ["password"]}}
+setup: cluster: {uses: "echo:echo", with: outputs: greeting: "from-setup"}
 env: app: {uses: "echo:echo", needs: ["setup.cluster"]}
 `)
 		_, err := runProtocolUntil(t, dir, fmt.Sprintf("%-16s %s", "app", "ready"))
@@ -169,13 +176,12 @@ env: app: {uses: "echo:echo", needs: ["setup.cluster"]}
 
 		logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
 		require.NoError(t, err)
-		assert.Contains(t, string(logs), "saw setup.cluster: map[export_calls:1 greeting:from-setup password:[REDACTED]]")
-		assert.NotContains(t, string(logs), "hunter2")
+		assert.Contains(t, string(logs), "saw setup.cluster: map[greeting:from-setup step:cluster]")
 	})
 
-	t.Run("renders a setup step's own with block before exporting it", func(t *testing.T) {
+	t.Run("renders a setup step's own with block before its result reaches env", func(t *testing.T) {
 		dir := protocolProject(t, `
-setup: cluster: {uses: "echo:echo", with: export: cert: "${project.root_cert}"}
+setup: cluster: {uses: "echo:echo", with: outputs: cert: "${project.root_cert}"}
 env:   app:     {uses: "echo:echo", needs: ["setup.cluster"], with: message: "${setup.cluster.out.cert}"}
 `)
 		w, err := runProtocolUntil(t, dir, fmt.Sprintf("%-16s %s", "app", "ready"))
@@ -185,46 +191,40 @@ env:   app:     {uses: "echo:echo", needs: ["setup.cluster"], with: message: "${
 		logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
 		require.NoError(t, err)
 		assert.Contains(t, string(logs), "root.crt",
-			"the setup step's own with block must be rendered before Export sees it, not sent as the literal ${project.root_cert} template")
+			"the setup step's with block must be rendered, not sent as the literal ${project.root_cert} template")
 	})
 
-	t.Run("memoizes Export across concurrent consumers of the same setup step", func(t *testing.T) {
+	t.Run("never calls Export, for Up or for Down", func(t *testing.T) {
 		dir := protocolProject(t, `
-setup: cluster: {uses: "echo:echo", with: export: greeting: "from-setup"}
+setup: cluster: {uses: "echo:echo", with: {outputs: greeting: "from-ensure", export: greeting: "from-export"}}
 env: {
-	app1: {uses: "echo:echo", needs: ["setup.cluster"], with: message: "calls=${setup.cluster.out.export_calls}"}
-	app2: {uses: "echo:echo", needs: ["setup.cluster"], with: message: "calls=${setup.cluster.out.export_calls}"}
+	app1: {uses: "echo:echo", needs: ["setup.cluster"], with: message: "app1 ${setup.cluster.out.greeting}"}
+	app2: {uses: "echo:echo", needs: ["setup.cluster"], with: message: "app2 ${setup.cluster.out.greeting}"}
 	join: {uses: "echo:echo", needs: ["app1", "app2"]}
 }
 `)
 		w, err := runProtocolUntil(t, dir, fmt.Sprintf("%-16s %s", "join", "ready"))
 		require.NoError(t, err)
-		assert.Contains(t, w.String(), fmt.Sprintf("%-16s %s", "join", "ready"))
+		assert.Contains(t, w.String(), fmt.Sprintf("%-16s %s", "app1", "removed"))
+		assert.NotContains(t, w.String(), fmt.Sprintf("%-16s %s", "cluster", "removed"), "a run keeps its setup steps")
 
 		logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
 		require.NoError(t, err)
 		out := string(logs)
-		// Up's two concurrent consumers share one call ("calls=1", seen
-		// twice); Down re-renders the same with block and, being a
-		// separate, later, non-concurrent phase, correctly triggers a
-		// fresh one ("calls=2", also seen twice, once per consumer) -
-		// singleflight dedupes concurrent callers, it does not cache
-		// across the whole run the way the previous sync.OnceValues did
-		// (that caching is what let a canceled request permanently poison
-		// a later, unrelated call - see TestExportCrossScopeStepRetriesAfterFailure).
-		assert.Equal(t, 2, strings.Count(out, "calls=1"), "up's two consumers must share one Export call")
-		assert.Equal(t, 2, strings.Count(out, "calls=2"), "down's two consumers must share their own one Export call")
-		assert.NotContains(t, out, "calls=3", "no more than one Export call per phase")
+		// Each consumer logs its message once in Up and once in Down.
+		assert.Equal(t, 2, strings.Count(out, "app1 from-ensure"))
+		assert.Equal(t, 2, strings.Count(out, "app2 from-ensure"))
+		assert.NotContains(t, out, "from-export")
 	})
 
-	t.Run("a setup step with no Exporter fails", func(t *testing.T) {
+	t.Run("a setup step type without Ensure fails before anything runs", func(t *testing.T) {
 		dir := protocolProject(t, `
 setup: cluster: {uses: "echo:probe"}
 env:   app:     {uses: "echo:echo", needs: ["setup.cluster"]}
 `)
 		w, err := runProtocolUntil(t, dir, fmt.Sprintf("%-16s %s", "app", "failed:"))
-		require.Error(t, err)
-		assert.Contains(t, w.String(), "does not implement export")
+		require.ErrorContains(t, err, "does not support Ensure")
+		assert.NotContains(t, w.String(), "app              up")
 	})
 }
 
@@ -242,7 +242,7 @@ project: "`+name+`"
 setup: cluster: {uses: "echo:echo"}
 `)
 
-	require.NoError(t, Run(t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
+	require.NoError(t, Run(t.Context(), Options{Dir: dir, Mode: RunSetup, Keep: true, NoWait: true}))
 
 	_, err := dockerClient.Inspect(t.Context(), "kevin-"+name+"-relay")
 	require.NoError(t, err, "kevin setup's relay must survive once the setup process exits")
@@ -268,7 +268,7 @@ setup: {
 `)
 	t.Cleanup(func() { assert.NoError(t, Teardown(context.WithoutCancel(t.Context()), Options{Dir: dir})) })
 
-	require.NoError(t, Run(t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
+	require.NoError(t, Run(t.Context(), Options{Dir: dir, Mode: RunSetup, Keep: true, NoWait: true}))
 	for _, stepName := range []string{"web", "probe"} {
 		names, err := dockerClient.ListByLabel(t.Context(), container.LabelURN, container.URNLabel(name, config.ScopeSetup.String(), stepName))
 		require.NoError(t, err)
@@ -293,7 +293,7 @@ setup: {
 	app:     {uses: "echo:echo", needs: ["cluster"], with: message: "${needs.cluster.out.greeting}"}
 }
 `)
-	require.NoError(t, runProtocol(t, t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
+	require.NoError(t, runProtocol(t, t.Context(), Options{Dir: dir, Mode: RunSetup, Keep: true, NoWait: true}))
 	require.NoError(t, Teardown(t.Context(), Options{Dir: dir, Runtime: localRuntime{}}))
 
 	logs, err := os.ReadFile(filepath.Join(dir, statedir.WorkspaceDir, statedir.LogsFile))
@@ -302,10 +302,10 @@ setup: {
 		"app's Down must render needs.cluster.out.greeting, not fail or see it empty")
 }
 
-// TestTeardownAfterFailedSetup proves Teardown still removes what exists when
-// a setup step's Up failed and a dependent's with block reads an output that
-// step never produced: the dependent is skipped, not a template error, and
-// the independent steps are still removed.
+// TestTeardownAfterFailedSetup proves Teardown still removes what it can when
+// a setup step failed and a dependent's with block reads an output that step
+// never produced: the dependent fails with the cause of the missing output, the
+// step it needs is kept, and the independent steps are still removed.
 func TestTeardownAfterFailedSetup(t *testing.T) {
 	dir := protocolProject(t, `
 setup: {
@@ -314,11 +314,12 @@ setup: {
 	other:   {uses: "echo:echo", with: message: "other"}
 }
 `)
-	require.Error(t, runProtocol(t, t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
+	require.Error(t, runProtocol(t, t.Context(), Options{Dir: dir, Mode: RunSetup, Keep: true, NoWait: true}))
 
 	w := &watcher{}
-	require.ErrorContains(t, Teardown(t.Context(), Options{Dir: dir, Runtime: localRuntime{}, Events: w}), "teardown skipped steps: seed")
-	assert.Contains(t, w.String(), "skipped: no outputs from cluster:")
+	require.ErrorContains(t, Teardown(t.Context(), Options{Dir: dir, Runtime: localRuntime{}, Events: w}), "no outputs from cluster")
+	assert.Contains(t, w.String(), "seed             teardown failed:")
+	assert.NotContains(t, w.String(), "cluster          removed")
 	assert.Contains(t, w.String(), "other            removed")
 }
 
@@ -333,7 +334,7 @@ setup: {
 	c: {uses: "echo:echo", needs: ["b"], with: message: "${needs.b.out.y}"}
 }
 `)
-	require.NoError(t, runProtocol(t, t.Context(), Options{Dir: dir, Scope: config.ScopeSetup, Keep: true, NoWait: true}))
+	require.NoError(t, runProtocol(t, t.Context(), Options{Dir: dir, Mode: RunSetup, Keep: true, NoWait: true}))
 
 	w := &watcher{}
 	require.NoError(t, Teardown(t.Context(), Options{Dir: dir, Runtime: localRuntime{}, Events: w}))
@@ -395,13 +396,13 @@ env: {
 	consoleURL := "http://" + consoleAddr
 
 	page := getPage(t, client, consoleURL)
-	assert.Contains(t, page, `id="step-next"`)
+	assert.Contains(t, page, `id="step-env.next"`)
 	assert.Contains(t, page, "state-skipped", "a dependent of a failed step must show as skipped")
 
-	postRerun(t, client, consoleURL, "a", false)
+	postRerun(t, client, consoleURL, "env.a", false)
 	waitForCount(t, w, "a                ready", 2, 5*time.Second)
 
-	postRerun(t, client, consoleURL, "boom", true)
+	postRerun(t, client, consoleURL, "env.boom", true)
 	waitForCount(t, w, "boom             failed:", 2, 5*time.Second)
 	assert.NotContains(t, w.String(), "next             up", "next must never actually run")
 
@@ -474,7 +475,7 @@ env: {}
 	w := &watcher{}
 	require.NoError(t, Run(ctx, Options{
 		Dir:           dir,
-		Scope:         config.ScopeEnv,
+		Mode:          RunEnvironment,
 		Events:        w,
 		OnEnvironment: func(step.Env) { cancel() },
 	}))
@@ -600,7 +601,7 @@ env: a: {uses: "echo:echo", with: nonsense: true}
 		w := &watcher{}
 		err := Run(t.Context(), Options{
 			Dir:    dir,
-			Scope:  config.ScopeEnv,
+			Mode:   RunEnvironment,
 			Events: w,
 		})
 		require.ErrorIs(t, err, config.ErrInvalid)

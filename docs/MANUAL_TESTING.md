@@ -230,3 +230,90 @@ Each item could be a test but is not one yet. Delete an item when a test covers 
 - [ ] With `examples/web` up, the console marks `web_route` removed after
       `Ctrl-C`, even though `builtin:route` has no `Down` RPC and prints no
       `removed` line.
+
+### Persistent setup
+
+`examples/setup-env` runs one `setup` step and one `env` step as one graph.
+
+```sh
+kevin -C examples/setup-env run
+```
+
+- [ ] The run reaches `app ready`, and `app`'s log line shows the DSN that
+      `setup.db` reports.
+- [ ] `Ctrl-C` removes `app` and leaves `setup.db`. `kevin -C examples/setup-env
+      status` shows `setup.db` ready, and a second `run` brings `app` up again
+      without removing `setup.db`. The echo step has no reuse path, so its
+      message prints again.
+- [ ] `kevin -C examples/setup-env teardown` removes `setup.db`, and a second
+      `teardown` is a no-op that exits 0.
+
+A project where a `setup` step and an `env` step share a name:
+
+- [ ] `kevin status` and `kevin rerun` print `setup.<name>` and `env.<name>`.
+- [ ] A bare name that exists in both scopes is refused as ambiguous, and
+      `setup.<name>` or `env.<name>` is accepted.
+- [ ] In the console, long step names wrap, the graph boxes keep their width,
+      and the list resizes and keeps its width across a reload.
+- [ ] A `with` field the plugin marks `@sensitive()` is masked in the Inputs tab,
+      and a sensitive output is masked in Outputs.
+- [ ] A second rerun, started while one is running, is refused. The message
+      reads `<scope>.<name>: session: step is already running`, naming the
+      step that is busy, or `...: another rerun is running` when a rerun is
+      in progress.
+
+### Persistent Kubernetes clusters and releases
+
+Run each check once for every driver: `kind`, `k3d` and `minikube`. Use a project
+with a `setup` cluster (`builtin:kubernetes`) and a `setup` release
+(`builtin:helm` with `needs: ["cluster"]`), such as the chart in
+`examples/kind/charts/hello`. The `k3d` and `minikube` drivers need those
+binaries on `PATH`. Set `KEVIN_RELAY_IMAGE` first, as above.
+
+- [ ] `kevin setup` creates the cluster and release. Two more `setup` or `run`
+      calls reuse the same node containers and print `reusing cluster <name>`, with no
+      `creating` line.
+- [ ] Adding a worker to the `with` block makes `setup` print `replacing
+      cluster <name>: its settings changed` and create the cluster again with
+      the new nodes.
+- [ ] Moving `.kevin/ownership.json` aside and running again prints `replacing
+      cluster <name>: kevin has no record of creating it` and writes the record
+      again. Do this with and without `name:` in the `with` block.
+- [ ] Stop a node container by hand. `setup` replaces the cluster and prints
+      `it has stopped nodes`.
+- [ ] Remove a node container of a multi-node cluster by hand. `setup`
+      replaces the cluster and prints `it has 1 node(s) and the settings
+      declare 2`, with your own counts.
+- [ ] A cluster you made by hand, named by `name:` in the `with` block, is
+      replaced by `setup` and by `run`, and removed by `teardown`.
+- [ ] A helm release you installed by hand with the release name of the step is
+      upgraded by `setup`, and uninstalled by `teardown`. A
+      release of the same name in another namespace is untouched.
+- [ ] `kevin teardown` removes the release and the cluster, and a second
+      `teardown` exits 0. No cluster, node container or `kevin-<project>`
+      network is left (`kind get clusters`, `k3d cluster list`,
+      `minikube profile list`, `docker ps -a`, `docker network ls`).
+
+Persistent containers (`builtin:container` in `setup`):
+
+- [ ] Two `setup` calls reuse the container and print `reusing <name>`. Stop
+      it by hand and run `setup`: the same container starts again.
+- [ ] Change `cmd` or `env` in the `with` block: `setup` prints `replacing
+      <name>: its settings changed` and creates a new container.
+- [ ] Re-tag the image of a `with.image` step to another image: `setup` prints
+      `replacing <name>: its image changed`.
+- [ ] A container you started by hand under the generated name is replaced by
+      `setup` and by `run` (`replacing <name>: kevin did not create it`), and
+      removed by `teardown`.
+- [ ] Remove the image by hand (`docker rmi`) and run `setup`: it prints
+      `replacing <name>: its image is not available` and creates the
+      container again.
+
+Teardown after a failure:
+
+- [ ] Run `kevin setup` and send `kill -9` to the process once the node
+      container appears. `kevin teardown` exits 0 and leaves nothing behind.
+      Repeat with the kill earlier, before the node container exists.
+- [ ] Run `kevin setup`, then remove the node container by hand
+      (`docker rm -f`). `kevin teardown` exits 0 although the kubeconfig file is
+      still on disk.

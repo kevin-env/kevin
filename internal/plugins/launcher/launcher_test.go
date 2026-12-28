@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -93,6 +95,19 @@ func TestLaunch(t *testing.T) {
 		_, err = client.Info(t.Context())
 		require.NoError(t, err)
 	})
+}
+
+func TestLaunchRefusesAnOldProtocol(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "old-protocol-plugin")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./testdata/oldprotocol")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	_, err = Launch(t.Context(), "old", Spec{Cmd: bin, Dir: t.TempDir()})
+
+	require.ErrorContains(t, err, `connect to plugin "old"`)
+	require.ErrorContains(t, err, "incompatible API version")
+	require.ErrorContains(t, err, "Plugin version: 2")
 }
 
 func TestInfo(t *testing.T) {
@@ -197,9 +212,12 @@ func TestConfigure(t *testing.T) {
 
 // recordEvents is a step.Events that keeps what it is given.
 type recordEvents struct {
-	logs     []string
-	progress []string
+	logs      []string
+	progress  []string
+	ownership []step.Ownership
 }
+
+func (e *recordEvents) Ownership(entry step.Ownership) { e.ownership = append(e.ownership, entry) }
 
 func (e *recordEvents) Log(_, text string, _ time.Time) { e.logs = append(e.logs, text) }
 
@@ -262,7 +280,23 @@ func TestPrepare(t *testing.T) {
 			Containers: []step.StepContainers{{Step: "registry", Containers: []step.Container{{ID: "container-id"}}}},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, step.PrepareResult{EgressAllow: []string{"registry.example", "dependency.example"}}, result)
+		assert.Equal(t, step.PrepareResult{
+			EgressAllow:   []string{"registry.example", "dependency.example"},
+			OwnershipKeys: []string{"fixture:cluster"},
+		}, result)
+
+		held := step.Ownership{Key: "fixture:cluster", Identity: []string{"node-1", "node-2"}, State: step.OwnershipStateCreated}
+		creating := step.Ownership{Key: "fixture:cluster", State: step.OwnershipStateCreating}
+
+		var events recordEvents
+		up, err := client.Up(t.Context(), step.UpRequest{Step: "cluster", Type: "prepared", Ownership: []step.Ownership{held}}, &events)
+		require.NoError(t, err)
+		assert.Equal(t, []step.Ownership{creating, held}, events.ownership)
+		assert.Equal(t, []step.Ownership{held}, up.Ownership)
+
+		events = recordEvents{}
+		require.NoError(t, client.Down(t.Context(), step.DownRequest{Step: "cluster", Type: "prepared", Ownership: []step.Ownership{creating, held}}, &events))
+		assert.Equal(t, []step.Ownership{creating, held}, events.ownership)
 	})
 
 	t.Run("returns the egress hosts and sends the Up request", func(t *testing.T) {
@@ -496,4 +530,164 @@ func TestInfoStep(t *testing.T) {
 		assert.False(t, ok)
 		assert.Equal(t, StepInfo{}, st)
 	})
+}
+
+// streamAPI is a plugin client whose Up and Ensure streams replay events and
+// then end with err. openErr fails the call before a stream exists.
+type streamAPI struct {
+	pb.PluginClient
+
+	events  []*pb.Event
+	err     error
+	openErr error
+	called  string
+}
+
+func (a *streamAPI) open(op string) (grpc.ServerStreamingClient[pb.Event], error) {
+	a.called = op
+	if a.openErr != nil {
+		return nil, a.openErr
+	}
+	return &replayStream{events: a.events, err: a.err}, nil
+}
+
+func (a *streamAPI) Up(context.Context, *pb.UpRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.Event], error) {
+	return a.open("Up")
+}
+
+func (a *streamAPI) Ensure(context.Context, *pb.UpRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.Event], error) {
+	return a.open("Ensure")
+}
+
+type replayStream struct {
+	grpc.ClientStream
+
+	events []*pb.Event
+	err    error
+}
+
+func (s *replayStream) Recv() (*pb.Event, error) {
+	if len(s.events) == 0 {
+		if s.err != nil {
+			return nil, s.err
+		}
+		return nil, io.EOF
+	}
+	e := s.events[0]
+	s.events = s.events[1:]
+	return e, nil
+}
+
+func resultEvent(key string) *pb.Event {
+	return &pb.Event{Event: &pb.Event_Result{Result: &pb.Result{Outputs: &pb.Outputs{Values: map[string]*pb.Value{
+		key: {Kind: &pb.Value_StringValue{StringValue: key}},
+	}}}}}
+}
+
+func (a *streamAPI) Down(context.Context, *pb.DownRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.Event], error) {
+	return a.open("Down")
+}
+
+func ownershipEvent(key string, state pb.OwnershipState) *pb.Event {
+	return &pb.Event{Event: &pb.Event_Ownership{Ownership: &pb.Ownership{Key: key, State: state}}}
+}
+
+func TestOwnershipEvents(t *testing.T) {
+	events := []*pb.Event{
+		ownershipEvent("a", pb.OwnershipState_OWNERSHIP_STATE_CREATING),
+		ownershipEvent("a", pb.OwnershipState_OWNERSHIP_STATE_CREATED),
+		ownershipEvent("a", pb.OwnershipState_OWNERSHIP_STATE_ABSENT),
+	}
+	want := []step.Ownership{
+		{Key: "a", State: step.OwnershipStateCreating},
+		{Key: "a", State: step.OwnershipStateCreated},
+		{Key: "a", State: step.OwnershipStateAbsent},
+	}
+
+	for _, op := range []string{"Up", "Ensure"} {
+		t.Run(op+" dispatches entries before the result", func(t *testing.T) {
+			c := &Client{name: "demo", api: &streamAPI{events: append(slices.Clone(events), resultEvent("a"))}}
+			call := c.Up
+			if op == "Ensure" {
+				call = c.Ensure
+			}
+			var got recordEvents
+
+			_, err := call(t.Context(), step.UpRequest{Step: "db"}, &got)
+
+			require.NoError(t, err)
+			assert.Equal(t, want, got.ownership)
+		})
+	}
+
+	t.Run("a failed Up has already dispatched its entries", func(t *testing.T) {
+		c := &Client{name: "demo", api: &streamAPI{events: slices.Clone(events), err: status.Error(codes.Unavailable, "gone")}}
+		var got recordEvents
+
+		_, err := c.Up(t.Context(), step.UpRequest{Step: "db"}, &got)
+
+		var mutErr *MutationError
+		require.ErrorAs(t, err, &mutErr)
+		assert.Equal(t, want, got.ownership)
+	})
+
+	t.Run("Down dispatches entries", func(t *testing.T) {
+		c := &Client{name: "demo", api: &streamAPI{events: slices.Clone(events)}}
+		var got recordEvents
+
+		require.NoError(t, c.Down(t.Context(), step.DownRequest{Step: "db"}, &got))
+
+		assert.Equal(t, want, got.ownership)
+	})
+}
+
+func TestEnsureAndUpOutcomes(t *testing.T) {
+	tests := []struct {
+		name  string
+		api   streamAPI
+		cause error
+	}{
+		{name: "one result and a clean end succeeds"},
+		{name: "a missing result is unknown", api: streamAPI{events: []*pb.Event{}}, cause: ErrNoResult},
+		{name: "a second result is unknown", api: streamAPI{events: []*pb.Event{resultEvent("a"), resultEvent("b")}}, cause: ErrDuplicateResult},
+		{
+			name: "a transport error after the result is unknown",
+			api:  streamAPI{events: []*pb.Event{resultEvent("a")}, err: status.Error(codes.Unknown, "late")},
+		},
+		{name: "a handler error has no completion proof", api: streamAPI{err: status.Error(codes.Unknown, "boom")}},
+		{name: "a lost transport is unknown", api: streamAPI{err: status.Error(codes.Unavailable, "gone")}, cause: ErrCrashed},
+		{name: "a canceled call is unknown", api: streamAPI{err: status.Error(codes.Canceled, "canceled")}},
+		{name: "an unimplemented status is unknown", api: streamAPI{openErr: status.Error(codes.Unimplemented, "no")}},
+		{name: "a failed open of another kind is unknown", api: streamAPI{openErr: errors.New("dial")}},
+	}
+	for _, op := range []string{"Up", "Ensure"} {
+		for _, tt := range tests {
+			t.Run(op+" "+tt.name, func(t *testing.T) {
+				api := tt.api
+				if tt.name == "one result and a clean end succeeds" {
+					api.events = []*pb.Event{resultEvent("a")}
+				}
+				c := &Client{name: "demo", api: &api}
+				call := c.Up
+				if op == "Ensure" {
+					call = c.Ensure
+				}
+
+				res, err := call(t.Context(), step.UpRequest{Step: "db"}, &recordEvents{})
+
+				assert.Equal(t, op, api.called)
+				if tt.name == "one result and a clean end succeeds" {
+					require.NoError(t, err)
+					assert.Contains(t, res.Outputs, "a")
+					return
+				}
+				var mutErr *MutationError
+				require.ErrorAs(t, err, &mutErr)
+				assert.Equal(t, op, mutErr.Op)
+				if tt.cause != nil {
+					require.ErrorIs(t, err, tt.cause)
+				}
+			})
+		}
+	}
 }

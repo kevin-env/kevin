@@ -7,11 +7,13 @@ package kubectl
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"path/filepath"
 
 	"github.com/kevin-env/kevin/internal/command"
 	kubectlcmd "github.com/kevin-env/kevin/internal/command/kubectl"
+	"github.com/kevin-env/kevin/internal/plugins/builtin/kubeconfig"
 	"github.com/kevin-env/kevin/plugin"
 )
 
@@ -63,6 +65,22 @@ func (Step) Idempotent() bool { return true }
 
 // Up applies the manifest.
 func (s Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
+	return s.apply(ctx, cfg, req, out)
+}
+
+// Step must keep satisfying plugin.TypedEnsurer.
+var _ plugin.TypedEnsurer[config] = Step{}
+
+// Ensure applies the manifest the way Up does, for a persistent step. The
+// declared manifests are the desired state: kubectl apply creates what is
+// missing and reconciles the rest, and Ensure adds no replacement, deletion,
+// or replay of its own.
+func (s Step) Ensure(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
+	return s.apply(ctx, cfg, req, out)
+}
+
+// apply runs kubectl apply for cfg and returns the step's outputs.
+func (s Step) apply(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
 	if err := validateSource(cfg); err != nil {
 		return nil, err
 	}
@@ -81,23 +99,48 @@ func (s Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plu
 	}
 	out.Log("stdout", "applied")
 
-	return &plugin.Result{
-		Outputs: plugin.StringMap(map[string]string{
-			"kubeconfig": cfg.Kubeconfig,
-			"context":    cfg.Context,
-			"namespace":  cfg.Namespace,
-		}),
-	}, nil
+	return &plugin.Result{Outputs: outputs(cfg)}, nil
+}
+
+// Step must keep satisfying plugin.TypedExporter.
+var _ plugin.TypedExporter[config] = Step{}
+
+// Export reports the outputs Up and Ensure publish. They all come from the
+// with block, so Export neither contacts the cluster nor runs kubectl: it
+// does not show that the manifests were applied or that the cluster is
+// reachable. Like Up, it returns [ErrSource] for a with block that does not set
+// exactly one source.
+func (Step) Export(_ context.Context, cfg config, _ *plugin.ExportRequest) (*plugin.ExportResult, error) {
+	if err := validateSource(cfg); err != nil {
+		return nil, err
+	}
+	return &plugin.ExportResult{Out: outputs(cfg)}, nil
+}
+
+// outputs is what a step publishes for cfg.
+func outputs(cfg config) map[string]plugin.Value {
+	return plugin.StringMap(map[string]string{
+		"kubeconfig": cfg.Kubeconfig,
+		"context":    cfg.Context,
+		"namespace":  cfg.Namespace,
+	})
 }
 
 // Down deletes what Up applied. If the step's with block sets keep, Down
-// does nothing and the resources stay in place.
+// does nothing and the resources stay in place. A kubeconfig that kevin wrote
+// for a cluster, and that is gone or whose cluster does not answer, means the
+// resources went with the cluster, so Down has nothing to delete.
 func (s Step) Down(ctx context.Context, cfg config, req *plugin.DownRequest, out plugin.Emitter) error {
 	if err := validateSource(cfg); err != nil {
 		return err
 	}
 	if cfg.Keep {
 		out.Log("stdout", "keeping "+applyLabel(cfg))
+		return nil
+	}
+
+	if kubeconfig.Missing(req.Env.Workspace, cfg.Kubeconfig) {
+		out.Log("stdout", applyLabel(cfg)+" already gone: its cluster has no kubeconfig")
 		return nil
 	}
 
@@ -110,6 +153,10 @@ func (s Step) Down(ctx context.Context, cfg config, req *plugin.DownRequest, out
 		Path:       resolvePath(cfg.Path, req.Env.ProjectDir),
 		Kustomize:  resolvePath(cfg.Kustomize, req.Env.ProjectDir),
 	}); err != nil {
+		if errors.Is(err, kubectlcmd.ErrClusterUnreachable) && kubeconfig.IsCluster(req.Env.Workspace, cfg.Kubeconfig) {
+			out.Log("stdout", applyLabel(cfg)+" already gone: its cluster does not answer")
+			return nil
+		}
 		return fmt.Errorf("kubectl: %w", err)
 	}
 	out.Log("stdout", "deleted")

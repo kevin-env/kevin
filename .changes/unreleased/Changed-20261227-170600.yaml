@@ -1,0 +1,3 @@
+kind: Changed
+body: 'Teardown keeps the steps that a step it could not remove depends on, and still removes steps on other branches. When a step fails or is skipped, it leaves the relay in place and skips orphan cleanup. It removes a step with the inputs that step last ran with, removes a step group whose outputs do not use an unreadable member, and reports an error when it is canceled before it reaches a step. Before, it removed those steps anyway, could remove the wrong resource after a rerun, and could report success with steps left in place.'
+time: 2026-12-27T17:06:00-05:00

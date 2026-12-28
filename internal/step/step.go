@@ -85,28 +85,58 @@ type UpRequest struct {
 	Config     []byte
 	Deps       map[string]output.Map
 	Containers []StepContainers
+	Ownership  []Ownership
 }
+
+// Ownership is one thing a step holds. Key is opaque outside its plugin.
+type Ownership struct {
+	Key string
+	// Identity is the set of immutable ids of what exists under Key, or nil.
+	Identity []string
+	State    OwnershipState
+}
+
+// OwnershipState is how far a step got with what an [Ownership] names.
+type OwnershipState uint8
+
+// Ownership states.
+const (
+	// OwnershipStateUnspecified is the zero value: no state was reported.
+	OwnershipStateUnspecified OwnershipState = iota
+	// OwnershipStateCreating means the outcome of the tool call is not known.
+	OwnershipStateCreating
+	// OwnershipStateCreated means the identity is known, or the tool
+	// returned.
+	OwnershipStateCreated
+	// OwnershipStateAbsent means the resource is confirmed not to exist. It
+	// removes an entry, and is never held in one.
+	OwnershipStateAbsent
+)
 
 // PrepareResult is what a step needs before its Up runs.
 type PrepareResult struct {
 	EgressAllow []string
+	// OwnershipKeys are the keys the step will hold.
+	OwnershipKeys []string
 }
 
 // DownRequest asks a plugin to remove one step.
 type DownRequest struct {
-	Step    string
-	Type    string
-	Env     Env
-	Config  []byte
-	Outputs output.Map
+	Step      string
+	Type      string
+	Env       Env
+	Config    []byte
+	Outputs   output.Map
+	Ownership []Ownership
 }
 
 // ExportRequest asks a plugin how to reach what a step created.
 type ExportRequest struct {
-	Step   string
-	Type   string
-	Env    Env
-	Config []byte
+	Step      string
+	Type      string
+	Env       Env
+	Config    []byte
+	Ownership []Ownership
 }
 
 // ExportResult is what a step's Export reports.
@@ -141,6 +171,8 @@ type Result struct {
 	Details      []Detail
 	Containers   []Container
 	Faults       []Fault
+	// Ownership is everything the step holds.
+	Ownership []Ownership
 }
 
 // RouteMode is how the proxy handles traffic for a route.
@@ -268,4 +300,7 @@ type Events interface {
 	Log(stream, text string, at time.Time)
 	// Progress reports how far a step is through label's work.
 	Progress(label string, current, total int64)
+	// Ownership reports one thing a step holds, while the call that creates
+	// or removes it runs.
+	Ownership(entry Ownership)
 }

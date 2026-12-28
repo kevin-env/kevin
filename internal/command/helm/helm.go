@@ -4,6 +4,7 @@ package helm
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -113,6 +114,72 @@ func upgradeArgs(spec UpgradeSpec) []string {
 	return args
 }
 
+// StatusSpec describes one helm status call.
+type StatusSpec struct {
+	Kubeconfig string
+	Context    string
+	Release    string
+	Namespace  string
+}
+
+// Release is what helm status reports about a release.
+type Release struct {
+	Name      string
+	Namespace string
+
+	// Status is helm's own word for the state of the release, such as
+	// "deployed", "failed", or "pending-upgrade".
+	Status string
+
+	// FirstDeployed is when helm first installed the release, as helm prints
+	// it. An upgrade keeps it, and an install after an uninstall changes it.
+	FirstDeployed string
+}
+
+// Status runs helm status against spec, and returns the release it reports.
+// A release in any state is reported. It reports ErrReleaseNotFound, not
+// helm's own exit error, when there is no such release.
+func (c *Client) Status(ctx context.Context, spec StatusSpec) (Release, error) {
+	out, err := c.run(ctx, statusArgs(spec)...)
+	if err != nil {
+		if isReleaseNotFound(err) {
+			return Release{}, fmt.Errorf("helm: status: %w", ErrReleaseNotFound)
+		}
+		if isClusterUnreachable(err) {
+			return Release{}, fmt.Errorf("helm: status: %w: %w", ErrClusterUnreachable, err)
+		}
+		return Release{}, fmt.Errorf("helm: status: %w", err)
+	}
+	var status struct {
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
+		Info      struct {
+			Status        string `json:"status"`
+			FirstDeployed string `json:"first_deployed"`
+		} `json:"info"`
+	}
+	if err = json.Unmarshal([]byte(out), &status); err != nil {
+		return Release{}, fmt.Errorf("helm: status: decode the output: %w", err)
+	}
+	return Release{
+		Name:          status.Name,
+		Namespace:     status.Namespace,
+		Status:        status.Info.Status,
+		FirstDeployed: status.Info.FirstDeployed,
+	}, nil
+}
+
+func statusArgs(spec StatusSpec) []string {
+	args := []string{"status", spec.Release, "--kubeconfig", spec.Kubeconfig}
+	if spec.Context != "" {
+		args = append(args, "--kube-context", spec.Context)
+	}
+	if spec.Namespace != "" {
+		args = append(args, "-n", spec.Namespace)
+	}
+	return append(args, "-o", "json")
+}
+
 // UninstallSpec describes one helm uninstall call.
 type UninstallSpec struct {
 	Kubeconfig string
@@ -130,6 +197,9 @@ func (c *Client) Uninstall(ctx context.Context, spec UninstallSpec) (string, err
 		if isReleaseNotFound(err) {
 			return "", fmt.Errorf("helm: uninstall: %w", ErrReleaseNotFound)
 		}
+		if isClusterUnreachable(err) {
+			return "", fmt.Errorf("helm: uninstall: %w: %w", ErrClusterUnreachable, err)
+		}
 		return "", fmt.Errorf("helm: uninstall: %w", err)
 	}
 	return out, nil
@@ -139,6 +209,12 @@ func (c *Client) Uninstall(ctx context.Context, spec UninstallSpec) (string, err
 // release that is already gone.
 func isReleaseNotFound(err error) bool {
 	return strings.Contains(err.Error(), "release: not found")
+}
+
+// isClusterUnreachable reports whether err is helm's own exit error for a
+// cluster that does not answer.
+func isClusterUnreachable(err error) bool {
+	return strings.Contains(err.Error(), "cluster unreachable")
 }
 
 func uninstallArgs(spec UninstallSpec) []string {

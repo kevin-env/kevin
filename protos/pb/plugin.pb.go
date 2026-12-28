@@ -130,10 +130,14 @@ func (Engine) EnumDescriptor() ([]byte, []int) {
 	return file_pb_plugin_proto_rawDescGZIP(), []int{1}
 }
 
-// Scope is one of the two independent DAGs of an environment.
+// Scope is the lifetime of a step: setup steps persist, env steps are
+// removed when the run ends.
 type Scope int32
 
 const (
+	// SCOPE_UNSPECIFIED is the scope of a ConfigureRequest's environment:
+	// Configure applies to every step of the plugin, in both scopes. Every
+	// lifecycle request carries SCOPE_ENV or SCOPE_SETUP.
 	Scope_SCOPE_UNSPECIFIED Scope = 0
 	Scope_SCOPE_ENV         Scope = 1
 	Scope_SCOPE_SETUP       Scope = 2
@@ -180,6 +184,66 @@ func (Scope) EnumDescriptor() ([]byte, []int) {
 	return file_pb_plugin_proto_rawDescGZIP(), []int{2}
 }
 
+// OwnershipState says how far a step got with what an Ownership entry names.
+type OwnershipState int32
+
+const (
+	OwnershipState_OWNERSHIP_STATE_UNSPECIFIED OwnershipState = 0
+	// OWNERSHIP_STATE_CREATING means the step is about to call its tool and
+	// does not know the outcome yet.
+	OwnershipState_OWNERSHIP_STATE_CREATING OwnershipState = 1
+	// OWNERSHIP_STATE_CREATED means the step knows the identity, or the tool
+	// returned.
+	OwnershipState_OWNERSHIP_STATE_CREATED OwnershipState = 2
+	// OWNERSHIP_STATE_ABSENT means the step confirmed that the resource does
+	// not exist. The supervisor removes the entry it holds under the key, and
+	// never records one in this state.
+	OwnershipState_OWNERSHIP_STATE_ABSENT OwnershipState = 3
+)
+
+// Enum value maps for OwnershipState.
+var (
+	OwnershipState_name = map[int32]string{
+		0: "OWNERSHIP_STATE_UNSPECIFIED",
+		1: "OWNERSHIP_STATE_CREATING",
+		2: "OWNERSHIP_STATE_CREATED",
+		3: "OWNERSHIP_STATE_ABSENT",
+	}
+	OwnershipState_value = map[string]int32{
+		"OWNERSHIP_STATE_UNSPECIFIED": 0,
+		"OWNERSHIP_STATE_CREATING":    1,
+		"OWNERSHIP_STATE_CREATED":     2,
+		"OWNERSHIP_STATE_ABSENT":      3,
+	}
+)
+
+func (x OwnershipState) Enum() *OwnershipState {
+	p := new(OwnershipState)
+	*p = x
+	return p
+}
+
+func (x OwnershipState) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OwnershipState) Descriptor() protoreflect.EnumDescriptor {
+	return file_pb_plugin_proto_enumTypes[3].Descriptor()
+}
+
+func (OwnershipState) Type() protoreflect.EnumType {
+	return &file_pb_plugin_proto_enumTypes[3]
+}
+
+func (x OwnershipState) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use OwnershipState.Descriptor instead.
+func (OwnershipState) EnumDescriptor() ([]byte, []int) {
+	return file_pb_plugin_proto_rawDescGZIP(), []int{3}
+}
+
 // Protocol is the wire protocol spoken to an exposed port's target.
 type Protocol int32
 
@@ -211,11 +275,11 @@ func (x Protocol) String() string {
 }
 
 func (Protocol) Descriptor() protoreflect.EnumDescriptor {
-	return file_pb_plugin_proto_enumTypes[3].Descriptor()
+	return file_pb_plugin_proto_enumTypes[4].Descriptor()
 }
 
 func (Protocol) Type() protoreflect.EnumType {
-	return &file_pb_plugin_proto_enumTypes[3]
+	return &file_pb_plugin_proto_enumTypes[4]
 }
 
 func (x Protocol) Number() protoreflect.EnumNumber {
@@ -224,7 +288,7 @@ func (x Protocol) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Protocol.Descriptor instead.
 func (Protocol) EnumDescriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{3}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{4}
 }
 
 // RouteMode selects how the proxy handles a route's client-facing
@@ -273,11 +337,11 @@ func (x RouteMode) String() string {
 }
 
 func (RouteMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_pb_plugin_proto_enumTypes[4].Descriptor()
+	return file_pb_plugin_proto_enumTypes[5].Descriptor()
 }
 
 func (RouteMode) Type() protoreflect.EnumType {
-	return &file_pb_plugin_proto_enumTypes[4]
+	return &file_pb_plugin_proto_enumTypes[5]
 }
 
 func (x RouteMode) Number() protoreflect.EnumNumber {
@@ -286,7 +350,7 @@ func (x RouteMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RouteMode.Descriptor instead.
 func (RouteMode) EnumDescriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{4}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{5}
 }
 
 type InfoRequest struct {
@@ -432,7 +496,9 @@ type StepType struct {
 	// type does not implement CallTool.
 	Tools []*ToolDefinition `protobuf:"bytes,7,rep,name=tools,proto3" json:"tools,omitempty"`
 	// Prepare is true when this step type implements Prepare.
-	Prepare       bool `protobuf:"varint,8,opt,name=prepare,proto3" json:"prepare,omitempty"`
+	Prepare bool `protobuf:"varint,8,opt,name=prepare,proto3" json:"prepare,omitempty"`
+	// Ensure is true when this step type implements Ensure.
+	Ensure        bool `protobuf:"varint,9,opt,name=ensure,proto3" json:"ensure,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -523,6 +589,13 @@ func (x *StepType) GetPrepare() bool {
 	return false
 }
 
+func (x *StepType) GetEnsure() bool {
+	if x != nil {
+		return x.Ensure
+	}
+	return false
+}
+
 // ToolDefinition describes one MCP tool a step type offers, callable
 // against a running step instance.
 type ToolDefinition struct {
@@ -532,7 +605,11 @@ type ToolDefinition struct {
 	// InputSchema is the tool's parameters, an "object" JSON Schema
 	// document. It must not declare a "step" property - the supervisor
 	// injects that one itself before showing the schema to an MCP client.
-	InputSchema   []byte `protobuf:"bytes,3,opt,name=input_schema,json=inputSchema,proto3" json:"input_schema,omitempty"`
+	InputSchema []byte `protobuf:"bytes,3,opt,name=input_schema,json=inputSchema,proto3" json:"input_schema,omitempty"`
+	// ReadOnly is true when the tool changes nothing, so the supervisor can
+	// run it while a lifecycle operation is active. A tool that does not say
+	// so is treated as one that changes state.
+	ReadOnly      bool `protobuf:"varint,4,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -586,6 +663,13 @@ func (x *ToolDefinition) GetInputSchema() []byte {
 		return x.InputSchema
 	}
 	return nil
+}
+
+func (x *ToolDefinition) GetReadOnly() bool {
+	if x != nil {
+		return x.ReadOnly
+	}
+	return false
 }
 
 type ConfigureRequest struct {
@@ -706,7 +790,8 @@ type Environment struct {
 	// Engine is the container runtime that a plugin should use.
 	Engine Engine `protobuf:"varint,11,opt,name=engine,proto3,enum=kevin.plugin.v1.Engine" json:"engine,omitempty"`
 	// Scope is which DAG this step belongs to. A plugin should carry it as
-	// the "kevin.scope" label alongside "kevin.project"/"kevin.urn".
+	// the "kevin.scope" label alongside "kevin.project"/"kevin.urn". It is
+	// SCOPE_UNSPECIFIED in a ConfigureRequest.
 	Scope Scope `protobuf:"varint,13,opt,name=scope,proto3,enum=kevin.plugin.v1.Scope" json:"scope,omitempty"`
 	// RelaySocks5Addr is the host-reachable address of the relay's SOCKS5
 	// gateway. A plugin sets an Upstream.relay target with this address to
@@ -989,7 +1074,10 @@ type UpRequest struct {
 	// ContainerInfo, not string Outputs - so a plugin can read a
 	// dependency's container identity directly. Only a needs-step that
 	// reported any appears here.
-	Containers    []*StepContainers `protobuf:"bytes,6,rep,name=containers,proto3" json:"containers,omitempty"`
+	Containers []*StepContainers `protobuf:"bytes,6,rep,name=containers,proto3" json:"containers,omitempty"`
+	// Ownership is what the supervisor holds for this step. It is an advisory
+	// record: what exists on the machine overrides it.
+	Ownership     []*Ownership `protobuf:"bytes,7,rep,name=ownership,proto3" json:"ownership,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1066,6 +1154,79 @@ func (x *UpRequest) GetContainers() []*StepContainers {
 	return nil
 }
 
+func (x *UpRequest) GetOwnership() []*Ownership {
+	if x != nil {
+		return x.Ownership
+	}
+	return nil
+}
+
+// Ownership is one thing a step holds, such as a resource it created.
+type Ownership struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Key names the thing. Only the plugin knows what it means; the supervisor
+	// only compares keys.
+	Key string `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	// Identity is the set of immutable ids of what exists under key, such as the
+	// node ids of a cluster. Order and duplicates carry no meaning. Empty when
+	// the tool offers none or the step does not know them yet.
+	Identity      []string       `protobuf:"bytes,2,rep,name=identity,proto3" json:"identity,omitempty"`
+	State         OwnershipState `protobuf:"varint,3,opt,name=state,proto3,enum=kevin.plugin.v1.OwnershipState" json:"state,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Ownership) Reset() {
+	*x = Ownership{}
+	mi := &file_pb_plugin_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Ownership) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Ownership) ProtoMessage() {}
+
+func (x *Ownership) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_plugin_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Ownership.ProtoReflect.Descriptor instead.
+func (*Ownership) Descriptor() ([]byte, []int) {
+	return file_pb_plugin_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *Ownership) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *Ownership) GetIdentity() []string {
+	if x != nil {
+		return x.Identity
+	}
+	return nil
+}
+
+func (x *Ownership) GetState() OwnershipState {
+	if x != nil {
+		return x.State
+	}
+	return OwnershipState_OWNERSHIP_STATE_UNSPECIFIED
+}
+
 // PrepareResponse is what a step needs before its Up runs.
 type PrepareResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1074,14 +1235,18 @@ type PrepareResponse struct {
 	// or successful removal clears it. Cancellation, timeout, or transport
 	// failure can leave the current or previous contribution in place. Other
 	// steps and global policy can also allow hosts.
-	EgressAllow   []string `protobuf:"bytes,1,rep,name=egress_allow,json=egressAllow,proto3" json:"egress_allow,omitempty"`
+	EgressAllow []string `protobuf:"bytes,1,rep,name=egress_allow,json=egressAllow,proto3" json:"egress_allow,omitempty"`
+	// OwnershipKeys are the keys the step will hold. The supervisor fails the
+	// step before Up or Ensure when another step declared or reported one of them
+	// in the same session.
+	OwnershipKeys []string `protobuf:"bytes,2,rep,name=ownership_keys,json=ownershipKeys,proto3" json:"ownership_keys,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PrepareResponse) Reset() {
 	*x = PrepareResponse{}
-	mi := &file_pb_plugin_proto_msgTypes[10]
+	mi := &file_pb_plugin_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1093,7 +1258,7 @@ func (x *PrepareResponse) String() string {
 func (*PrepareResponse) ProtoMessage() {}
 
 func (x *PrepareResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[10]
+	mi := &file_pb_plugin_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1106,12 +1271,19 @@ func (x *PrepareResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareResponse.ProtoReflect.Descriptor instead.
 func (*PrepareResponse) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{10}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PrepareResponse) GetEgressAllow() []string {
 	if x != nil {
 		return x.EgressAllow
+	}
+	return nil
+}
+
+func (x *PrepareResponse) GetOwnershipKeys() []string {
+	if x != nil {
+		return x.OwnershipKeys
 	}
 	return nil
 }
@@ -1128,14 +1300,17 @@ type DownRequest struct {
 	// Outputs is what Up published for this step.
 	// Outputs are used by other steps as inputs to chain together more complex setup operations.
 	// These are passed to other steps using its Config.
-	Outputs       *Outputs `protobuf:"bytes,6,opt,name=outputs,proto3" json:"outputs,omitempty"`
+	Outputs *Outputs `protobuf:"bytes,6,opt,name=outputs,proto3" json:"outputs,omitempty"`
+	// Ownership is what the supervisor holds for this step. It is an advisory
+	// record: what exists on the machine overrides it.
+	Ownership     []*Ownership `protobuf:"bytes,7,rep,name=ownership,proto3" json:"ownership,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DownRequest) Reset() {
 	*x = DownRequest{}
-	mi := &file_pb_plugin_proto_msgTypes[11]
+	mi := &file_pb_plugin_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1147,7 +1322,7 @@ func (x *DownRequest) String() string {
 func (*DownRequest) ProtoMessage() {}
 
 func (x *DownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[11]
+	mi := &file_pb_plugin_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1160,7 +1335,7 @@ func (x *DownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownRequest.ProtoReflect.Descriptor instead.
 func (*DownRequest) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{11}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *DownRequest) GetStep() string {
@@ -1198,6 +1373,13 @@ func (x *DownRequest) GetOutputs() *Outputs {
 	return nil
 }
 
+func (x *DownRequest) GetOwnership() []*Ownership {
+	if x != nil {
+		return x.Ownership
+	}
+	return nil
+}
+
 type Event struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Event:
@@ -1205,6 +1387,7 @@ type Event struct {
 	//	*Event_Log
 	//	*Event_Progress
 	//	*Event_Result
+	//	*Event_Ownership
 	Event         isEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1212,7 +1395,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_pb_plugin_proto_msgTypes[12]
+	mi := &file_pb_plugin_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1224,7 +1407,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[12]
+	mi := &file_pb_plugin_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1237,7 +1420,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{12}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Event) GetEvent() isEvent_Event {
@@ -1274,6 +1457,15 @@ func (x *Event) GetResult() *Result {
 	return nil
 }
 
+func (x *Event) GetOwnership() *Ownership {
+	if x != nil {
+		if x, ok := x.Event.(*Event_Ownership); ok {
+			return x.Ownership
+		}
+	}
+	return nil
+}
+
 type isEvent_Event interface {
 	isEvent_Event()
 }
@@ -1290,11 +1482,20 @@ type Event_Result struct {
 	Result *Result `protobuf:"bytes,3,opt,name=result,proto3,oneof"`
 }
 
+type Event_Ownership struct {
+	// Ownership reports one entry while the call runs. A step sends it before
+	// it calls its tool, and again once it knows the identity or the tool
+	// returned. It sends state absent once it confirmed that there is nothing.
+	Ownership *Ownership `protobuf:"bytes,4,opt,name=ownership,proto3,oneof"`
+}
+
 func (*Event_Log) isEvent_Event() {}
 
 func (*Event_Progress) isEvent_Event() {}
 
 func (*Event_Result) isEvent_Event() {}
+
+func (*Event_Ownership) isEvent_Event() {}
 
 type LogLine struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1309,7 +1510,7 @@ type LogLine struct {
 
 func (x *LogLine) Reset() {
 	*x = LogLine{}
-	mi := &file_pb_plugin_proto_msgTypes[13]
+	mi := &file_pb_plugin_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1321,7 +1522,7 @@ func (x *LogLine) String() string {
 func (*LogLine) ProtoMessage() {}
 
 func (x *LogLine) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[13]
+	mi := &file_pb_plugin_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1334,7 +1535,7 @@ func (x *LogLine) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogLine.ProtoReflect.Descriptor instead.
 func (*LogLine) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{13}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *LogLine) GetStream() string {
@@ -1369,7 +1570,7 @@ type Progress struct {
 
 func (x *Progress) Reset() {
 	*x = Progress{}
-	mi := &file_pb_plugin_proto_msgTypes[14]
+	mi := &file_pb_plugin_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1381,7 +1582,7 @@ func (x *Progress) String() string {
 func (*Progress) ProtoMessage() {}
 
 func (x *Progress) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[14]
+	mi := &file_pb_plugin_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1394,7 +1595,7 @@ func (x *Progress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Progress.ProtoReflect.Descriptor instead.
 func (*Progress) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{14}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Progress) GetLabel() string {
@@ -1439,14 +1640,17 @@ type Result struct {
 	Containers []*ContainerInfo `protobuf:"bytes,8,rep,name=containers,proto3" json:"containers,omitempty"`
 	// Faults are the network impairments this step wants the relay to
 	// apply - see NetworkFault.
-	Faults        []*NetworkFault `protobuf:"bytes,9,rep,name=faults,proto3" json:"faults,omitempty"`
+	Faults []*NetworkFault `protobuf:"bytes,9,rep,name=faults,proto3" json:"faults,omitempty"`
+	// Ownership is everything the step holds. It replaces what the supervisor
+	// held for the step.
+	Ownership     []*Ownership `protobuf:"bytes,10,rep,name=ownership,proto3" json:"ownership,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Result) Reset() {
 	*x = Result{}
-	mi := &file_pb_plugin_proto_msgTypes[15]
+	mi := &file_pb_plugin_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1458,7 +1662,7 @@ func (x *Result) String() string {
 func (*Result) ProtoMessage() {}
 
 func (x *Result) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[15]
+	mi := &file_pb_plugin_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1471,7 +1675,7 @@ func (x *Result) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Result.ProtoReflect.Descriptor instead.
 func (*Result) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{15}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Result) GetOutputs() *Outputs {
@@ -1516,6 +1720,13 @@ func (x *Result) GetFaults() []*NetworkFault {
 	return nil
 }
 
+func (x *Result) GetOwnership() []*Ownership {
+	if x != nil {
+		return x.Ownership
+	}
+	return nil
+}
+
 // ContainerInfo is what a plugin reports about one container it manages -
 // a builtin:container step's own container, or one node of a builtin:kubernetes
 // cluster. Nothing about this type is specific to any one plugin: a step
@@ -1537,7 +1748,7 @@ type ContainerInfo struct {
 
 func (x *ContainerInfo) Reset() {
 	*x = ContainerInfo{}
-	mi := &file_pb_plugin_proto_msgTypes[16]
+	mi := &file_pb_plugin_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1549,7 +1760,7 @@ func (x *ContainerInfo) String() string {
 func (*ContainerInfo) ProtoMessage() {}
 
 func (x *ContainerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[16]
+	mi := &file_pb_plugin_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1562,7 +1773,7 @@ func (x *ContainerInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerInfo.ProtoReflect.Descriptor instead.
 func (*ContainerInfo) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{16}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ContainerInfo) GetId() string {
@@ -1605,7 +1816,7 @@ type Netns struct {
 
 func (x *Netns) Reset() {
 	*x = Netns{}
-	mi := &file_pb_plugin_proto_msgTypes[17]
+	mi := &file_pb_plugin_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1617,7 +1828,7 @@ func (x *Netns) String() string {
 func (*Netns) ProtoMessage() {}
 
 func (x *Netns) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[17]
+	mi := &file_pb_plugin_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1630,7 +1841,7 @@ func (x *Netns) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Netns.ProtoReflect.Descriptor instead.
 func (*Netns) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{17}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Netns) GetPath() string {
@@ -1664,7 +1875,7 @@ type StepContainers struct {
 
 func (x *StepContainers) Reset() {
 	*x = StepContainers{}
-	mi := &file_pb_plugin_proto_msgTypes[18]
+	mi := &file_pb_plugin_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1676,7 +1887,7 @@ func (x *StepContainers) String() string {
 func (*StepContainers) ProtoMessage() {}
 
 func (x *StepContainers) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[18]
+	mi := &file_pb_plugin_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1689,7 +1900,7 @@ func (x *StepContainers) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepContainers.ProtoReflect.Descriptor instead.
 func (*StepContainers) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{18}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *StepContainers) GetScope() Scope {
@@ -1747,7 +1958,7 @@ type NetworkFault struct {
 
 func (x *NetworkFault) Reset() {
 	*x = NetworkFault{}
-	mi := &file_pb_plugin_proto_msgTypes[19]
+	mi := &file_pb_plugin_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1759,7 +1970,7 @@ func (x *NetworkFault) String() string {
 func (*NetworkFault) ProtoMessage() {}
 
 func (x *NetworkFault) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[19]
+	mi := &file_pb_plugin_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1772,7 +1983,7 @@ func (x *NetworkFault) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkFault.ProtoReflect.Descriptor instead.
 func (*NetworkFault) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{19}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *NetworkFault) GetId() string {
@@ -1858,7 +2069,7 @@ type RelayTarget struct {
 
 func (x *RelayTarget) Reset() {
 	*x = RelayTarget{}
-	mi := &file_pb_plugin_proto_msgTypes[20]
+	mi := &file_pb_plugin_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1870,7 +2081,7 @@ func (x *RelayTarget) String() string {
 func (*RelayTarget) ProtoMessage() {}
 
 func (x *RelayTarget) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[20]
+	mi := &file_pb_plugin_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1883,7 +2094,7 @@ func (x *RelayTarget) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RelayTarget.ProtoReflect.Descriptor instead.
 func (*RelayTarget) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{20}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *RelayTarget) GetRelay() string {
@@ -1914,7 +2125,7 @@ type Upstream struct {
 
 func (x *Upstream) Reset() {
 	*x = Upstream{}
-	mi := &file_pb_plugin_proto_msgTypes[21]
+	mi := &file_pb_plugin_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1926,7 +2137,7 @@ func (x *Upstream) String() string {
 func (*Upstream) ProtoMessage() {}
 
 func (x *Upstream) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[21]
+	mi := &file_pb_plugin_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1939,7 +2150,7 @@ func (x *Upstream) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Upstream.ProtoReflect.Descriptor instead.
 func (*Upstream) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{21}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *Upstream) GetKind() isUpstream_Kind {
@@ -2012,7 +2223,7 @@ type ExposedPort struct {
 
 func (x *ExposedPort) Reset() {
 	*x = ExposedPort{}
-	mi := &file_pb_plugin_proto_msgTypes[22]
+	mi := &file_pb_plugin_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2024,7 +2235,7 @@ func (x *ExposedPort) String() string {
 func (*ExposedPort) ProtoMessage() {}
 
 func (x *ExposedPort) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[22]
+	mi := &file_pb_plugin_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2037,7 +2248,7 @@ func (x *ExposedPort) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExposedPort.ProtoReflect.Descriptor instead.
 func (*ExposedPort) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{22}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ExposedPort) GetName() string {
@@ -2093,7 +2304,7 @@ type Detail struct {
 
 func (x *Detail) Reset() {
 	*x = Detail{}
-	mi := &file_pb_plugin_proto_msgTypes[23]
+	mi := &file_pb_plugin_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2105,7 +2316,7 @@ func (x *Detail) String() string {
 func (*Detail) ProtoMessage() {}
 
 func (x *Detail) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[23]
+	mi := &file_pb_plugin_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2118,7 +2329,7 @@ func (x *Detail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Detail.ProtoReflect.Descriptor instead.
 func (*Detail) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{23}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *Detail) GetLabel() string {
@@ -2157,14 +2368,17 @@ type ExportRequest struct {
 	Type string       `protobuf:"bytes,2,opt,name=type,proto3" json:"type,omitempty"`
 	Env  *Environment `protobuf:"bytes,3,opt,name=env,proto3" json:"env,omitempty"`
 	// Config is the with block of the step, in JSON form.
-	Config        []byte `protobuf:"bytes,4,opt,name=config,proto3" json:"config,omitempty"`
+	Config []byte `protobuf:"bytes,4,opt,name=config,proto3" json:"config,omitempty"`
+	// Ownership is what the supervisor holds for this step. It is an advisory
+	// record: what exists on the machine overrides it.
+	Ownership     []*Ownership `protobuf:"bytes,5,rep,name=ownership,proto3" json:"ownership,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ExportRequest) Reset() {
 	*x = ExportRequest{}
-	mi := &file_pb_plugin_proto_msgTypes[24]
+	mi := &file_pb_plugin_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2176,7 +2390,7 @@ func (x *ExportRequest) String() string {
 func (*ExportRequest) ProtoMessage() {}
 
 func (x *ExportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[24]
+	mi := &file_pb_plugin_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2189,7 +2403,7 @@ func (x *ExportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportRequest.ProtoReflect.Descriptor instead.
 func (*ExportRequest) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{24}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ExportRequest) GetStep() string {
@@ -2220,6 +2434,13 @@ func (x *ExportRequest) GetConfig() []byte {
 	return nil
 }
 
+func (x *ExportRequest) GetOwnership() []*Ownership {
+	if x != nil {
+		return x.Ownership
+	}
+	return nil
+}
+
 type ExportResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Out holds the step's outputs in structured form - the same Value shape
@@ -2238,7 +2459,7 @@ type ExportResponse struct {
 
 func (x *ExportResponse) Reset() {
 	*x = ExportResponse{}
-	mi := &file_pb_plugin_proto_msgTypes[25]
+	mi := &file_pb_plugin_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2250,7 +2471,7 @@ func (x *ExportResponse) String() string {
 func (*ExportResponse) ProtoMessage() {}
 
 func (x *ExportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[25]
+	mi := &file_pb_plugin_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2263,7 +2484,7 @@ func (x *ExportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportResponse.ProtoReflect.Descriptor instead.
 func (*ExportResponse) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{25}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ExportResponse) GetOut() *Outputs {
@@ -2303,7 +2524,7 @@ type ToolCallRequest struct {
 
 func (x *ToolCallRequest) Reset() {
 	*x = ToolCallRequest{}
-	mi := &file_pb_plugin_proto_msgTypes[26]
+	mi := &file_pb_plugin_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2315,7 +2536,7 @@ func (x *ToolCallRequest) String() string {
 func (*ToolCallRequest) ProtoMessage() {}
 
 func (x *ToolCallRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[26]
+	mi := &file_pb_plugin_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2328,7 +2549,7 @@ func (x *ToolCallRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCallRequest.ProtoReflect.Descriptor instead.
 func (*ToolCallRequest) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{26}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ToolCallRequest) GetStep() string {
@@ -2395,7 +2616,7 @@ type ToolCallResponse struct {
 
 func (x *ToolCallResponse) Reset() {
 	*x = ToolCallResponse{}
-	mi := &file_pb_plugin_proto_msgTypes[27]
+	mi := &file_pb_plugin_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2407,7 +2628,7 @@ func (x *ToolCallResponse) String() string {
 func (*ToolCallResponse) ProtoMessage() {}
 
 func (x *ToolCallResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[27]
+	mi := &file_pb_plugin_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2420,7 +2641,7 @@ func (x *ToolCallResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCallResponse.ProtoReflect.Descriptor instead.
 func (*ToolCallResponse) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{27}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ToolCallResponse) GetContent() []byte {
@@ -2467,7 +2688,7 @@ type Route struct {
 
 func (x *Route) Reset() {
 	*x = Route{}
-	mi := &file_pb_plugin_proto_msgTypes[28]
+	mi := &file_pb_plugin_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2479,7 +2700,7 @@ func (x *Route) String() string {
 func (*Route) ProtoMessage() {}
 
 func (x *Route) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[28]
+	mi := &file_pb_plugin_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2492,7 +2713,7 @@ func (x *Route) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Route.ProtoReflect.Descriptor instead.
 func (*Route) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{28}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *Route) GetHost() string {
@@ -2546,7 +2767,7 @@ type Intercept struct {
 
 func (x *Intercept) Reset() {
 	*x = Intercept{}
-	mi := &file_pb_plugin_proto_msgTypes[29]
+	mi := &file_pb_plugin_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2558,7 +2779,7 @@ func (x *Intercept) String() string {
 func (*Intercept) ProtoMessage() {}
 
 func (x *Intercept) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[29]
+	mi := &file_pb_plugin_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2571,7 +2792,7 @@ func (x *Intercept) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Intercept.ProtoReflect.Descriptor instead.
 func (*Intercept) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{29}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *Intercept) GetPorts() []int32 {
@@ -2602,7 +2823,7 @@ type UserMessage struct {
 
 func (x *UserMessage) Reset() {
 	*x = UserMessage{}
-	mi := &file_pb_plugin_proto_msgTypes[30]
+	mi := &file_pb_plugin_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2614,7 +2835,7 @@ func (x *UserMessage) String() string {
 func (*UserMessage) ProtoMessage() {}
 
 func (x *UserMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_plugin_proto_msgTypes[30]
+	mi := &file_pb_plugin_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2627,7 +2848,7 @@ func (x *UserMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserMessage.ProtoReflect.Descriptor instead.
 func (*UserMessage) Descriptor() ([]byte, []int) {
-	return file_pb_plugin_proto_rawDescGZIP(), []int{30}
+	return file_pb_plugin_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *UserMessage) GetKey() string {
@@ -2655,7 +2876,7 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12#\n" +
 	"\rconfig_schema\x18\x03 \x01(\fR\fconfigSchema\x12/\n" +
 	"\x05steps\x18\x04 \x03(\v2\x19.kevin.plugin.v1.StepTypeR\x05steps\x12\x12\n" +
-	"\x04icon\x18\x05 \x01(\fR\x04icon\"\x89\x02\n" +
+	"\x04icon\x18\x05 \x01(\fR\x04icon\"\xa1\x02\n" +
 	"\bStepType\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
@@ -2667,11 +2888,13 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"idempotent\x18\x06 \x01(\bR\n" +
 	"idempotent\x125\n" +
 	"\x05tools\x18\a \x03(\v2\x1f.kevin.plugin.v1.ToolDefinitionR\x05tools\x12\x18\n" +
-	"\aprepare\x18\b \x01(\bR\aprepare\"i\n" +
+	"\aprepare\x18\b \x01(\bR\aprepare\x12\x16\n" +
+	"\x06ensure\x18\t \x01(\bR\x06ensure\"\x86\x01\n" +
 	"\x0eToolDefinition\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12!\n" +
-	"\finput_schema\x18\x03 \x01(\fR\vinputSchema\"Z\n" +
+	"\finput_schema\x18\x03 \x01(\fR\vinputSchema\x12\x1b\n" +
+	"\tread_only\x18\x04 \x01(\bR\breadOnly\"Z\n" +
 	"\x10ConfigureRequest\x12\x16\n" +
 	"\x06config\x18\x01 \x01(\fR\x06config\x12.\n" +
 	"\x03env\x18\x02 \x01(\v2\x1c.kevin.plugin.v1.EnvironmentR\x03env\"\x13\n" +
@@ -2708,7 +2931,7 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\x06values\x18\x01 \x03(\v2$.kevin.plugin.v1.Outputs.ValuesEntryR\x06values\x1aQ\n" +
 	"\vValuesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12,\n" +
-	"\x05value\x18\x02 \x01(\v2\x16.kevin.plugin.v1.ValueR\x05value:\x028\x01\"\xc9\x02\n" +
+	"\x05value\x18\x02 \x01(\v2\x16.kevin.plugin.v1.ValueR\x05value:\x028\x01\"\x83\x03\n" +
 	"\tUpRequest\x12\x12\n" +
 	"\x04step\x18\x01 \x01(\tR\x04step\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12.\n" +
@@ -2717,22 +2940,30 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\x04deps\x18\x05 \x03(\v2$.kevin.plugin.v1.UpRequest.DepsEntryR\x04deps\x12?\n" +
 	"\n" +
 	"containers\x18\x06 \x03(\v2\x1f.kevin.plugin.v1.StepContainersR\n" +
-	"containers\x1aQ\n" +
+	"containers\x128\n" +
+	"\townership\x18\a \x03(\v2\x1a.kevin.plugin.v1.OwnershipR\townership\x1aQ\n" +
 	"\tDepsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12.\n" +
-	"\x05value\x18\x02 \x01(\v2\x18.kevin.plugin.v1.OutputsR\x05value:\x028\x01\"4\n" +
+	"\x05value\x18\x02 \x01(\v2\x18.kevin.plugin.v1.OutputsR\x05value:\x028\x01\"p\n" +
+	"\tOwnership\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x1a\n" +
+	"\bidentity\x18\x02 \x03(\tR\bidentity\x125\n" +
+	"\x05state\x18\x03 \x01(\x0e2\x1f.kevin.plugin.v1.OwnershipStateR\x05state\"[\n" +
 	"\x0fPrepareResponse\x12!\n" +
-	"\fegress_allow\x18\x01 \x03(\tR\vegressAllow\"\xb1\x01\n" +
+	"\fegress_allow\x18\x01 \x03(\tR\vegressAllow\x12%\n" +
+	"\x0eownership_keys\x18\x02 \x03(\tR\rownershipKeys\"\xeb\x01\n" +
 	"\vDownRequest\x12\x12\n" +
 	"\x04step\x18\x01 \x01(\tR\x04step\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12.\n" +
 	"\x03env\x18\x03 \x01(\v2\x1c.kevin.plugin.v1.EnvironmentR\x03env\x12\x16\n" +
 	"\x06config\x18\x04 \x01(\fR\x06config\x122\n" +
-	"\aoutputs\x18\x06 \x01(\v2\x18.kevin.plugin.v1.OutputsR\aoutputs\"\xaa\x01\n" +
+	"\aoutputs\x18\x06 \x01(\v2\x18.kevin.plugin.v1.OutputsR\aoutputs\x128\n" +
+	"\townership\x18\a \x03(\v2\x1a.kevin.plugin.v1.OwnershipR\townership\"\xe6\x01\n" +
 	"\x05Event\x12,\n" +
 	"\x03log\x18\x01 \x01(\v2\x18.kevin.plugin.v1.LogLineH\x00R\x03log\x127\n" +
 	"\bprogress\x18\x02 \x01(\v2\x19.kevin.plugin.v1.ProgressH\x00R\bprogress\x121\n" +
-	"\x06result\x18\x03 \x01(\v2\x17.kevin.plugin.v1.ResultH\x00R\x06resultB\a\n" +
+	"\x06result\x18\x03 \x01(\v2\x17.kevin.plugin.v1.ResultH\x00R\x06result\x12:\n" +
+	"\townership\x18\x04 \x01(\v2\x1a.kevin.plugin.v1.OwnershipH\x00R\townershipB\a\n" +
 	"\x05event\"R\n" +
 	"\aLogLine\x12\x16\n" +
 	"\x06stream\x18\x01 \x01(\tR\x06stream\x12\x12\n" +
@@ -2741,7 +2972,7 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\bProgress\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12\x18\n" +
 	"\acurrent\x18\x02 \x01(\x03R\acurrent\x12\x14\n" +
-	"\x05total\x18\x03 \x01(\x03R\x05total\"\xd9\x02\n" +
+	"\x05total\x18\x03 \x01(\x03R\x05total\"\x93\x03\n" +
 	"\x06Result\x122\n" +
 	"\aoutputs\x18\x01 \x01(\v2\x18.kevin.plugin.v1.OutputsR\aoutputs\x12.\n" +
 	"\x06routes\x18\x02 \x03(\v2\x16.kevin.plugin.v1.RouteR\x06routes\x12A\n" +
@@ -2750,7 +2981,9 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\n" +
 	"containers\x18\b \x03(\v2\x1e.kevin.plugin.v1.ContainerInfoR\n" +
 	"containers\x125\n" +
-	"\x06faults\x18\t \x03(\v2\x1d.kevin.plugin.v1.NetworkFaultR\x06faults\"a\n" +
+	"\x06faults\x18\t \x03(\v2\x1d.kevin.plugin.v1.NetworkFaultR\x06faults\x128\n" +
+	"\townership\x18\n" +
+	" \x03(\v2\x1a.kevin.plugin.v1.OwnershipR\townership\"a\n" +
 	"\rContainerInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12,\n" +
@@ -2797,12 +3030,13 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12,\n" +
 	"\x05value\x18\x02 \x01(\v2\x16.kevin.plugin.v1.ValueR\x05value\x12\x1a\n" +
 	"\bcopyable\x18\x03 \x01(\bR\bcopyable\x12\x12\n" +
-	"\x04href\x18\x04 \x01(\tR\x04href\"\x7f\n" +
+	"\x04href\x18\x04 \x01(\tR\x04href\"\xb9\x01\n" +
 	"\rExportRequest\x12\x12\n" +
 	"\x04step\x18\x01 \x01(\tR\x04step\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12.\n" +
 	"\x03env\x18\x03 \x01(\v2\x1c.kevin.plugin.v1.EnvironmentR\x03env\x12\x16\n" +
-	"\x06config\x18\x04 \x01(\fR\x06config\"|\n" +
+	"\x06config\x18\x04 \x01(\fR\x06config\x128\n" +
+	"\townership\x18\x05 \x03(\v2\x1a.kevin.plugin.v1.OwnershipR\townership\"|\n" +
 	"\x0eExportResponse\x12*\n" +
 	"\x03out\x18\x02 \x01(\v2\x18.kevin.plugin.v1.OutputsR\x03out\x12>\n" +
 	"\n" +
@@ -2845,19 +3079,25 @@ const file_pb_plugin_proto_rawDesc = "" +
 	"\x05Scope\x12\x15\n" +
 	"\x11SCOPE_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tSCOPE_ENV\x10\x01\x12\x0f\n" +
-	"\vSCOPE_SETUP\x10\x02*.\n" +
+	"\vSCOPE_SETUP\x10\x02*\x88\x01\n" +
+	"\x0eOwnershipState\x12\x1f\n" +
+	"\x1bOWNERSHIP_STATE_UNSPECIFIED\x10\x00\x12\x1c\n" +
+	"\x18OWNERSHIP_STATE_CREATING\x10\x01\x12\x1b\n" +
+	"\x17OWNERSHIP_STATE_CREATED\x10\x02\x12\x1a\n" +
+	"\x16OWNERSHIP_STATE_ABSENT\x10\x03*.\n" +
 	"\bProtocol\x12\x10\n" +
 	"\fPROTOCOL_TCP\x10\x00\x12\x10\n" +
 	"\fPROTOCOL_UDP\x10\x01*P\n" +
 	"\tRouteMode\x12\x13\n" +
 	"\x0fROUTE_MODE_MITM\x10\x00\x12\x1a\n" +
 	"\x16ROUTE_MODE_PASSTHROUGH\x10\x01\x12\x12\n" +
-	"\x0eROUTE_MODE_RAW\x10\x022\x82\x04\n" +
+	"\x0eROUTE_MODE_RAW\x10\x022\xc2\x04\n" +
 	"\x06Plugin\x12C\n" +
 	"\x04Info\x12\x1c.kevin.plugin.v1.InfoRequest\x1a\x1d.kevin.plugin.v1.InfoResponse\x12R\n" +
 	"\tConfigure\x12!.kevin.plugin.v1.ConfigureRequest\x1a\".kevin.plugin.v1.ConfigureResponse\x12G\n" +
 	"\aPrepare\x12\x1a.kevin.plugin.v1.UpRequest\x1a .kevin.plugin.v1.PrepareResponse\x12:\n" +
 	"\x02Up\x12\x1a.kevin.plugin.v1.UpRequest\x1a\x16.kevin.plugin.v1.Event0\x01\x12>\n" +
+	"\x06Ensure\x12\x1a.kevin.plugin.v1.UpRequest\x1a\x16.kevin.plugin.v1.Event0\x01\x12>\n" +
 	"\x04Down\x12\x1c.kevin.plugin.v1.DownRequest\x1a\x16.kevin.plugin.v1.Event0\x01\x12I\n" +
 	"\x06Export\x12\x1e.kevin.plugin.v1.ExportRequest\x1a\x1f.kevin.plugin.v1.ExportResponse\x12O\n" +
 	"\bCallTool\x12 .kevin.plugin.v1.ToolCallRequest\x1a!.kevin.plugin.v1.ToolCallResponseB)Z'github.com/kevin-env/kevin/protos/pb;pbb\x06proto3"
@@ -2874,114 +3114,124 @@ func file_pb_plugin_proto_rawDescGZIP() []byte {
 	return file_pb_plugin_proto_rawDescData
 }
 
-var file_pb_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_pb_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
+var file_pb_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_pb_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
 var file_pb_plugin_proto_goTypes = []any{
 	(StepKind)(0),             // 0: kevin.plugin.v1.StepKind
 	(Engine)(0),               // 1: kevin.plugin.v1.Engine
 	(Scope)(0),                // 2: kevin.plugin.v1.Scope
-	(Protocol)(0),             // 3: kevin.plugin.v1.Protocol
-	(RouteMode)(0),            // 4: kevin.plugin.v1.RouteMode
-	(*InfoRequest)(nil),       // 5: kevin.plugin.v1.InfoRequest
-	(*InfoResponse)(nil),      // 6: kevin.plugin.v1.InfoResponse
-	(*StepType)(nil),          // 7: kevin.plugin.v1.StepType
-	(*ToolDefinition)(nil),    // 8: kevin.plugin.v1.ToolDefinition
-	(*ConfigureRequest)(nil),  // 9: kevin.plugin.v1.ConfigureRequest
-	(*ConfigureResponse)(nil), // 10: kevin.plugin.v1.ConfigureResponse
-	(*Environment)(nil),       // 11: kevin.plugin.v1.Environment
-	(*Value)(nil),             // 12: kevin.plugin.v1.Value
-	(*Outputs)(nil),           // 13: kevin.plugin.v1.Outputs
-	(*UpRequest)(nil),         // 14: kevin.plugin.v1.UpRequest
-	(*PrepareResponse)(nil),   // 15: kevin.plugin.v1.PrepareResponse
-	(*DownRequest)(nil),       // 16: kevin.plugin.v1.DownRequest
-	(*Event)(nil),             // 17: kevin.plugin.v1.Event
-	(*LogLine)(nil),           // 18: kevin.plugin.v1.LogLine
-	(*Progress)(nil),          // 19: kevin.plugin.v1.Progress
-	(*Result)(nil),            // 20: kevin.plugin.v1.Result
-	(*ContainerInfo)(nil),     // 21: kevin.plugin.v1.ContainerInfo
-	(*Netns)(nil),             // 22: kevin.plugin.v1.Netns
-	(*StepContainers)(nil),    // 23: kevin.plugin.v1.StepContainers
-	(*NetworkFault)(nil),      // 24: kevin.plugin.v1.NetworkFault
-	(*RelayTarget)(nil),       // 25: kevin.plugin.v1.RelayTarget
-	(*Upstream)(nil),          // 26: kevin.plugin.v1.Upstream
-	(*ExposedPort)(nil),       // 27: kevin.plugin.v1.ExposedPort
-	(*Detail)(nil),            // 28: kevin.plugin.v1.Detail
-	(*ExportRequest)(nil),     // 29: kevin.plugin.v1.ExportRequest
-	(*ExportResponse)(nil),    // 30: kevin.plugin.v1.ExportResponse
-	(*ToolCallRequest)(nil),   // 31: kevin.plugin.v1.ToolCallRequest
-	(*ToolCallResponse)(nil),  // 32: kevin.plugin.v1.ToolCallResponse
-	(*Route)(nil),             // 33: kevin.plugin.v1.Route
-	(*Intercept)(nil),         // 34: kevin.plugin.v1.Intercept
-	(*UserMessage)(nil),       // 35: kevin.plugin.v1.UserMessage
-	nil,                       // 36: kevin.plugin.v1.Environment.ProxyEnvEntry
-	nil,                       // 37: kevin.plugin.v1.Environment.RelaySocks5UdpAddrsEntry
-	nil,                       // 38: kevin.plugin.v1.Outputs.ValuesEntry
-	nil,                       // 39: kevin.plugin.v1.UpRequest.DepsEntry
-	nil,                       // 40: kevin.plugin.v1.ExposedPort.RelayUdpAddrsEntry
-	nil,                       // 41: kevin.plugin.v1.ToolCallRequest.DepsEntry
+	(OwnershipState)(0),       // 3: kevin.plugin.v1.OwnershipState
+	(Protocol)(0),             // 4: kevin.plugin.v1.Protocol
+	(RouteMode)(0),            // 5: kevin.plugin.v1.RouteMode
+	(*InfoRequest)(nil),       // 6: kevin.plugin.v1.InfoRequest
+	(*InfoResponse)(nil),      // 7: kevin.plugin.v1.InfoResponse
+	(*StepType)(nil),          // 8: kevin.plugin.v1.StepType
+	(*ToolDefinition)(nil),    // 9: kevin.plugin.v1.ToolDefinition
+	(*ConfigureRequest)(nil),  // 10: kevin.plugin.v1.ConfigureRequest
+	(*ConfigureResponse)(nil), // 11: kevin.plugin.v1.ConfigureResponse
+	(*Environment)(nil),       // 12: kevin.plugin.v1.Environment
+	(*Value)(nil),             // 13: kevin.plugin.v1.Value
+	(*Outputs)(nil),           // 14: kevin.plugin.v1.Outputs
+	(*UpRequest)(nil),         // 15: kevin.plugin.v1.UpRequest
+	(*Ownership)(nil),         // 16: kevin.plugin.v1.Ownership
+	(*PrepareResponse)(nil),   // 17: kevin.plugin.v1.PrepareResponse
+	(*DownRequest)(nil),       // 18: kevin.plugin.v1.DownRequest
+	(*Event)(nil),             // 19: kevin.plugin.v1.Event
+	(*LogLine)(nil),           // 20: kevin.plugin.v1.LogLine
+	(*Progress)(nil),          // 21: kevin.plugin.v1.Progress
+	(*Result)(nil),            // 22: kevin.plugin.v1.Result
+	(*ContainerInfo)(nil),     // 23: kevin.plugin.v1.ContainerInfo
+	(*Netns)(nil),             // 24: kevin.plugin.v1.Netns
+	(*StepContainers)(nil),    // 25: kevin.plugin.v1.StepContainers
+	(*NetworkFault)(nil),      // 26: kevin.plugin.v1.NetworkFault
+	(*RelayTarget)(nil),       // 27: kevin.plugin.v1.RelayTarget
+	(*Upstream)(nil),          // 28: kevin.plugin.v1.Upstream
+	(*ExposedPort)(nil),       // 29: kevin.plugin.v1.ExposedPort
+	(*Detail)(nil),            // 30: kevin.plugin.v1.Detail
+	(*ExportRequest)(nil),     // 31: kevin.plugin.v1.ExportRequest
+	(*ExportResponse)(nil),    // 32: kevin.plugin.v1.ExportResponse
+	(*ToolCallRequest)(nil),   // 33: kevin.plugin.v1.ToolCallRequest
+	(*ToolCallResponse)(nil),  // 34: kevin.plugin.v1.ToolCallResponse
+	(*Route)(nil),             // 35: kevin.plugin.v1.Route
+	(*Intercept)(nil),         // 36: kevin.plugin.v1.Intercept
+	(*UserMessage)(nil),       // 37: kevin.plugin.v1.UserMessage
+	nil,                       // 38: kevin.plugin.v1.Environment.ProxyEnvEntry
+	nil,                       // 39: kevin.plugin.v1.Environment.RelaySocks5UdpAddrsEntry
+	nil,                       // 40: kevin.plugin.v1.Outputs.ValuesEntry
+	nil,                       // 41: kevin.plugin.v1.UpRequest.DepsEntry
+	nil,                       // 42: kevin.plugin.v1.ExposedPort.RelayUdpAddrsEntry
+	nil,                       // 43: kevin.plugin.v1.ToolCallRequest.DepsEntry
 }
 var file_pb_plugin_proto_depIdxs = []int32{
-	7,  // 0: kevin.plugin.v1.InfoResponse.steps:type_name -> kevin.plugin.v1.StepType
+	8,  // 0: kevin.plugin.v1.InfoResponse.steps:type_name -> kevin.plugin.v1.StepType
 	0,  // 1: kevin.plugin.v1.StepType.kind:type_name -> kevin.plugin.v1.StepKind
-	8,  // 2: kevin.plugin.v1.StepType.tools:type_name -> kevin.plugin.v1.ToolDefinition
-	11, // 3: kevin.plugin.v1.ConfigureRequest.env:type_name -> kevin.plugin.v1.Environment
-	36, // 4: kevin.plugin.v1.Environment.proxy_env:type_name -> kevin.plugin.v1.Environment.ProxyEnvEntry
+	9,  // 2: kevin.plugin.v1.StepType.tools:type_name -> kevin.plugin.v1.ToolDefinition
+	12, // 3: kevin.plugin.v1.ConfigureRequest.env:type_name -> kevin.plugin.v1.Environment
+	38, // 4: kevin.plugin.v1.Environment.proxy_env:type_name -> kevin.plugin.v1.Environment.ProxyEnvEntry
 	1,  // 5: kevin.plugin.v1.Environment.engine:type_name -> kevin.plugin.v1.Engine
 	2,  // 6: kevin.plugin.v1.Environment.scope:type_name -> kevin.plugin.v1.Scope
-	37, // 7: kevin.plugin.v1.Environment.relay_socks5_udp_addrs:type_name -> kevin.plugin.v1.Environment.RelaySocks5UdpAddrsEntry
-	38, // 8: kevin.plugin.v1.Outputs.values:type_name -> kevin.plugin.v1.Outputs.ValuesEntry
-	11, // 9: kevin.plugin.v1.UpRequest.env:type_name -> kevin.plugin.v1.Environment
-	39, // 10: kevin.plugin.v1.UpRequest.deps:type_name -> kevin.plugin.v1.UpRequest.DepsEntry
-	23, // 11: kevin.plugin.v1.UpRequest.containers:type_name -> kevin.plugin.v1.StepContainers
-	11, // 12: kevin.plugin.v1.DownRequest.env:type_name -> kevin.plugin.v1.Environment
-	13, // 13: kevin.plugin.v1.DownRequest.outputs:type_name -> kevin.plugin.v1.Outputs
-	18, // 14: kevin.plugin.v1.Event.log:type_name -> kevin.plugin.v1.LogLine
-	19, // 15: kevin.plugin.v1.Event.progress:type_name -> kevin.plugin.v1.Progress
-	20, // 16: kevin.plugin.v1.Event.result:type_name -> kevin.plugin.v1.Result
-	13, // 17: kevin.plugin.v1.Result.outputs:type_name -> kevin.plugin.v1.Outputs
-	33, // 18: kevin.plugin.v1.Result.routes:type_name -> kevin.plugin.v1.Route
-	27, // 19: kevin.plugin.v1.Result.exposed_ports:type_name -> kevin.plugin.v1.ExposedPort
-	28, // 20: kevin.plugin.v1.Result.details:type_name -> kevin.plugin.v1.Detail
-	21, // 21: kevin.plugin.v1.Result.containers:type_name -> kevin.plugin.v1.ContainerInfo
-	24, // 22: kevin.plugin.v1.Result.faults:type_name -> kevin.plugin.v1.NetworkFault
-	22, // 23: kevin.plugin.v1.ContainerInfo.netns:type_name -> kevin.plugin.v1.Netns
-	2,  // 24: kevin.plugin.v1.StepContainers.scope:type_name -> kevin.plugin.v1.Scope
-	21, // 25: kevin.plugin.v1.StepContainers.containers:type_name -> kevin.plugin.v1.ContainerInfo
-	25, // 26: kevin.plugin.v1.Upstream.relay:type_name -> kevin.plugin.v1.RelayTarget
-	3,  // 27: kevin.plugin.v1.ExposedPort.protocol:type_name -> kevin.plugin.v1.Protocol
-	26, // 28: kevin.plugin.v1.ExposedPort.upstream:type_name -> kevin.plugin.v1.Upstream
-	40, // 29: kevin.plugin.v1.ExposedPort.relay_udp_addrs:type_name -> kevin.plugin.v1.ExposedPort.RelayUdpAddrsEntry
-	12, // 30: kevin.plugin.v1.Detail.value:type_name -> kevin.plugin.v1.Value
-	11, // 31: kevin.plugin.v1.ExportRequest.env:type_name -> kevin.plugin.v1.Environment
-	13, // 32: kevin.plugin.v1.ExportResponse.out:type_name -> kevin.plugin.v1.Outputs
-	21, // 33: kevin.plugin.v1.ExportResponse.containers:type_name -> kevin.plugin.v1.ContainerInfo
-	11, // 34: kevin.plugin.v1.ToolCallRequest.env:type_name -> kevin.plugin.v1.Environment
-	41, // 35: kevin.plugin.v1.ToolCallRequest.deps:type_name -> kevin.plugin.v1.ToolCallRequest.DepsEntry
-	26, // 36: kevin.plugin.v1.Route.upstream:type_name -> kevin.plugin.v1.Upstream
-	34, // 37: kevin.plugin.v1.Route.intercept:type_name -> kevin.plugin.v1.Intercept
-	4,  // 38: kevin.plugin.v1.Route.mode:type_name -> kevin.plugin.v1.RouteMode
-	12, // 39: kevin.plugin.v1.Outputs.ValuesEntry.value:type_name -> kevin.plugin.v1.Value
-	13, // 40: kevin.plugin.v1.UpRequest.DepsEntry.value:type_name -> kevin.plugin.v1.Outputs
-	13, // 41: kevin.plugin.v1.ToolCallRequest.DepsEntry.value:type_name -> kevin.plugin.v1.Outputs
-	5,  // 42: kevin.plugin.v1.Plugin.Info:input_type -> kevin.plugin.v1.InfoRequest
-	9,  // 43: kevin.plugin.v1.Plugin.Configure:input_type -> kevin.plugin.v1.ConfigureRequest
-	14, // 44: kevin.plugin.v1.Plugin.Prepare:input_type -> kevin.plugin.v1.UpRequest
-	14, // 45: kevin.plugin.v1.Plugin.Up:input_type -> kevin.plugin.v1.UpRequest
-	16, // 46: kevin.plugin.v1.Plugin.Down:input_type -> kevin.plugin.v1.DownRequest
-	29, // 47: kevin.plugin.v1.Plugin.Export:input_type -> kevin.plugin.v1.ExportRequest
-	31, // 48: kevin.plugin.v1.Plugin.CallTool:input_type -> kevin.plugin.v1.ToolCallRequest
-	6,  // 49: kevin.plugin.v1.Plugin.Info:output_type -> kevin.plugin.v1.InfoResponse
-	10, // 50: kevin.plugin.v1.Plugin.Configure:output_type -> kevin.plugin.v1.ConfigureResponse
-	15, // 51: kevin.plugin.v1.Plugin.Prepare:output_type -> kevin.plugin.v1.PrepareResponse
-	17, // 52: kevin.plugin.v1.Plugin.Up:output_type -> kevin.plugin.v1.Event
-	17, // 53: kevin.plugin.v1.Plugin.Down:output_type -> kevin.plugin.v1.Event
-	30, // 54: kevin.plugin.v1.Plugin.Export:output_type -> kevin.plugin.v1.ExportResponse
-	32, // 55: kevin.plugin.v1.Plugin.CallTool:output_type -> kevin.plugin.v1.ToolCallResponse
-	49, // [49:56] is the sub-list for method output_type
-	42, // [42:49] is the sub-list for method input_type
-	42, // [42:42] is the sub-list for extension type_name
-	42, // [42:42] is the sub-list for extension extendee
-	0,  // [0:42] is the sub-list for field type_name
+	39, // 7: kevin.plugin.v1.Environment.relay_socks5_udp_addrs:type_name -> kevin.plugin.v1.Environment.RelaySocks5UdpAddrsEntry
+	40, // 8: kevin.plugin.v1.Outputs.values:type_name -> kevin.plugin.v1.Outputs.ValuesEntry
+	12, // 9: kevin.plugin.v1.UpRequest.env:type_name -> kevin.plugin.v1.Environment
+	41, // 10: kevin.plugin.v1.UpRequest.deps:type_name -> kevin.plugin.v1.UpRequest.DepsEntry
+	25, // 11: kevin.plugin.v1.UpRequest.containers:type_name -> kevin.plugin.v1.StepContainers
+	16, // 12: kevin.plugin.v1.UpRequest.ownership:type_name -> kevin.plugin.v1.Ownership
+	3,  // 13: kevin.plugin.v1.Ownership.state:type_name -> kevin.plugin.v1.OwnershipState
+	12, // 14: kevin.plugin.v1.DownRequest.env:type_name -> kevin.plugin.v1.Environment
+	14, // 15: kevin.plugin.v1.DownRequest.outputs:type_name -> kevin.plugin.v1.Outputs
+	16, // 16: kevin.plugin.v1.DownRequest.ownership:type_name -> kevin.plugin.v1.Ownership
+	20, // 17: kevin.plugin.v1.Event.log:type_name -> kevin.plugin.v1.LogLine
+	21, // 18: kevin.plugin.v1.Event.progress:type_name -> kevin.plugin.v1.Progress
+	22, // 19: kevin.plugin.v1.Event.result:type_name -> kevin.plugin.v1.Result
+	16, // 20: kevin.plugin.v1.Event.ownership:type_name -> kevin.plugin.v1.Ownership
+	14, // 21: kevin.plugin.v1.Result.outputs:type_name -> kevin.plugin.v1.Outputs
+	35, // 22: kevin.plugin.v1.Result.routes:type_name -> kevin.plugin.v1.Route
+	29, // 23: kevin.plugin.v1.Result.exposed_ports:type_name -> kevin.plugin.v1.ExposedPort
+	30, // 24: kevin.plugin.v1.Result.details:type_name -> kevin.plugin.v1.Detail
+	23, // 25: kevin.plugin.v1.Result.containers:type_name -> kevin.plugin.v1.ContainerInfo
+	26, // 26: kevin.plugin.v1.Result.faults:type_name -> kevin.plugin.v1.NetworkFault
+	16, // 27: kevin.plugin.v1.Result.ownership:type_name -> kevin.plugin.v1.Ownership
+	24, // 28: kevin.plugin.v1.ContainerInfo.netns:type_name -> kevin.plugin.v1.Netns
+	2,  // 29: kevin.plugin.v1.StepContainers.scope:type_name -> kevin.plugin.v1.Scope
+	23, // 30: kevin.plugin.v1.StepContainers.containers:type_name -> kevin.plugin.v1.ContainerInfo
+	27, // 31: kevin.plugin.v1.Upstream.relay:type_name -> kevin.plugin.v1.RelayTarget
+	4,  // 32: kevin.plugin.v1.ExposedPort.protocol:type_name -> kevin.plugin.v1.Protocol
+	28, // 33: kevin.plugin.v1.ExposedPort.upstream:type_name -> kevin.plugin.v1.Upstream
+	42, // 34: kevin.plugin.v1.ExposedPort.relay_udp_addrs:type_name -> kevin.plugin.v1.ExposedPort.RelayUdpAddrsEntry
+	13, // 35: kevin.plugin.v1.Detail.value:type_name -> kevin.plugin.v1.Value
+	12, // 36: kevin.plugin.v1.ExportRequest.env:type_name -> kevin.plugin.v1.Environment
+	16, // 37: kevin.plugin.v1.ExportRequest.ownership:type_name -> kevin.plugin.v1.Ownership
+	14, // 38: kevin.plugin.v1.ExportResponse.out:type_name -> kevin.plugin.v1.Outputs
+	23, // 39: kevin.plugin.v1.ExportResponse.containers:type_name -> kevin.plugin.v1.ContainerInfo
+	12, // 40: kevin.plugin.v1.ToolCallRequest.env:type_name -> kevin.plugin.v1.Environment
+	43, // 41: kevin.plugin.v1.ToolCallRequest.deps:type_name -> kevin.plugin.v1.ToolCallRequest.DepsEntry
+	28, // 42: kevin.plugin.v1.Route.upstream:type_name -> kevin.plugin.v1.Upstream
+	36, // 43: kevin.plugin.v1.Route.intercept:type_name -> kevin.plugin.v1.Intercept
+	5,  // 44: kevin.plugin.v1.Route.mode:type_name -> kevin.plugin.v1.RouteMode
+	13, // 45: kevin.plugin.v1.Outputs.ValuesEntry.value:type_name -> kevin.plugin.v1.Value
+	14, // 46: kevin.plugin.v1.UpRequest.DepsEntry.value:type_name -> kevin.plugin.v1.Outputs
+	14, // 47: kevin.plugin.v1.ToolCallRequest.DepsEntry.value:type_name -> kevin.plugin.v1.Outputs
+	6,  // 48: kevin.plugin.v1.Plugin.Info:input_type -> kevin.plugin.v1.InfoRequest
+	10, // 49: kevin.plugin.v1.Plugin.Configure:input_type -> kevin.plugin.v1.ConfigureRequest
+	15, // 50: kevin.plugin.v1.Plugin.Prepare:input_type -> kevin.plugin.v1.UpRequest
+	15, // 51: kevin.plugin.v1.Plugin.Up:input_type -> kevin.plugin.v1.UpRequest
+	15, // 52: kevin.plugin.v1.Plugin.Ensure:input_type -> kevin.plugin.v1.UpRequest
+	18, // 53: kevin.plugin.v1.Plugin.Down:input_type -> kevin.plugin.v1.DownRequest
+	31, // 54: kevin.plugin.v1.Plugin.Export:input_type -> kevin.plugin.v1.ExportRequest
+	33, // 55: kevin.plugin.v1.Plugin.CallTool:input_type -> kevin.plugin.v1.ToolCallRequest
+	7,  // 56: kevin.plugin.v1.Plugin.Info:output_type -> kevin.plugin.v1.InfoResponse
+	11, // 57: kevin.plugin.v1.Plugin.Configure:output_type -> kevin.plugin.v1.ConfigureResponse
+	17, // 58: kevin.plugin.v1.Plugin.Prepare:output_type -> kevin.plugin.v1.PrepareResponse
+	19, // 59: kevin.plugin.v1.Plugin.Up:output_type -> kevin.plugin.v1.Event
+	19, // 60: kevin.plugin.v1.Plugin.Ensure:output_type -> kevin.plugin.v1.Event
+	19, // 61: kevin.plugin.v1.Plugin.Down:output_type -> kevin.plugin.v1.Event
+	32, // 62: kevin.plugin.v1.Plugin.Export:output_type -> kevin.plugin.v1.ExportResponse
+	34, // 63: kevin.plugin.v1.Plugin.CallTool:output_type -> kevin.plugin.v1.ToolCallResponse
+	56, // [56:64] is the sub-list for method output_type
+	48, // [48:56] is the sub-list for method input_type
+	48, // [48:48] is the sub-list for extension type_name
+	48, // [48:48] is the sub-list for extension extendee
+	0,  // [0:48] is the sub-list for field type_name
 }
 
 func init() { file_pb_plugin_proto_init() }
@@ -2992,12 +3242,13 @@ func file_pb_plugin_proto_init() {
 	file_pb_plugin_proto_msgTypes[7].OneofWrappers = []any{
 		(*Value_StringValue)(nil),
 	}
-	file_pb_plugin_proto_msgTypes[12].OneofWrappers = []any{
+	file_pb_plugin_proto_msgTypes[13].OneofWrappers = []any{
 		(*Event_Log)(nil),
 		(*Event_Progress)(nil),
 		(*Event_Result)(nil),
+		(*Event_Ownership)(nil),
 	}
-	file_pb_plugin_proto_msgTypes[21].OneofWrappers = []any{
+	file_pb_plugin_proto_msgTypes[22].OneofWrappers = []any{
 		(*Upstream_Addr)(nil),
 		(*Upstream_Relay)(nil),
 	}
@@ -3006,8 +3257,8 @@ func file_pb_plugin_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pb_plugin_proto_rawDesc), len(file_pb_plugin_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   37,
+			NumEnums:      6,
+			NumMessages:   38,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

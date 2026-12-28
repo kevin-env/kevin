@@ -25,6 +25,16 @@ const ErrUnknownStep = Error("api: no such step")
 // start.
 const ErrBusy = Error("api: step is busy")
 
+// BusyError is [ErrBusy] with the console's reason, which names the step that
+// is running.
+type BusyError struct {
+	Reason string
+}
+
+func (e *BusyError) Error() string { return string(ErrBusy) + ": " + e.Reason }
+
+func (e *BusyError) Unwrap() error { return ErrBusy }
+
 // Console routes, shared by the client and the console's handlers.
 const (
 	StatusPath = "/api/status"
@@ -99,6 +109,10 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	case http.StatusNotFound:
 		return ErrUnknownStep
 	case http.StatusConflict:
+		reason, _ := io.ReadAll(io.LimitReader(res.Body, maxReason))
+		if msg := strings.TrimSpace(string(reason)); msg != "" {
+			return &BusyError{Reason: msg}
+		}
 		return ErrBusy
 	default:
 		reason, _ := io.ReadAll(io.LimitReader(res.Body, maxReason))

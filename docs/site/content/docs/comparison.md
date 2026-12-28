@@ -5,7 +5,7 @@ weight: 100
 
 # kevin vs. other tools
 
-kevin combines four things: an environment that exists only while you use it, a DAG that runs independent steps in parallel, a proxy that terminates TLS, controls egress, and can intercept real hostnames, and a plugin protocol that any language can implement. This page compares kevin with other tools, from the most similar to the least.
+kevin combines four things: a local environment with reusable setup resources, a DAG that runs independent steps in parallel, a proxy that terminates TLS, controls egress, and can intercept real hostnames, and a plugin protocol that any language can implement. This page compares kevin with other tools, from the most similar to the least.
 
 ## Garden
 
@@ -19,7 +19,7 @@ If you use Garden and do not need traffic control, Garden covers the same job. k
 
 Terraform's [dependency graph](https://developer.hashicorp.com/terraform/internals/graph) is a DAG, and its providers are separate processes that use a [gRPC plugin protocol](https://developer.hashicorp.com/terraform/plugin/terraform-plugin-protocol). kevin's plugin model uses the same idea.
 
-The graphs have different purposes. Terraform's [state file](https://developer.hashicorp.com/terraform/language/state/purpose) maps configuration to long-lived resources, such as a virtual machine or a DNS record, across runs. kevin has no state file: it finds its resources by container labels, so a crashed run leaves nothing to reconcile. Terraform has no console, proxy, or egress control.
+The graphs have different purposes. Terraform's [state file](https://developer.hashicorp.com/terraform/language/state/purpose) maps configuration to long-lived resources, such as a virtual machine or a DNS record, across runs. kevin discovers resources from live state, such as container labels. It also keeps advisory ownership records, which can help verify ownership but are not an authoritative resource ledger. Terraform has no console, proxy, or egress control.
 
 Use Terraform for the cloud resources an environment depends on. Use kevin for the local environment itself.
 

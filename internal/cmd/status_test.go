@@ -36,7 +36,9 @@ func TestPrintStatus(t *testing.T) {
 			assert.Equal(t, "/api/status", r.URL.Path)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"project":"demo","network":"kevin-demo",` +
-				`"steps":[{"name":"web","state":"ready"},{"name":"db","state":"failed","message":"connect: refused"}]}`))
+				`"steps":[{"scope":"env","name":"web","state":"ready"},` +
+				`{"scope":"setup","name":"db","state":"ready"},` +
+				`{"scope":"env","name":"db","state":"failed","message":"connect: refused"}]}`))
 		}))
 		t.Cleanup(srv.Close)
 
@@ -46,12 +48,17 @@ func TestPrintStatus(t *testing.T) {
 
 		var buf bytes.Buffer
 		require.NoError(t, printStatus(t.Context(), &buf, state))
-		out := buf.String()
-		assert.Contains(t, out, "web")
-		assert.Contains(t, out, "ready")
-		assert.Contains(t, out, "db")
-		assert.Contains(t, out, "failed")
-		assert.Contains(t, out, "connect: refused")
+		lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+		rows := make([][]string, len(lines))
+		for i, line := range lines {
+			rows[i] = strings.Fields(line)
+		}
+		assert.Equal(t, [][]string{
+			{"STEP", "STATE", "MESSAGE"},
+			{"env.web", "ready"},
+			{"setup.db", "ready"},
+			{"env.db", "failed", "connect:", "refused"},
+		}, rows)
 	})
 
 	t.Run("a live run whose console cannot be reached fails", func(t *testing.T) {

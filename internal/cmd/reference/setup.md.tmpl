@@ -7,7 +7,7 @@ weight: 2
 
 # `kevin setup`
 
-Starts the `setup` steps in dependency order, and leaves them running after it exits. Use `setup` for something that many `kevin run`s share, such as a kind cluster. Remove the steps with [`kevin teardown`]({{< relref "/docs/reference/commands/teardown" >}}).
+Creates or reuses `setup` steps in dependency order and removes nothing. It does not start `env` steps. Each step type must support persistent setup. [`kevin run`]({{< relref "/docs/reference/commands/run" >}}) also starts setup steps. [`kevin teardown`]({{< relref "/docs/reference/commands/teardown" >}}) removes them.
 
 ```sh
 kevin setup

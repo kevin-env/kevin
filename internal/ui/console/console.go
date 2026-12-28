@@ -25,6 +25,7 @@ import (
 
 	"github.com/a-h/templ"
 
+	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/logging"
 	"github.com/kevin-env/kevin/internal/run/api"
 	"github.com/kevin-env/kevin/internal/run/session"
@@ -162,7 +163,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 }
 
 // graph renders the Graph tab with the groups named in the comma-separated
-// open query parameter expanded. The page fetches it again on every step
+// open query parameter, each "<scope>.<group>", expanded. The page fetches it again on every step
 // change.
 func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
 	open := map[string]bool{}
@@ -192,14 +193,18 @@ func (s *Server) rerun(w http.ResponseWriter, r *http.Request) {
 		log.Ctx(r.Context()).Debug("rerun step", "step", name, "error", err)
 		// A step that ran and failed already reported it over the SSE
 		// stream (RerunStep's own doc comment); this handler has nothing
-		// to add. A step rejected before it ran at all (ErrStepBusy,
-		// ErrUnknownStep, ErrShuttingDown) never touched the store, so those are the cases
-		// worth an HTTP error.
+		// to add. A step rejected before it ran at all (ErrStepBusy, ErrMissingDependency,
+		// ErrUnknownStep, ErrShuttingDown, an ambiguous selector) never touched
+		// the store, so those are the cases worth an HTTP error.
+		if errors.Is(err, config.ErrAmbiguousSelector) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		if errors.Is(err, session.ErrShuttingDown) {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
-		if errors.Is(err, session.ErrStepBusy) {
+		if errors.Is(err, session.ErrStepBusy) || errors.Is(err, session.ErrMissingDependency) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}

@@ -36,12 +36,14 @@ type clusterLifecycle interface {
 	Nodes(ctx context.Context) ([]string, error)
 
 	// Fingerprint reports everything that Create would build the cluster
-	// from, as one comparable string. A cluster is reused when the
-	// fingerprint of its last Create equals this one.
+	// from, as one comparable string. A cluster whose recorded fingerprint
+	// digest differs from this one's was created from other settings.
 	Fingerprint(spec createSpec) (string, error)
 
-	// Create removes any previous cluster of the same name, then creates a
-	// new one on the project network, and returns its nodes.
+	// Create creates a cluster that does not exist yet, on the project
+	// network, and returns its nodes. It removes nothing that existed before
+	// the call, and a failed Create removes only what it made. A caller that
+	// replaces a cluster deletes it first.
 	Create(ctx context.Context, spec createSpec, out plugin.Emitter) ([]string, error)
 
 	// Delete removes the cluster. It succeeds when there is none.
@@ -93,12 +95,13 @@ type clusterCIDRs interface {
 	ClusterCIDRs() []string
 }
 
-// nodeCounter is implemented by a driver whose cluster can come back from an
-// earlier build with another node count than the with block asks for, because
-// the tool ignores the node count of a profile that exists.
+// nodeCounter is implemented by a driver that knows from the with block how
+// many nodes a cluster has. It shows, without any record, that a cluster does
+// not fit the step: a partial one, or one from an earlier build of a tool that
+// ignores the node count of a profile that exists.
 type nodeCounter interface {
 	// NodeCount is the number of nodes the with block asks for, control
-	// plane included.
+	// plane included, or 0 when the with block does not say.
 	NodeCount() int
 }
 

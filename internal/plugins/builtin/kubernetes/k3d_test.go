@@ -348,13 +348,13 @@ func TestK3dDriverCreate(t *testing.T) {
 	}
 	server := []string{"k3d-demo-server-0"}
 
-	t.Run("removes the old cluster, creates a new one, and writes the kubeconfig", func(t *testing.T) {
+	t.Run("creates the cluster, removes nothing first, and writes the kubeconfig", func(t *testing.T) {
 		d, calls := stubbed(t, fakeRuntime{}, nil, server)
 
 		nodes, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"k3d-demo-server-0"}, nodes)
-		assert.Equal(t, []string{"delete", "create", "kubeconfig"}, *calls)
+		assert.Equal(t, []string{"create", "kubeconfig"}, *calls)
 	})
 
 	t.Run("creates the network before the cluster", func(t *testing.T) {
@@ -380,7 +380,7 @@ func TestK3dDriverCreate(t *testing.T) {
 
 		_, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.Error(t, err)
-		assert.Equal(t, []string{"delete", "create", "delete"}, *calls)
+		assert.Equal(t, []string{"create", "delete"}, *calls)
 	})
 
 	t.Run("retain keeps the cluster after a failure", func(t *testing.T) {
@@ -389,7 +389,7 @@ func TestK3dDriverCreate(t *testing.T) {
 
 		_, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.Error(t, err)
-		assert.Equal(t, []string{"delete", "create"}, *calls)
+		assert.Equal(t, []string{"create"}, *calls)
 	})
 
 	t.Run("a cluster with no nodes is an error", func(t *testing.T) {
@@ -413,6 +413,20 @@ func TestK3dDriverDelete(t *testing.T) {
 
 		require.NoError(t, d.Delete(t.Context(), &capture{}))
 		assert.Equal(t, "kevin-k3d-demo", network)
+	})
+
+	t.Run("removes the tools container a killed create left behind", func(t *testing.T) {
+		var removed string
+		rt := fakeRuntime{remove: func(_ context.Context, name string) error {
+			removed = name
+			return nil
+		}}
+		cli := newMockk3dCLI(t)
+		cli.EXPECT().Delete(mock.Anything, "demo", mock.Anything, mock.Anything).Return(nil)
+		d := &k3dDriver{name: "demo", rt: rt, cli: cli}
+
+		require.NoError(t, d.Delete(t.Context(), &capture{}))
+		assert.Equal(t, "k3d-demo-tools", removed)
 	})
 
 	t.Run("a network still in use is an error", func(t *testing.T) {
@@ -537,4 +551,11 @@ func TestK3dDriverNodeProxyEnv(t *testing.T) {
 		assert.Equal(t, "localhost,"+k3dNodeNoProxy, got[key], key)
 	}
 	assert.Equal(t, "localhost", d.env.ProxyEnv["NO_PROXY"], "the shared proxy env must not change")
+}
+
+func TestK3dDriverNodeCount(t *testing.T) {
+	drv, err := newK3dDriver(config{Workers: map[string]map[string]any{"a": {}, "b": {}}}, plugin.Env{}, "demo", "", nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, 3, drv.NodeCount())
 }

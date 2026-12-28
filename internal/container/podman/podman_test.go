@@ -13,7 +13,6 @@ import (
 
 	"github.com/kevin-env/kevin/internal/command/commandtest"
 	"github.com/kevin-env/kevin/internal/container"
-	"github.com/kevin-env/kevin/internal/container/clirt"
 	"github.com/kevin-env/kevin/internal/uerr"
 )
 
@@ -47,7 +46,7 @@ func TestDialect(t *testing.T) {
 				created = append(created, cmd.Args...)
 				return nil
 			})
-		c := Client{Client: clirt.Client[flavor]{Runner: runner}}
+		c := Client{Runner: runner}
 
 		require.NoError(t, c.NetworkCreate(t.Context(), "n", container.NetworkOptions{}))
 
@@ -62,7 +61,7 @@ func TestDialect(t *testing.T) {
 				_, _ = io.WriteString(cmd.Stderr, "unauthorized: authentication required\n")
 				return errors.New("exit status 125")
 			})
-		c := Client{Client: clirt.Client[flavor]{Runner: runner}}
+		c := Client{Runner: runner}
 
 		_, err := c.Run(t.Context(), container.RunSpec{Name: "x", Image: "acme/widget"})
 
@@ -80,7 +79,7 @@ func TestDockerHost(t *testing.T) {
 				_, _ = io.WriteString(cmd.Stdout, out)
 				return err
 			})
-		return Client{Client: clirt.Client[flavor]{Runner: runner}}.DockerHost(t.Context())
+		return Client{Runner: runner}.DockerHost(t.Context())
 	}
 
 	t.Run("prefixes the socket path with unix://", func(t *testing.T) {

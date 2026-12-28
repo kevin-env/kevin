@@ -54,6 +54,16 @@ func newKindDriver(cfg config, env plugin.Env, name, kubeconfig string, rt conta
 	return &kindDriver{cfg: cfg, env: env, name: name, kubeconfig: kubeconfig, rt: rt, cli: kindcmd.New(command.Default)}
 }
 
+// NodeCount is the number of nodes of the generated config: the control plane
+// and every worker. It is 0 with a hand-written config, which kevin does not
+// read.
+func (d *kindDriver) NodeCount() int {
+	if strings.TrimSpace(d.cfg.Kind.Config) != "" {
+		return 0
+	}
+	return 1 + len(d.cfg.Workers)
+}
+
 // Nodes lists the node containers of the cluster.
 func (d *kindDriver) Nodes(ctx context.Context) ([]string, error) {
 	nodes, err := d.cli.GetNodes(ctx, d.name, providerEnv(d.env))
@@ -71,21 +81,13 @@ func (d *kindDriver) Fingerprint(spec createSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return generated + "\n# proxy=" + proxyEnv(d.cfg, d.env.ProxyEnv)["HTTP_PROXY"], nil
+	return generated + "\n# image=" + d.cfg.Kind.Image + "\n# proxy=" + proxyEnv(d.cfg, d.env.ProxyEnv)["HTTP_PROXY"], nil
 }
 
-// Create removes a stale cluster of the same name, then creates a fresh
-// one.
+// Create creates a cluster that does not exist yet. It removes nothing: a
+// caller that replaces a cluster deletes it first.
 func (d *kindDriver) Create(ctx context.Context, spec createSpec, out plugin.Emitter) ([]string, error) {
 	provider := providerEnv(d.env)
-
-	// A cluster of this name may survive a crash, or the caller may have
-	// found one whose config changed. Ensure it is deleted before we bring
-	// it up again - kind delete cluster is documented as idempotent, a
-	// no-op success when the cluster is already gone.
-	if err := d.Delete(ctx, out); err != nil {
-		return nil, fmt.Errorf("kubernetes: kind: remove the previous cluster %q: %w", d.name, err)
-	}
 
 	out.Log("stdout", "creating cluster "+d.name)
 	out.Progress("creating "+d.name, 0, 0)

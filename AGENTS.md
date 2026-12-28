@@ -267,32 +267,39 @@ Key model to hold in your head when changing any of this:
   more step types. A step's `uses: "<plugin>:<step>"` names both parts.
   `builtin` (never declared in `plugins:`) offers `container`, `exec`,
   `fault`, `kubernetes`, `kubectl`, `helm`, `wait`, `route`. One process serves
-  every step type it offers and must be safe for concurrent `Up`/`Down`
-  calls - the DAG can create several steps of the same type at once.
-- **Two independent DAG scopes** sharing one engine/protocol: `setup`
-  (persists across runs, `kevin setup`/`teardown`) and `env` (ephemeral,
-  `kevin run`). State lives under `./.kevin/` (or `./.kevin/<name>/` for a
-  named environment selected with `-e`/`--env`), keyed by project name so
-  two projects, or two named environments in the same project directory,
-  can run concurrently.
-- **gRPC protocol has seven RPCs**: `Info` (provider/version + CUE schemas),
-  `Configure`, `Prepare` (what a step needs before its `Up`, from the same
-  request: its egress hosts), `Up`, `Down`, `Export`, `CallTool` (invokes a
-  plugin-exposed MCP tool). `Up`/`Down` are server-streaming -
-  logs, progress, and the final result all go over the same call, so there's
-  no separate progress service and no `GRPCBroker`/callback path. Everything
-  a plugin needs (docker network name, CA cert, proxy address, workspace
-  path, upstream outputs) is in the request.
+  every step type it offers and must be safe for concurrent
+  `Ensure`/`Up`/`Down` calls - the DAG can create several steps of the same
+  type at once.
+- **Two lifetimes in one graph**: `setup` steps persist. `env` steps are
+  removed on exit when cleanup succeeds. `kevin run` walks one DAG of both
+  scopes. Only `needs` edges order nodes, and one `max_parallel` budget covers
+  both scopes. `kevin setup` walks the setup subgraph and removes nothing.
+  `kevin teardown` removes declared setup nodes in reverse order.
+  State lives under `./.kevin/` (or `./.kevin/<name>/` for a named
+  environment selected with `-e`/`--env`), keyed by project name so two
+  projects, or two named environments in the same project directory, can
+  run concurrently.
+- **gRPC protocol has eight RPCs**: `Info` (provider/version + CUE schemas),
+  `Configure` (once, scope `SCOPE_UNSPECIFIED`), `Prepare` (what a step needs
+  before `Ensure` or `Up`: its egress hosts and ownership keys), `Ensure`
+  (preservation-aware bring-up, required for setup steps), `Up`, `Down`,
+  `Export`, `CallTool` (invokes a plugin-exposed MCP tool). `Ensure`/`Up`/
+  `Down` are server-streaming. All carry logs and progress; `Ensure` and `Up`
+  also carry terminal results. There is no separate progress service or
+  `GRPCBroker`/callback path. Everything a plugin needs (docker network
+  name, CA cert, proxy address, workspace path, upstream outputs) is in the
+  request.
 - **Session bring-up order**: unify `kevin.cue` with core schema → start
   declared plugins → `Info` from each → unify each step's `with` block
   against its plugin's schema → resolve `variables:` → render and
   re-validate every plugin's `config:` block against `vars`/`env`/`project`
   → `Configure` each plugin once → walk the DAG calling `Prepare` (if the step
-  type implements it), installing its egress hosts in the proxy, then `Up`. A malformed
+  type implements it), installing its egress hosts in the proxy, then
+  `Ensure` for a setup node or `Up` for an env node. A malformed
   environment fails at schema-unify, before anything is created - except a
   `with:` field whose value is a single `${...}` marker (a variable, or a
   `needs`/`setup` reference): its real type is only known once that step
-  renders its `with` block at its own `Up` call, so a mismatch there (e.g.
+  renders its `with` block at its own `Ensure`/`Up` call, so a mismatch there (e.g.
   a `string`-typed variable filling a field the plugin's schema types
   `int`) fails at that point instead. A `config:` block has no
   `needs`/`setup` scope, so every marker it carries always resolves before
@@ -300,14 +307,24 @@ Key model to hold in your head when changing any of this:
 - **Cross-step values**: a step's `Result.Outputs` are handed to every step
   with a `needs` edge on it (e.g. a registry endpoint, a kubeconfig path).
   An `env` step's `needs` may additionally name a `setup` step as
-  `setup.<name>` (one-way only) - resolved via that step's `Export` RPC
-  instead of `Up`, since a plain `kevin run` never brings the setup scope
-  up. `${setup.<name>.out.<key>}` reads it back, a CEL variable separate
-  from `needs` (not `needs.setup...`) so a same-scope step literally named
-  `setup` stays unambiguous.
-- **No state file, anywhere.** Container engine resources carry
-  `kevin.project`/`kevin.step` labels; `Down` must be derived from live state and be
-  idempotent (survives a crash mid-run). Same principle for CA
+  `setup.<name>` (one-way only) - an edge in the same graph, resolved from
+  that node's result in the same run. `Export` is only for read-only
+  planning (`kevin do`, MCP `export_step`) and teardown input recovery.
+  A new attempt invalidates its node's result and its consumers'; a failed
+  one does not restore them. `${setup.<name>.out.<key>}` reads it back, a
+  CEL variable separate from `needs` (not `needs.setup...`) so a same-scope
+  step literally named `setup` stays unambiguous.
+- **Reality over recorded ownership** ([ADR-0009](docs/adr/0009-reality-over-records.md)).
+  Container engine resources carry `kevin.project`/`kevin.scope`/`kevin.urn`
+  labels, and the engine keeps the ownership each step reports as an
+  advisory record. Live observation overrides it. A lost record means kevin
+  cannot show that a cluster matches its settings, so the cluster is
+  replaced. `Down` is derived from live state and is idempotent (survives a
+  crash mid-run). A kubernetes cluster, helm release or container under
+  its name is adopted when it matches the declared settings (a container
+  also needs the same image ID), and replaced or taken over otherwise, the
+  same in setup and env.
+  The same principle applies to CA
   (`LoadOrGenerateIntermediate` re-derives/replaces a stale intermediate) and
   for the trust store (`kevin ca uninstall` matches on the root's constant
   `CommonName`, not a saved list - it lives outside the DAG/setup scope

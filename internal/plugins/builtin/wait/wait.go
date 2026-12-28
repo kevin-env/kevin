@@ -145,6 +145,16 @@ func (s Step) Up(ctx context.Context, cfg config, req *plugin.UpRequest, out plu
 	return &plugin.Result{}, nil
 }
 
+// Step must keep satisfying plugin.TypedEnsurer.
+var _ plugin.TypedEnsurer[config] = Step{}
+
+// Ensure runs the same check as [Step.Up] and returns the same result.
+func (s Step) Ensure(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
+	// A probe creates nothing, so there is nothing to preserve. A setup step
+	// that passed in an earlier run proves nothing about the service now.
+	return s.Up(ctx, cfg, req, out)
+}
+
 // validate reports ErrCheck unless exactly one of tcp, http, kubectl, exec,
 // duration is set, and ErrKubectlMode when a kubectl check sets zero, or
 // both, of for and rollout.

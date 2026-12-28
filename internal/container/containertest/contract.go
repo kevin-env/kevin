@@ -203,6 +203,16 @@ func mustAddress(t *testing.T, rt container.Networks, network string) netip.Addr
 	return gw.V4.Next().Next()
 }
 
+// TestImageID checks that ImageID reports the ID of a local image.
+func (s *RuntimeSuite) TestImageID() {
+	t := s.T()
+	id, err := s.Runtime.ImageID(t.Context(), s.image)
+	require.NoError(t, err)
+	assert.NotEmpty(t, id)
+	_, err = s.Runtime.ImageID(t.Context(), "kevin-it-no-such-image:none")
+	require.Error(t, err)
+}
+
 // TestSave checks that Save streams an image archive.
 func (s *RuntimeSuite) TestSave() {
 	t := s.T()

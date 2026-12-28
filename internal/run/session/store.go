@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"slices"
 	"sync"
+
+	"github.com/kevin-env/kevin/internal/config"
 )
 
 const (
@@ -28,9 +30,9 @@ func (Request) event()      {}
 // Call [NewStore]. A Store is safe for concurrent use.
 type Store struct {
 	mu        sync.RWMutex // guards the fields below
-	steps     map[string]*Step
-	order     []string // step names, in the order they were added
-	lines     []Line   // the "All" tab's tail
+	steps     map[config.StepID]*Step
+	order     []config.StepID // steps, in the order they were added
+	lines     []Line          // the "All" tab's tail
 	requests  []Request
 	proxyAddr string
 	onChange  func(Event)
@@ -38,7 +40,7 @@ type Store struct {
 
 // NewStore builds an empty Store.
 func NewStore() *Store {
-	return &Store{steps: map[string]*Step{}}
+	return &Store{steps: map[config.StepID]*Step{}}
 }
 
 // OnChange registers fn to be called after every mutation, with the value
@@ -84,7 +86,7 @@ func validIcon(icon []byte) []byte {
 }
 
 // AddStep puts a step on before it runs, in the Pending state. It reads the
-// identity fields of spec: Name, Label (empty shows Name), Kind, Provider,
+// identity fields of spec: Scope, Name, Label (empty shows Name), Kind, Provider,
 // Icon, Needs, Compact, Group and IsGroup; every other field is ignored. A
 // step already added is left as it is.
 func (s *Store) AddStep(spec Step) {
@@ -92,28 +94,29 @@ func (s *Store) AddStep(spec Step) {
 		spec.Label = spec.Name
 	}
 	s.mu.Lock()
-	if _, ok := s.steps[spec.Name]; !ok {
-		s.steps[spec.Name] = &Step{
-			Name: spec.Name, Label: spec.Label, State: Pending, Kind: spec.Kind, Provider: spec.Provider,
+	id := spec.ID()
+	if _, ok := s.steps[id]; !ok {
+		s.steps[id] = &Step{
+			Scope: spec.Scope, Name: spec.Name, Label: spec.Label, State: Pending, Kind: spec.Kind, Provider: spec.Provider,
 			Icon: validIcon(spec.Icon), Needs: slices.Clone(spec.Needs), Compact: spec.Compact,
 			Group: spec.Group, IsGroup: spec.IsGroup,
 		}
-		s.order = append(s.order, spec.Name)
+		s.order = append(s.order, id)
 	}
-	step := *s.steps[spec.Name]
+	step := *s.steps[id]
 	s.mu.Unlock()
 
 	s.notify(step)
 }
 
 // SetStep moves a step to a new state. An unknown step is added.
-func (s *Store) SetStep(name string, state State, message string) {
+func (s *Store) SetStep(id config.StepID, state State, message string) {
 	s.mu.Lock()
-	step, ok := s.steps[name]
+	step, ok := s.steps[id]
 	if !ok {
-		step = &Step{Name: name, Label: name}
-		s.steps[name] = step
-		s.order = append(s.order, name)
+		step = &Step{Scope: id.Scope, Name: id.Name, Label: id.Name}
+		s.steps[id] = step
+		s.order = append(s.order, id)
 	}
 	step.State = state
 	step.Message = message
@@ -123,11 +126,26 @@ func (s *Store) SetStep(name string, state State, message string) {
 	s.notify(snapshot)
 }
 
+// SetStepIfState moves an existing step only if it is in the expected state.
+func (s *Store) SetStepIfState(id config.StepID, expected, state State, message string) {
+	s.mu.Lock()
+	step, ok := s.steps[id]
+	if !ok || step.State != expected {
+		s.mu.Unlock()
+		return
+	}
+	step.State = state
+	step.Message = message
+	snapshot := *step
+	s.mu.Unlock()
+	s.notify(snapshot)
+}
+
 // AddStepDetail records one row for a step's card. A step can publish more
 // than one detail, so AddStepDetail appends rather than overwrites.
-func (s *Store) AddStepDetail(name string, d Detail) {
+func (s *Store) AddStepDetail(id config.StepID, d Detail) {
 	s.mu.Lock()
-	step, ok := s.steps[name]
+	step, ok := s.steps[id]
 	if !ok {
 		s.mu.Unlock()
 		return
@@ -143,9 +161,9 @@ func (s *Store) AddStepDetail(name string, d Detail) {
 
 // ClearStepDetails removes every detail row a step's card holds. An
 // unknown step is a no-op.
-func (s *Store) ClearStepDetails(name string) {
+func (s *Store) ClearStepDetails(id config.StepID) {
 	s.mu.Lock()
-	step, ok := s.steps[name]
+	step, ok := s.steps[id]
 	if !ok {
 		s.mu.Unlock()
 		return
@@ -159,9 +177,9 @@ func (s *Store) ClearStepDetails(name string) {
 
 // SetStepInputs records a step's resolved `with:` config rows, replacing
 // any previous set. An unknown step is a no-op.
-func (s *Store) SetStepInputs(name string, rows []Detail) {
+func (s *Store) SetStepInputs(id config.StepID, rows []Detail) {
 	s.mu.Lock()
-	step, ok := s.steps[name]
+	step, ok := s.steps[id]
 	if !ok {
 		s.mu.Unlock()
 		return
@@ -175,9 +193,9 @@ func (s *Store) SetStepInputs(name string, rows []Detail) {
 
 // SetStepOutputs records a step's published Result.Outputs rows, replacing
 // any previous set. An unknown step is a no-op.
-func (s *Store) SetStepOutputs(name string, rows []Detail) {
+func (s *Store) SetStepOutputs(id config.StepID, rows []Detail) {
 	s.mu.Lock()
-	step, ok := s.steps[name]
+	step, ok := s.steps[id]
 	if !ok {
 		s.mu.Unlock()
 		return
@@ -192,9 +210,9 @@ func (s *Store) SetStepOutputs(name string, rows []Detail) {
 // SetStepProgress records an estimated completion fraction for a step. An
 // unknown step is a no-op. Unlike the other setters, this notifies a
 // [StepProgress] rather than a [Step].
-func (s *Store) SetStepProgress(name string, fraction float64) {
+func (s *Store) SetStepProgress(id config.StepID, fraction float64) {
 	s.mu.Lock()
-	step, ok := s.steps[name]
+	step, ok := s.steps[id]
 	if !ok {
 		s.mu.Unlock()
 		return
@@ -202,14 +220,14 @@ func (s *Store) SetStepProgress(name string, fraction float64) {
 	step.Progress = fraction
 	s.mu.Unlock()
 
-	s.notify(StepProgress{Name: name, Progress: fraction})
+	s.notify(StepProgress{Scope: id.Scope, Name: id.Name, Progress: fraction})
 }
 
 // SetStepIdempotent records whether a step's type is safe to call Up on
 // again. An unknown step is a no-op.
-func (s *Store) SetStepIdempotent(name string, idempotent bool) {
+func (s *Store) SetStepIdempotent(id config.StepID, idempotent bool) {
 	s.mu.Lock()
-	step, ok := s.steps[name]
+	step, ok := s.steps[id]
 	if !ok {
 		s.mu.Unlock()
 		return
@@ -223,8 +241,8 @@ func (s *Store) SetStepIdempotent(name string, idempotent bool) {
 
 // Log records one line of output from a step, both in the shared "All"
 // tail and in that step's own tail.
-func (s *Store) Log(step, stream, text string) {
-	line := Line{Step: step, Stream: stream, Text: text}
+func (s *Store) Log(id config.StepID, stream, text string) {
+	line := Line{Scope: id.Scope, Step: id.Name, Stream: stream, Text: text}
 
 	s.mu.Lock()
 	s.lines = append(s.lines, line)
@@ -255,15 +273,15 @@ func (s *Store) Snapshot() View {
 	defer s.mu.RUnlock()
 
 	steps := make([]Step, 0, len(s.order))
-	for _, name := range s.order {
-		steps = append(steps, *s.steps[name])
+	for _, id := range s.order {
+		steps = append(steps, *s.steps[id])
 	}
-	// A step's own tail is the "All" buffer filtered by name, not a
+	// A step's own tail is the "All" buffer filtered by identity, not a
 	// separately maintained copy - maxLines already bounds the source, so
 	// this filter is cheap and runs only on a snapshot, not per event.
-	stepLogs := make(map[string][]Line, len(steps))
+	stepLogs := make(map[config.StepID][]Line, len(steps))
 	for _, l := range s.lines {
-		stepLogs[l.Step] = append(stepLogs[l.Step], l)
+		stepLogs[l.ID()] = append(stepLogs[l.ID()], l)
 	}
 	return View{
 		ProxyAddr: s.proxyAddr,

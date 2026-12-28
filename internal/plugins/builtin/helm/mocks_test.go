@@ -38,6 +38,72 @@ func (_m *mockcli) EXPECT() *mockcli_Expecter {
 	return &mockcli_Expecter{mock: &_m.Mock}
 }
 
+// Status provides a mock function for the type mockcli
+func (_mock *mockcli) Status(ctx context.Context, spec helm.StatusSpec) (helm.Release, error) {
+	ret := _mock.Called(ctx, spec)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Status")
+	}
+
+	var r0 helm.Release
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, helm.StatusSpec) (helm.Release, error)); ok {
+		return returnFunc(ctx, spec)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, helm.StatusSpec) helm.Release); ok {
+		r0 = returnFunc(ctx, spec)
+	} else {
+		r0 = ret.Get(0).(helm.Release)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, helm.StatusSpec) error); ok {
+		r1 = returnFunc(ctx, spec)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// mockcli_Status_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Status'
+type mockcli_Status_Call struct {
+	*mock.Call
+}
+
+// Status is a helper method to define mock.On call
+//   - ctx context.Context
+//   - spec helm.StatusSpec
+func (_e *mockcli_Expecter) Status(ctx any, spec any) *mockcli_Status_Call {
+	return &mockcli_Status_Call{Call: _e.mock.On("Status", ctx, spec)}
+}
+
+func (_c *mockcli_Status_Call) Run(run func(ctx context.Context, spec helm.StatusSpec)) *mockcli_Status_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 helm.StatusSpec
+		if args[1] != nil {
+			arg1 = args[1].(helm.StatusSpec)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *mockcli_Status_Call) Return(release helm.Release, err error) *mockcli_Status_Call {
+	_c.Call.Return(release, err)
+	return _c
+}
+
+func (_c *mockcli_Status_Call) RunAndReturn(run func(ctx context.Context, spec helm.StatusSpec) (helm.Release, error)) *mockcli_Status_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Uninstall provides a mock function for the type mockcli
 func (_mock *mockcli) Uninstall(ctx context.Context, spec helm.UninstallSpec) (string, error) {
 	ret := _mock.Called(ctx, spec)

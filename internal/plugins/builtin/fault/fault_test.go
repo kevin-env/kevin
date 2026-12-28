@@ -31,6 +31,17 @@ func TestStepIsIdempotent(t *testing.T) {
 	assert.True(t, Step{}.Idempotent())
 }
 
+func TestStepHasNoEnsure(t *testing.T) {
+	_, ok := any(Step{}).(plugin.TypedEnsurer[config])
+	assert.False(t, ok, "the SDK reports ensure only when the wrapped step has it")
+
+	ensurer, ok := plugin.Typed(schema, Step{}).(plugin.Ensurer)
+	require.True(t, ok)
+	result, err := ensurer.Ensure(t.Context(), &plugin.UpRequest{Type: "fault", Config: []byte(`{"delay_ms": 1}`)}, noopEmitter{})
+	require.ErrorIs(t, err, plugin.ErrNotImplemented)
+	assert.Nil(t, result, "a refused Ensure must not fall back to Up")
+}
+
 func TestDecode(t *testing.T) {
 	t.Run("empty config", func(t *testing.T) {
 		cfg, err := decode(nil)
@@ -206,6 +217,8 @@ type noopEmitter struct{}
 
 func (noopEmitter) Log(string, string)            {}
 func (noopEmitter) Progress(string, int64, int64) {}
+
+func (noopEmitter) Own(plugin.Ownership) {}
 
 // stepAll is every optional part the SDK's typed adapter offers, so a test
 // can call it with a raw with block.

@@ -110,13 +110,24 @@ type DeleteSpec struct {
 }
 
 // Delete runs kubectl delete against spec, and returns its standard output.
+// It reports ErrClusterUnreachable besides kubectl's own exit error when the
+// cluster does not answer.
 func (c *Client) Delete(ctx context.Context, spec DeleteSpec) (string, error) {
 	args, stdin := deleteArgs(spec)
 	out, err := c.run(ctx, stdin, args...)
 	if err != nil {
+		if isClusterUnreachable(err) {
+			return "", fmt.Errorf("kubectl: delete: %w: %w", ErrClusterUnreachable, err)
+		}
 		return "", fmt.Errorf("kubectl: delete: %w", err)
 	}
 	return out, nil
+}
+
+// isClusterUnreachable reports whether err is kubectl's own exit error for a
+// cluster that does not answer.
+func isClusterUnreachable(err error) bool {
+	return strings.Contains(err.Error(), "Unable to connect to the server")
 }
 
 func deleteArgs(spec DeleteSpec) ([]string, io.Reader) {

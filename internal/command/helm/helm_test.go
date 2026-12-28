@@ -104,6 +104,76 @@ func TestUninstallArgs(t *testing.T) {
 	})
 }
 
+func TestStatusArgs(t *testing.T) {
+	t.Run("minimal", func(t *testing.T) {
+		args := statusArgs(StatusSpec{Release: "demo", Kubeconfig: "/tmp/kubeconfig"})
+		want := []string{"status", "demo", "--kubeconfig", "/tmp/kubeconfig", "-o", "json"}
+		assert.Equal(t, want, args)
+	})
+
+	t.Run("full", func(t *testing.T) {
+		args := statusArgs(StatusSpec{Release: "demo", Kubeconfig: "/tmp/kubeconfig", Context: "kind-demo", Namespace: "web"})
+		want := []string{
+			"status", "demo",
+			"--kubeconfig", "/tmp/kubeconfig",
+			"--kube-context", "kind-demo",
+			"-n", "web",
+			"-o", "json",
+		}
+		assert.Equal(t, want, args)
+	})
+}
+
+// helmPrints returns a Client whose helm prints stdout and stderr, and then
+// returns err.
+func helmPrints(t *testing.T, stdout, stderr string, err error) *Client {
+	t.Helper()
+	runner := commandtest.NewMockRunner(t)
+	runner.EXPECT().Run(mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, cmd *exec.Cmd) error {
+			_, _ = io.WriteString(cmd.Stdout, stdout)
+			_, _ = io.WriteString(cmd.Stderr, stderr)
+			return err
+		})
+	return New(runner)
+}
+
+func TestStatus(t *testing.T) {
+	spec := StatusSpec{Release: "demo", Kubeconfig: "/kc", Namespace: "web"}
+	t.Run("decodes the release", func(t *testing.T) {
+		client := helmPrints(t, `{"name":"demo","namespace":"web","version":2,"info":{"status":"pending-upgrade","first_deployed":"2026-12-05T12:27:29.940307987-05:00"}}`, "", nil)
+
+		release, err := client.Status(t.Context(), spec)
+		require.NoError(t, err)
+		assert.Equal(t, Release{
+			Name: "demo", Namespace: "web", Status: "pending-upgrade",
+			FirstDeployed: "2026-12-05T12:27:29.940307987-05:00",
+		}, release)
+	})
+
+	t.Run("reports ErrReleaseNotFound", func(t *testing.T) {
+		client := helmPrints(t, "", "Error: release: not found", errors.New("exit status 1"))
+
+		_, err := client.Status(t.Context(), spec)
+		require.ErrorIs(t, err, ErrReleaseNotFound)
+	})
+
+	t.Run("reports ErrClusterUnreachable apart from a missing release", func(t *testing.T) {
+		client := helmPrints(t, "", "Error: Kubernetes cluster unreachable", errors.New("exit status 1"))
+
+		_, err := client.Status(t.Context(), spec)
+		require.ErrorIs(t, err, ErrClusterUnreachable)
+		assert.NotErrorIs(t, err, ErrReleaseNotFound)
+	})
+
+	t.Run("rejects output that is not JSON", func(t *testing.T) {
+		client := helmPrints(t, "NAME: demo", "", nil)
+
+		_, err := client.Status(t.Context(), spec)
+		require.ErrorContains(t, err, "decode the output")
+	})
+}
+
 func TestIsReleaseNotFound(t *testing.T) {
 	t.Run("helm's not found message", func(t *testing.T) {
 		err := errors.New("helm uninstall demo --kubeconfig /tmp/kubeconfig: Error: uninstall: Release not found: release: not found: exit status 1")
@@ -113,6 +183,17 @@ func TestIsReleaseNotFound(t *testing.T) {
 	t.Run("an unrelated error", func(t *testing.T) {
 		err := errors.New("helm uninstall demo --kubeconfig /tmp/kubeconfig: Error: Kubernetes cluster unreachable: exit status 1")
 		assert.False(t, isReleaseNotFound(err))
+	})
+}
+
+func TestIsClusterUnreachable(t *testing.T) {
+	t.Run("helm's unreachable message", func(t *testing.T) {
+		err := errors.New(`helm status demo: Error: kubernetes cluster unreachable: Get "https://127.0.0.1:1/version": connection refused: exit status 1`)
+		assert.True(t, isClusterUnreachable(err))
+	})
+
+	t.Run("an unrelated error", func(t *testing.T) {
+		assert.False(t, isClusterUnreachable(errors.New("helm: release: not found")))
 	})
 }
 
@@ -154,6 +235,14 @@ func TestClient(t *testing.T) {
 
 		_, err := New(runner).Uninstall(t.Context(), UninstallSpec{Release: "demo", Kubeconfig: "/kc"})
 		require.ErrorIs(t, err, ErrReleaseNotFound)
+	})
+
+	t.Run("Uninstall reports ErrClusterUnreachable", func(t *testing.T) {
+		client := helmPrints(t, "", "Error: Kubernetes cluster unreachable", errors.New("exit status 1"))
+
+		_, err := client.Uninstall(t.Context(), UninstallSpec{Release: "demo", Kubeconfig: "/kc"})
+		require.ErrorIs(t, err, ErrClusterUnreachable)
+		assert.NotErrorIs(t, err, ErrReleaseNotFound)
 	})
 
 	t.Run("a missing binary reads as not installed", func(t *testing.T) {

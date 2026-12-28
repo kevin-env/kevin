@@ -7,11 +7,11 @@ weight: 3
 
 # `kevin teardown`
 
-Removes the `setup` steps in reverse dependency order.
+Removes the `setup` steps declared in `kevin.cue` in reverse dependency order. It recovers each step's inputs from its dependencies.
 
-If a step's `with` block fails to render and references a dependency whose outputs could not be recovered, teardown skips that step. It reports "`skipped: no outputs from <dependency>: <cause>`". The dependency may still exist if reading its outputs failed. Teardown continues attempting to remove other steps, including that dependency.
+If a step's `with` block reads an output from a dependency whose outputs could not be recovered, teardown cannot render that step's inputs. It reports "`no outputs from <dependency>: <cause>`" and does not remove the step. The steps it needs are not removed either. Steps on independent branches are still removed. A `with` block that still renders, such as one with a `has()` fallback, is rendered and its step is removed.
 
-If any steps are skipped, the command exits with a nonzero status and lists them in the final error.
+If any step is not removed, the command exits with a nonzero status. Teardown then leaves the relay, network, and any remaining containers in place.
 
 ```sh
 kevin teardown

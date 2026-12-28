@@ -102,7 +102,7 @@ func (s *RelaySuite) TestRunStartsRelayAndCleansUpEveryResource() {
 	var env step.Env
 	err := Run(ctx, Options{
 		Dir:    dir,
-		Scope:  config.ScopeEnv,
+		Mode:   RunEnvironment,
 		Events: w,
 		OnEnvironment: func(e step.Env) {
 			env = e
@@ -140,7 +140,7 @@ env: {
 	var runErr error
 	go func() {
 		defer close(done)
-		runErr = Run(ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w})
+		runErr = Run(ctx, Options{Dir: dir, Mode: RunEnvironment, Events: w})
 	}()
 	defer func() {
 		cancel()
@@ -211,7 +211,7 @@ env: {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	w := &integrationWatcher{}
-	err := Run(ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w, NoWait: true})
+	err := Run(ctx, Options{Dir: dir, Mode: RunEnvironment, Events: w, NoWait: true})
 	require.ErrorContains(t, err, "relay refused associate")
 	assert.Contains(t, w.buf.String(), "one              ready", "run error: %v", err)
 	assert.Contains(t, w.buf.String(), "two              failed: local forward for echo")
@@ -292,26 +292,34 @@ func protocolProject(t *testing.T, body string) string {
 
 func runProtocolUntil(t *testing.T, dir, until string) (*watcher, error) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
+	// A line that never comes ends the run instead of hanging the suite.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	w := &watcher{until: until, cancel: cancel}
-	err := runProtocol(t, ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w})
+	err := runProtocol(t, ctx, Options{Dir: dir, Mode: RunEnvironment, Events: w})
 	return w, err
+}
+
+func protocolOptions(t *testing.T, opts Options) Options {
+	t.Helper()
+	rl := localRelay{newMocktrafficRelay(t)}
+	workerMock(t, &rl.Mock)
+	rl.EXPECT().Close().Return(nil).Maybe()
+	opts.Runtime = localRuntime{}
+	opts.StartRelay = func(context.Context, container.Containers, relay.Options) (Relay, error) { return rl, nil }
+	return opts
 }
 
 func runProtocol(t *testing.T, ctx context.Context, opts Options) error {
 	t.Helper()
-	rl := localRelay{newMocktrafficRelay(t)}
-	rl.EXPECT().Close().Return(nil).Maybe()
-	opts.Runtime = localRuntime{}
-	opts.StartRelay = func(context.Context, container.Containers, relay.Options) (Relay, error) { return rl, nil }
-	return Run(ctx, opts)
+	return Run(ctx, protocolOptions(t, opts))
 }
 
 func runProtocolAsync(t *testing.T, ctx context.Context, dir string, w *watcher) <-chan error {
 	t.Helper()
+	opts := protocolOptions(t, Options{Dir: dir, Mode: RunEnvironment, Events: w})
 	done := make(chan error, 1)
-	go func() { done <- runProtocol(t, ctx, Options{Dir: dir, Scope: config.ScopeEnv, Events: w}) }()
+	go func() { done <- Run(ctx, opts) }()
 	return done
 }
 

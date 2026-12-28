@@ -1,0 +1,3 @@
+kind: Changed
+body: 'The console, `kevin status`, `kevin rerun` and `kevin logs` name a step as `setup.<name>` or `env.<name>`, and the console tags each step `setup` or `env` in the step list, the Services cards, the detail dialog and the graph. A name that only one scope uses still works on its own. Before, a setup step and an env step with the same name shared one console row and one rerun target.'
+time: 2026-12-27T17:02:00-05:00

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 
 	goplugin "github.com/hashicorp/go-plugin"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -136,6 +137,10 @@ type StepInfo struct {
 
 	// Prepare reports whether this step type implements Prepare.
 	Prepare bool
+
+	// Ensure reports whether this step type implements Ensure, the
+	// preservation-aware bring-up that persistent setup requires.
+	Ensure bool
 }
 
 // ToolInfo is what a plugin reports about one MCP tool a step type offers.
@@ -148,6 +153,9 @@ type ToolInfo struct {
 
 	// InputSchema is the tool's parameters, a JSON Schema document.
 	InputSchema []byte
+
+	// ReadOnly reports that the tool changes nothing.
+	ReadOnly bool
 }
 
 // Info is what a plugin reports about itself.
@@ -192,7 +200,7 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 	for _, st := range resp.GetSteps() {
 		tools := make([]ToolInfo, 0, len(st.GetTools()))
 		for _, t := range st.GetTools() {
-			tools = append(tools, ToolInfo{Name: t.GetName(), Description: t.GetDescription(), InputSchema: t.GetInputSchema()})
+			tools = append(tools, ToolInfo{Name: t.GetName(), Description: t.GetDescription(), InputSchema: t.GetInputSchema(), ReadOnly: t.GetReadOnly()})
 		}
 		steps = append(steps, StepInfo{
 			Name:       st.GetName(),
@@ -203,6 +211,7 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 			Idempotent: st.GetIdempotent(),
 			Tools:      tools,
 			Prepare:    st.GetPrepare(),
+			Ensure:     st.GetEnsure(),
 		})
 	}
 	info := Info{
@@ -233,15 +242,33 @@ func (c *Client) Prepare(ctx context.Context, req step.UpRequest) (step.PrepareR
 	if err != nil {
 		return step.PrepareResult{}, fmt.Errorf("launcher: %q Prepare %q: %w", c.name, req.Step, wrapRPCErr(err))
 	}
-	return step.PrepareResult{EgressAllow: resp.GetEgressAllow()}, nil
+	return step.PrepareResult{EgressAllow: resp.GetEgressAllow(), OwnershipKeys: resp.GetOwnershipKeys()}, nil
 }
 
-// Up creates a step. Up reports every log line and every progress report to
-// ev before it returns.
+// Up creates a step. Up reports every log line, progress report, and
+// ownership entry to ev before it returns. A failure is a [*MutationError].
 func (c *Client) Up(ctx context.Context, req step.UpRequest, ev step.Events) (step.Result, error) {
-	stream, err := c.api.Up(ctx, upRequestToProto(req))
+	return c.bringUp(ctx, "Up", c.api.Up, req, ev)
+}
+
+// Ensure brings a step up while preserving what already exists. Ensure
+// reports every log line, progress report, and ownership entry to ev before it
+// returns. A failure is a [*MutationError].
+func (c *Client) Ensure(ctx context.Context, req step.UpRequest, ev step.Events) (step.Result, error) {
+	return c.bringUp(ctx, "Ensure", c.api.Ensure, req, ev)
+}
+
+// bringUp runs a call that streams events and ends with exactly one result.
+// Success needs the result followed by a clean end of stream. A missing or
+// duplicate result, or an error after the result, leaves the remote outcome
+// unknown.
+func (c *Client) bringUp(ctx context.Context, op string, call func(context.Context, *pb.UpRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.Event], error), req step.UpRequest, ev step.Events) (step.Result, error) {
+	fail := func(err error) (step.Result, error) {
+		return step.Result{}, &MutationError{Plugin: c.name, Op: op, Target: fmt.Sprintf("%q", req.Step), Err: err}
+	}
+	stream, err := call(ctx, upRequestToProto(req))
 	if err != nil {
-		return step.Result{}, fmt.Errorf("launcher: %q Up %q: %w", c.name, req.Step, wrapRPCErr(err))
+		return fail(wrapRPCErr(err))
 	}
 
 	var result *pb.Result
@@ -251,9 +278,12 @@ func (c *Client) Up(ctx context.Context, req step.UpRequest, ev step.Events) (st
 			break
 		}
 		if recvErr != nil {
-			return step.Result{}, fmt.Errorf("launcher: %q Up %q: %w", c.name, req.Step, wrapRPCErr(recvErr))
+			return fail(wrapRPCErr(recvErr))
 		}
 		if r := e.GetResult(); r != nil {
+			if result != nil {
+				return fail(ErrDuplicateResult)
+			}
 			result = r
 			continue
 		}
@@ -261,7 +291,7 @@ func (c *Client) Up(ctx context.Context, req step.UpRequest, ev step.Events) (st
 	}
 
 	if result == nil {
-		return step.Result{}, fmt.Errorf("launcher: %q step %q: %w", c.name, req.Step, ErrNoResult)
+		return fail(ErrNoResult)
 	}
 	return resultFromProto(result), nil
 }
@@ -280,17 +310,23 @@ func (c *Client) Export(ctx context.Context, req step.ExportRequest) (step.Expor
 func (c *Client) CallTool(ctx context.Context, req step.ToolCall) (step.ToolResult, error) {
 	resp, err := c.api.CallTool(ctx, toolCallToProto(req))
 	if err != nil {
-		return step.ToolResult{}, fmt.Errorf("launcher: %q CallTool %q on %q: %w", c.name, req.Tool, req.Step, wrapRPCErr(err))
+		return step.ToolResult{}, &MutationError{
+			Plugin: c.name, Op: "CallTool", Target: fmt.Sprintf("%q on %q", req.Tool, req.Step),
+			Err: wrapRPCErr(err),
+		}
 	}
 	return toolResultFromProto(resp), nil
 }
 
-// Down removes a step. Down reports every log line and every progress report
-// to ev before it returns.
+// Down removes a step. Down reports every log line, progress report, and
+// ownership entry to ev before it returns. A failure is a [*MutationError].
 func (c *Client) Down(ctx context.Context, req step.DownRequest, ev step.Events) error {
+	fail := func(err error) error {
+		return &MutationError{Plugin: c.name, Op: "Down", Target: fmt.Sprintf("%q", req.Step), Err: wrapRPCErr(err)}
+	}
 	stream, err := c.api.Down(ctx, downRequestToProto(req))
 	if err != nil {
-		return fmt.Errorf("launcher: %q Down %q: %w", c.name, req.Step, wrapRPCErr(err))
+		return fail(err)
 	}
 	for {
 		e, recvErr := stream.Recv()
@@ -298,7 +334,7 @@ func (c *Client) Down(ctx context.Context, req step.DownRequest, ev step.Events)
 			return nil
 		}
 		if recvErr != nil {
-			return fmt.Errorf("launcher: %q Down %q: %w", c.name, req.Step, wrapRPCErr(recvErr))
+			return fail(recvErr)
 		}
 		dispatchEvent(ev, e)
 	}

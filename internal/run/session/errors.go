@@ -19,3 +19,7 @@ const ErrStepTimeout = Error("session: step exceeded its timeout")
 // ErrUnknownStep reports that a rerun named a step the environment does not
 // declare.
 const ErrUnknownStep = Error("session: no such step")
+
+// ErrMissingDependency reports that a rerun step needs the outputs of a step
+// that has no current result.
+const ErrMissingDependency = Error("session: dependency outputs unavailable")

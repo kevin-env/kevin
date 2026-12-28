@@ -30,9 +30,7 @@ func commandRun(t *testing.T, src string, plugin stepPlugin) *run {
 
 	return &run{
 		cfg:     cfg,
-		scope:   config.ScopeEnv,
-		steps:   cfg.Steps(config.ScopeEnv),
-		groups:  cfg.Groups(config.ScopeEnv),
+		graph:   graphOf(t, cfg),
 		plugins: map[string]stepPlugin{"echo": plugin},
 		caps: map[string]launcher.Info{"echo": {Steps: []launcher.StepInfo{
 			{Name: "echo", Export: true}, {Name: "noexport"},

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/kevin-env/kevin/protos/pb"
 )
@@ -646,6 +647,103 @@ func TestServerDown(t *testing.T) {
 	})
 }
 
+func TestServerOwnership(t *testing.T) {
+	creating := &pb.Ownership{Key: "k", State: pb.OwnershipState_OWNERSHIP_STATE_CREATING}
+	created := &pb.Ownership{Key: "k", Identity: []string{"b", "a"}, State: pb.OwnershipState_OWNERSHIP_STATE_CREATED}
+	entry := Ownership{Key: "k", Identity: []string{"b", "a"}, State: OwnershipStateCreated}
+
+	t.Run("Prepare reports the keys", func(t *testing.T) {
+		preparer := NewMockPreparer(t)
+		preparer.EXPECT().Prepare(mock.Anything, mock.Anything).Return(&PrepareResult{OwnershipKeys: []string{"k", "l"}}, nil)
+		srv := &server{provider: Plugin{Steps: map[string]Step{"widget": &stepWithPreparer{MockStep: NewMockStep(t), MockPreparer: preparer}}}}
+
+		resp, err := srv.Prepare(t.Context(), &pb.UpRequest{Step: "a", Type: "widget"})
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"k", "l"}, resp.GetOwnershipKeys())
+	})
+
+	t.Run("Up carries the held entries, each report, and the final set", func(t *testing.T) {
+		var got *UpRequest
+		impl := NewMockStep(t)
+		impl.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).
+			Run(func(_ context.Context, req *UpRequest, out Emitter) {
+				got = req
+				out.Own(Ownership{Key: "k", State: OwnershipStateCreating})
+				out.Own(entry)
+			}).
+			Return(&Result{Ownership: []Ownership{entry}}, nil)
+		srv := &server{provider: Plugin{Steps: map[string]Step{"widget": impl}}}
+		stream := &fakeStream{}
+
+		require.NoError(t, srv.Up(&pb.UpRequest{Step: "a", Type: "widget", Ownership: []*pb.Ownership{created}}, stream))
+
+		require.NotNil(t, got)
+		assert.Equal(t, []Ownership{entry}, got.Ownership)
+		require.Len(t, stream.events, 3)
+		assert.True(t, proto.Equal(creating, stream.events[0].GetOwnership()))
+		assert.True(t, proto.Equal(created, stream.events[1].GetOwnership()))
+		final := stream.events[2].GetResult().GetOwnership()
+		require.Len(t, final, 1)
+		assert.True(t, proto.Equal(created, final[0]))
+	})
+
+	t.Run("Down carries the held entries", func(t *testing.T) {
+		var got *DownRequest
+		downer := NewMockDowner(t)
+		downer.EXPECT().Down(mock.Anything, mock.Anything, mock.Anything).
+			Run(func(_ context.Context, req *DownRequest, _ Emitter) { got = req }).
+			Return(nil)
+		srv := &server{provider: Plugin{Steps: map[string]Step{"widget": &stepWithDowner{MockStep: NewMockStep(t), MockDowner: downer}}}}
+
+		require.NoError(t, srv.Down(&pb.DownRequest{Step: "a", Type: "widget", Ownership: []*pb.Ownership{creating, created}}, &fakeStream{}))
+
+		require.NotNil(t, got)
+		assert.Equal(t, []Ownership{{Key: "k", State: OwnershipStateCreating}, entry}, got.Ownership)
+	})
+
+	t.Run("Export carries the held entries", func(t *testing.T) {
+		var got *ExportRequest
+		exporter := NewMockExporter(t)
+		exporter.EXPECT().Export(mock.Anything, mock.Anything).
+			Run(func(_ context.Context, req *ExportRequest) { got = req }).
+			Return(&ExportResult{}, nil)
+		srv := &server{provider: Plugin{Steps: map[string]Step{"widget": &stepWithExporter{MockStep: NewMockStep(t), MockExporter: exporter}}}}
+
+		_, err := srv.Export(t.Context(), &pb.ExportRequest{Step: "a", Type: "widget", Ownership: []*pb.Ownership{creating, created}})
+
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, []Ownership{{Key: "k", State: OwnershipStateCreating}, entry}, got.Ownership)
+	})
+
+	t.Run("an absent state survives both directions", func(t *testing.T) {
+		gone := &pb.Ownership{Key: "k", State: pb.OwnershipState_OWNERSHIP_STATE_ABSENT}
+		var got *UpRequest
+		impl := NewMockStep(t)
+		impl.EXPECT().Up(mock.Anything, mock.Anything, mock.Anything).
+			Run(func(_ context.Context, req *UpRequest, out Emitter) {
+				got = req
+				out.Own(req.Ownership[0])
+			}).
+			Return(&Result{}, nil)
+		srv := &server{provider: Plugin{Steps: map[string]Step{"widget": impl}}}
+		stream := &fakeStream{}
+
+		require.NoError(t, srv.Up(&pb.UpRequest{Step: "a", Type: "widget", Ownership: []*pb.Ownership{gone}}, stream))
+
+		require.NotNil(t, got)
+		assert.Equal(t, []Ownership{{Key: "k", State: OwnershipStateAbsent}}, got.Ownership)
+		require.NotEmpty(t, stream.events)
+		assert.True(t, proto.Equal(gone, stream.events[0].GetOwnership()))
+	})
+
+	t.Run("an unspecified state stays unspecified", func(t *testing.T) {
+		assert.Equal(t, pb.OwnershipState_OWNERSHIP_STATE_UNSPECIFIED, ownershipToProto(Ownership{}).GetState())
+		assert.Equal(t, []Ownership{{}}, ownershipsFromProto([]*pb.Ownership{{}}))
+	})
+}
+
 func TestServerConfigure(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -882,4 +980,21 @@ func TestContainersRoundTrip(t *testing.T) {
 
 		assert.Equal(t, []StepContainers{{Scope: ScopeSetup, Step: "cluster", Containers: []ContainerInfo{}}}, got)
 	})
+}
+
+func TestServerInfoReportsReadOnlyTools(t *testing.T) {
+	provider := &MockToolProvider{}
+	provider.EXPECT().Tools().Return([]ToolDef{{Name: "look", ReadOnly: true}, {Name: "poke"}})
+	step := NewMockStep(t)
+	step.EXPECT().Schema().Return(nil)
+	step.EXPECT().Kind().Return(StepKindUnspecified)
+	srv := &server{provider: Plugin{Steps: map[string]Step{"x": stepWithToolProvider{step, provider}}}}
+
+	info, err := srv.Info(t.Context(), &pb.InfoRequest{})
+
+	require.NoError(t, err)
+	tools := info.GetSteps()[0].GetTools()
+	require.Len(t, tools, 2)
+	assert.True(t, tools[0].GetReadOnly())
+	assert.False(t, tools[1].GetReadOnly(), "a tool that does not say it is read-only changes state")
 }

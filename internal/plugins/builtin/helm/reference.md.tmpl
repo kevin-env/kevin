@@ -30,5 +30,5 @@ app: {
 
 ## Behavior
 
-- Runs `helm upgrade --install`, so running the step again is safe.
-- Uninstalls the release on teardown, unless `keep` is `true`.
+- Runs `helm upgrade --install` in `env` and in `setup`. It installs a missing release and upgrades one that has the name, whoever installed it.
+- Uninstalls the release on teardown, unless `keep` is `true`, whoever installed it.

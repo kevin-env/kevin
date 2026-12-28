@@ -96,9 +96,9 @@ For each `expose` entry:
 
 ## Behavior
 
-- If a cluster with the same name exists, and neither its settings nor the proxy address changed, the step reuses it only if every node is running. If any node is not running, the step fails without starting it. The error names the cluster and stopped nodes, and asks you to start them again or run `kevin teardown` and then run again. If the settings or proxy address changed, the step deletes the cluster and creates a new one.
-- The step deletes the cluster on teardown.
-- The step supports export: a `setup.<step>` need or a command can read `name`, `kubeconfig`, `context`, and `relay_addr`.
+- In `env` and in `setup`, the step reuses an existing cluster when kevin's record shows that it was created from the same settings and proxy address, and its nodes are the declared number and all running. Otherwise it deletes the cluster and creates it again: changed settings, no record, an unfinished creation, a different node count, or a stopped node. This holds for a cluster with a pinned `name` too, whoever created it.
+- The step removes whatever cluster has its name on teardown, in `env` and in `setup`.
+- The step supports export: a command, the MCP `export_step` tool, or `kevin teardown` can read `name`, `kubeconfig`, `context`, and `relay_addr`.
 - Each node is a container that [`builtin:fault`]({{< relref "/docs/reference/steps/fault" >}}) can target by its `workers` key, or by `control-plane` for the control-plane node.
 - The `k3d` driver runs on the `docker` and `podman` engines.
 - On a rootless engine, the `k3d` driver adds the kubelet feature gate `KubeletInUserNamespace=true` to every node. On a rootful engine it adds nothing.
@@ -108,10 +108,9 @@ For each `expose` entry:
 - On a rootless Podman, the `minikube` start fails when the environment of kevin sets `CONTAINERS_CONF_OVERRIDE`.
 - On a rootless Podman, a `minikube` cluster with `workers` is an error before kevin creates anything, because the nodes share a MAC address. See [the container engine]({{< relref "/docs/concepts/container-engine" >}}).
 - A kevin-created `minikube` cluster cannot restart with `minikube start` after `minikube stop`. See [the container engine]({{< relref "/docs/concepts/container-engine" >}}).
-- A persistent `minikube` cluster that has a different number of nodes than the environment file asks for is an error. Tear the cluster down and run again.
 - The `minikube` driver publishes the API server on `127.0.0.1` only.
 - With the `minikube` driver, kevin downloads the Kubernetes files that minikube needs on the host, before it creates the cluster, using the proxy variables of the kevin process. `proxy.egress.deny` does not apply to the download. A start waits for another download into the same cache to finish.
 - With the `minikube` driver, the nodes reach the kevin proxy while the cluster starts. The cluster network needs an IPv4 subnet of `/28` or larger.
 - `mounts` applies to every node. With the `kind` driver, `kind.config` replaces the generated configuration, so `mounts` has no effect. The `minikube` driver accepts at most one `mounts` entry.
-- With the `k3d` driver, `trust_ca` mounts the kevin root certificate into each node at cluster creation. With the `minikube` driver, it installs the certificate in each node at cluster creation. The step replaces a cluster whose certificate no longer matches.
+- With the `k3d` driver, `trust_ca` mounts the kevin root certificate into each node at cluster creation. With the `minikube` driver, it installs the certificate in each node at cluster creation. A certificate change is a settings change, so the step replaces the cluster.
 - Each node also joins the project network. See [The project network]({{< relref "/docs/concepts/container-engine" >}}#the-project-network).

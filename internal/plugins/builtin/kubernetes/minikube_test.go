@@ -521,14 +521,13 @@ func TestMinikubeDriverCreate(t *testing.T) {
 		}
 	}
 
-	t.Run("removes the old cluster, then starts a new one", func(t *testing.T) {
+	t.Run("starts a new cluster and removes nothing first", func(t *testing.T) {
 		d, calls := stubbedMinikube(t, nodesRuntime(nil), nil)
 
 		nodes, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"demo", "demo-m02"}, nodes)
-		assert.Equal(t, []string{"download demo-download", "delete demo", "delete demo-m02", "start"}, *calls,
-			"the fake runtime reports the nodes before and after the start")
+		assert.Equal(t, []string{"download demo-download", "start"}, *calls)
 	})
 
 	t.Run("docker gets an IPv4-only network before the cluster starts", func(t *testing.T) {
@@ -685,7 +684,7 @@ func TestMinikubeDriverCreate(t *testing.T) {
 
 		_, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.Error(t, err)
-		assert.Equal(t, []string{"download demo-download", "delete demo", "delete demo"}, *calls)
+		assert.Equal(t, []string{"download demo-download", "delete demo"}, *calls)
 	})
 
 	t.Run("retain keeps the cluster after a failure", func(t *testing.T) {
@@ -694,25 +693,7 @@ func TestMinikubeDriverCreate(t *testing.T) {
 
 		_, err := d.Create(t.Context(), createSpec{}, &capture{})
 		require.Error(t, err)
-		assert.Equal(t, []string{"download demo-download", "delete demo"}, *calls)
-	})
-
-	t.Run("a stale node that survives its delete stops the create", func(t *testing.T) {
-		d, calls := stubbedMinikube(t, nil, nil)
-		d.rt = fakeRuntime{listByLabel: func(context.Context, string, string) ([]string, error) { return []string{"demo"}, nil }}
-
-		_, err := d.Create(t.Context(), createSpec{}, &capture{})
-		require.ErrorIs(t, err, ErrNodesRemain)
-		assert.NotContains(t, *calls, "start")
-	})
-
-	t.Run("a stale network that stays in use stops the create", func(t *testing.T) {
-		rt := fakeRuntime{networkRemove: func(context.Context, string) error { return container.ErrNetworkInUse }}
-		d, calls := stubbedMinikube(t, rt, nil)
-
-		_, err := d.Create(t.Context(), createSpec{}, &capture{})
-		require.ErrorIs(t, err, container.ErrNetworkInUse)
-		assert.NotContains(t, *calls, "start")
+		assert.Equal(t, []string{"download demo-download"}, *calls)
 	})
 
 	t.Run("a cluster with no nodes is an error", func(t *testing.T) {
@@ -780,14 +761,15 @@ func TestMinikubeDriverDelete(t *testing.T) {
 
 	t.Run("a rootless podman engine reaches every delete", func(t *testing.T) {
 		var workerGone bool
-		rt := rootlessRuntime{rootless: true, fakeRuntime: fakeRuntime{
+		rt := rootlessRuntime{
+			rootless: true,
 			listByLabel: func(context.Context, string, string) ([]string, error) {
 				if workerGone {
 					return nil, nil
 				}
 				return []string{"demo-m02"}, nil
 			},
-		}}
+		}
 		d, _ := stubbedMinikube(t, rt, nil)
 		d.env.Engine = plugin.EnginePodman
 		cli := newMockminikubeCLI(t)

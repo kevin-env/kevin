@@ -126,6 +126,10 @@ type PluginSchemas struct {
 	// Export reports, by step name, whether that step type implements
 	// Export.
 	Export map[string]bool
+
+	// Ensure reports, by step name, whether that step type implements
+	// Ensure, the preservation-aware bring-up a setup step needs.
+	Ensure map[string]bool
 }
 
 // Proxy configures the kevin proxy.

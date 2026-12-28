@@ -1,0 +1,3 @@
+kind: Added
+body: 'A kubernetes step in `setup` keeps its kind, k3d or minikube cluster between runs and reuses it when its settings match, and a helm release in `setup` installs a missing release or upgrades one kevin can identify as its own. kevin records what each step owns and refuses a pinned cluster name or a release it cannot show to be its own, and a changed setting that cannot apply to an existing cluster. `kevin teardown` removes them, and a cluster or release that is already gone counts as removed, so teardown can be repeated or run after an interrupted run.'
+time: 2026-12-27T17:07:00-05:00

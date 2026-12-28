@@ -33,9 +33,12 @@ func PlanCommand(ctx context.Context, opts Options, name string) (CommandPlan, e
 	}
 	defer h.Close()
 
-	r := &run{cfg: h.Config, runtime: h.Runtime, scope: config.ScopeEnv}
+	r := &run{cfg: h.Config, runtime: h.Runtime, graph: h.Graph}
+	// Planning a command only reads, and may run beside a session that owns
+	// the record.
+	r.ownership = loadOwnership(ctx, filepath.Join(h.Workspace, ownershipFileName))
 	r.fill(h)
-	r.env = environment(h.Config, opts.Engine, config.ScopeEnv, nil)
+	r.env = environment(h.Config, opts.Engine, nil)
 	if err = h.Configure(ctx, r.env); err != nil {
 		return CommandPlan{}, err
 	}

@@ -92,6 +92,18 @@ func (Step) Up(_ context.Context, cfg config, req *plugin.UpRequest, out plugin.
 	return &plugin.Result{Routes: routes, Details: details}, nil
 }
 
+// Step must keep satisfying plugin.TypedEnsurer.
+var _ plugin.TypedEnsurer[config] = Step{}
+
+// Ensure returns the same routes and details as [Step.Up].
+func (s Step) Ensure(ctx context.Context, cfg config, req *plugin.UpRequest, out plugin.Emitter) (*plugin.Result, error) {
+	// Delegating is safe because Up creates no resource: its result only
+	// describes what the engine registers with the proxy and relay. The proxy
+	// ends with the session and registering again replaces, so every run does
+	// it, in setup too.
+	return s.Up(ctx, cfg, req, out)
+}
+
 // parseRouteMode maps a with-block mode string, already constrained by
 // schema.cue to one of these three values, to the plugin SDK's RouteMode.
 func parseRouteMode(mode string) plugin.RouteMode {

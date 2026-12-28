@@ -21,9 +21,9 @@ const (
 // in flight.
 func (r *run) startWatch(ctx context.Context, noWait bool) func() {
 	paths := make(map[string][]string)
-	for name, step := range r.steps {
+	for id, step := range r.graph.steps() {
 		if len(step.Watch) > 0 {
-			paths[name] = step.Watch
+			paths[id.String()] = step.Watch
 		}
 	}
 	if noWait || len(paths) == 0 {
@@ -72,7 +72,11 @@ func (r *run) watchLoop(ctx context.Context, events <-chan watch.Event) {
 			return
 		}
 		running[ev.Step] = ev.Path
-		r.emit(ev.Step, "change in "+ev.Path+", rerunning")
+		name := ev.Step
+		if id, err := r.resolveStep(ev.Step); err == nil {
+			name = r.label(id)
+		}
+		r.emit(name, "change in "+ev.Path+", rerunning")
 		wg.Go(func() {
 			err := r.RerunStep(context.WithoutCancel(ctx), ev.Step, true)
 			select {

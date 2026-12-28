@@ -21,7 +21,6 @@ import (
 	"cuelabs.dev/go/oci/ociregistry/ociclient"
 	"cuelabs.dev/go/oci/ociregistry/ociref"
 	digest "github.com/opencontainers/go-digest"
-	specs "github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/kevin-env/kevin/internal/plugins/pkg"
@@ -174,8 +173,8 @@ func pushPlatformConfig(ctx context.Context, reg ociregistry.Interface, repo str
 		return ocispec.DescriptorEmptyJSON, nil
 	}
 	config := ocispec.Image{
-		Platform: ocispec.Platform{OS: platform.OS, Architecture: platform.Arch},
-		RootFS:   ocispec.RootFS{Type: "layers", DiffIDs: []digest.Digest{}},
+		OS: platform.OS, Architecture: platform.Arch,
+		RootFS: ocispec.RootFS{Type: "layers", DiffIDs: []digest.Digest{}},
 	}
 	data, err := json.Marshal(config)
 	if err != nil {
@@ -215,11 +214,11 @@ func pushArtifactManifest(ctx context.Context, reg ociregistry.Interface, repo, 
 	}
 
 	m := ocispec.Manifest{
-		Versioned:    specs.Versioned{SchemaVersion: 2},
-		MediaType:    ocispec.MediaTypeImageManifest,
-		ArtifactType: artifactType,
-		Config:       config,
-		Layers:       []ocispec.Descriptor{layer},
+		SchemaVersion: 2,
+		MediaType:     ocispec.MediaTypeImageManifest,
+		ArtifactType:  artifactType,
+		Config:        config,
+		Layers:        []ocispec.Descriptor{layer},
 	}
 	data, err := json.Marshal(m)
 	if err != nil {

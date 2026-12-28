@@ -84,14 +84,14 @@ func TestLayoutGraph(t *testing.T) {
 
 		assert.Equal(t, []string{"net", "db", "web"}, nodeNames(g))
 		assert.Equal(t, []string{"net>db", "db>web"}, edgeNames(g))
-		assert.Equal(t, "1/2 ready", node(t, g, "db").Sub)
-		assert.Empty(t, node(t, g, "net").Sub, "a plain step's kind shows as its icon, so its second line is empty")
+		assert.Equal(t, "env | 1/2 ready", node(t, g, "db").Sub)
+		assert.Equal(t, "env", node(t, g, "net").Sub, "a plain step's second line is its scope")
 		assert.Empty(t, g.Open)
 	})
 
 	t.Run("a collapsed group carries a member's own need from outside it", func(t *testing.T) {
 		steps := grouped()
-		steps = append(steps, session.Step{Name: "dns", Label: "DNS"})
+		steps = append(steps, session.Step{Scope: config.ScopeEnv, Name: "dns", Label: "DNS"})
 		steps[3].Needs = append(steps[3].Needs, config.Need{Step: "dns"})
 
 		g := layoutGraph(steps, nil)
@@ -101,24 +101,39 @@ func TestLayoutGraph(t *testing.T) {
 	})
 
 	t.Run("an expanded group shows its members in its place", func(t *testing.T) {
-		g := layoutGraph(grouped(), map[string]bool{"db": true})
+		g := layoutGraph(grouped(), map[string]bool{"env.db": true})
 
 		assert.Equal(t, []string{"net", "db.primary", "db.replica", "web"}, nodeNames(g))
 		assert.ElementsMatch(t, []string{"net>db.primary", "db.primary>db.replica", "db.replica>web"}, edgeNames(g),
 			"the group's own need reaches the member no sibling waits on, and a step needing the group waits on the member nothing else in it waits on")
-		assert.Equal(t, "in Database", node(t, g, "db.primary").Sub)
+		assert.Equal(t, "env | in Database", node(t, g, "db.primary").Sub)
 		require.Len(t, g.Open, 1)
 		assert.Equal(t, "db", g.Open[0].Name)
 	})
 
-	t.Run("setup needs and unknown names draw no edge", func(t *testing.T) {
+	t.Run("a setup need draws an edge from the setup step, an unknown name none", func(t *testing.T) {
 		g := layoutGraph([]session.Step{
-			{Name: "a"},
-			{Name: "b", Needs: []config.Need{{Step: "a"}, {Setup: true, Step: "cluster"}, {Step: "gone"}}},
-		}, map[string]bool{"gone": true})
+			{Scope: config.ScopeSetup, Name: "cluster"},
+			{Scope: config.ScopeEnv, Name: "a"},
+			{Scope: config.ScopeEnv, Name: "b", Needs: []config.Need{{Step: "a"}, {Setup: true, Step: "cluster"}, {Step: "gone"}}},
+		}, map[string]bool{"env.gone": true})
 
-		assert.Equal(t, []string{"a>b"}, edgeNames(g))
+		assert.ElementsMatch(t, []string{"a>b", "setup.cluster>b"}, edgeNames(g))
 		assert.Empty(t, g.Open, "an open name that is not a group is ignored")
+	})
+
+	t.Run("equal names in the two scopes get a box and edges each", func(t *testing.T) {
+		g := layoutGraph([]session.Step{
+			{Scope: config.ScopeSetup, Name: "db"},
+			{Scope: config.ScopeSetup, Name: "web", Needs: []config.Need{{Step: "db"}}},
+			{Scope: config.ScopeEnv, Name: "db"},
+			{Scope: config.ScopeEnv, Name: "web", Needs: []config.Need{{Step: "db"}}},
+		}, nil)
+
+		require.Len(t, g.Nodes, 4)
+		require.Len(t, g.Edges, 2)
+		assert.Equal(t, [2]string{"setup.db", "setup.web"}, [2]string{g.Edges[0].From, g.Edges[0].To})
+		assert.Equal(t, [2]string{"env.db", "env.web"}, [2]string{g.Edges[1].From, g.Edges[1].To})
 	})
 
 	t.Run("no steps is an empty drawing", func(t *testing.T) {
@@ -133,11 +148,11 @@ func TestLayoutGraph(t *testing.T) {
 // that skips the rows of b, c, and d.
 func diamond() []session.Step {
 	return []session.Step{
-		{Name: "a", Label: "a"},
-		{Name: "b", Label: strings.Repeat("b", 80), Needs: []config.Need{{Step: "a"}}},
-		{Name: "c", Label: "c", Needs: []config.Need{{Step: "a"}}},
-		{Name: "d", Label: "d", Needs: []config.Need{{Step: "b"}, {Step: "c"}}},
-		{Name: "e", Label: "e", Needs: []config.Need{{Step: "a"}, {Step: "d"}}},
+		{Scope: config.ScopeEnv, Name: "a", Label: "a"},
+		{Scope: config.ScopeEnv, Name: "b", Label: strings.Repeat("b", 80), Needs: []config.Need{{Step: "a"}}},
+		{Scope: config.ScopeEnv, Name: "c", Label: "c", Needs: []config.Need{{Step: "a"}}},
+		{Scope: config.ScopeEnv, Name: "d", Label: "d", Needs: []config.Need{{Step: "b"}, {Step: "c"}}},
+		{Scope: config.ScopeEnv, Name: "e", Label: "e", Needs: []config.Need{{Step: "a"}, {Step: "d"}}},
 	}
 }
 
@@ -145,11 +160,11 @@ func diamond() []session.Step {
 // needs on its row, a member's sibling needs qualified by group name.
 func grouped() []session.Step {
 	return []session.Step{
-		{Name: "net", Label: "Network", State: session.Ready},
-		{Name: "db", Label: "Database", IsGroup: true, Needs: []config.Need{{Step: "net"}}},
-		{Name: "db.primary", Label: "Primary", Group: "db", State: session.Ready},
-		{Name: "db.replica", Label: "Replica", Group: "db", Needs: []config.Need{{Step: "db.primary"}}},
-		{Name: "web", Label: "Web", Needs: []config.Need{{Step: "db"}}},
+		{Scope: config.ScopeEnv, Name: "net", Label: "Network", State: session.Ready},
+		{Scope: config.ScopeEnv, Name: "db", Label: "Database", IsGroup: true, Needs: []config.Need{{Step: "net"}}},
+		{Scope: config.ScopeEnv, Name: "db.primary", Label: "Primary", Group: "db", State: session.Ready},
+		{Scope: config.ScopeEnv, Name: "db.replica", Label: "Replica", Group: "db", Needs: []config.Need{{Step: "db.primary"}}},
+		{Scope: config.ScopeEnv, Name: "web", Label: "Web", Needs: []config.Need{{Step: "db"}}},
 	}
 }
 
@@ -167,7 +182,7 @@ func node(t *testing.T, g graphLayout, name string) graphNode {
 func edge(t *testing.T, g graphLayout, from, to string) graphEdge {
 	t.Helper()
 	for _, e := range g.Edges {
-		if e.From == from && e.To == to {
+		if e.From == "env."+from && e.To == "env."+to {
 			return e
 		}
 	}
@@ -186,7 +201,7 @@ func nodeNames(g graphLayout) []string {
 func edgeNames(g graphLayout) []string {
 	out := make([]string, len(g.Edges))
 	for i, e := range g.Edges {
-		out[i] = e.From + ">" + e.To
+		out[i] = strings.TrimPrefix(e.From, "env.") + ">" + strings.TrimPrefix(e.To, "env.")
 	}
 	return out
 }
@@ -270,7 +285,7 @@ func TestBoxWidthIsStable(t *testing.T) {
 	steps := grouped()
 	steps[2].Label = strings.Repeat("p", 80)
 
-	closed, open := layoutGraph(steps, nil), layoutGraph(steps, map[string]bool{"db": true})
+	closed, open := layoutGraph(steps, nil), layoutGraph(steps, map[string]bool{"env.db": true})
 
 	assert.Equal(t, node(t, open, "net").W, node(t, closed, "net").W, "expanding a group must not resize the boxes")
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 
+	"github.com/kevin-env/kevin/internal/config"
 	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/relay/portforward"
 	"github.com/kevin-env/kevin/internal/run/session"
@@ -28,24 +29,24 @@ var (
 // addForward records f under step for closeForwards to close at session
 // teardown. Concurrent DAG steps call this from separate goroutines during
 // r.up.
-func (r *run) addForward(step string, f forward) {
-	r.state.AddForward(step, f)
+func (r *run) addForward(id config.StepID, f forward) {
+	r.state.AddForward(id, f)
 }
 
 // closeStepForwards closes the forwards a previous Up of step opened, so a
 // rerun does not stack listeners.
-func (r *run) closeStepForwards(step string) {
-	for _, f := range r.state.TakeForwards(step) {
+func (r *run) closeStepForwards(id config.StepID) {
+	for _, f := range r.state.TakeForwards(id) {
 		_ = f.Close()
 	}
 }
 
 // exposePorts runs exposePort for each of eps, and reports the step failed on
 // the first error.
-func (r *run) exposePorts(ctx context.Context, name string, eps []step.ExposedPort, systemThis output.Map) error {
+func (r *run) exposePorts(ctx context.Context, id config.StepID, eps []step.ExposedPort, systemThis output.Map) error {
 	for _, ep := range eps {
-		if err := r.exposePort(ctx, name, ep, systemThis); err != nil {
-			r.reportUpFailure(ctx, name, err)
+		if err := r.exposePort(ctx, id, ep, systemThis); err != nil {
+			r.reportUpFailure(ctx, id, err)
 			return err
 		}
 	}
@@ -57,7 +58,8 @@ func (r *run) exposePorts(ctx context.Context, name string, eps []step.ExposedPo
 // connection forward, or a UDP ASSOCIATE session, by ep's protocol),
 // recording that too. A failed UDP forward is an error; a failed TCP one is
 // only a warning.
-func (r *run) exposePort(ctx context.Context, name string, ep step.ExposedPort, systemThis output.Map) error {
+func (r *run) exposePort(ctx context.Context, id config.StepID, ep step.ExposedPort, systemThis output.Map) error {
+	name := r.label(id)
 	udp := ep.Protocol == step.UDP
 	r.emit(name, fmt.Sprintf("exposing %s %s at %s", ep.Protocol, ep.Name, ep.Upstream.Dial()))
 	systemThis["expose_"+ep.Name] = output.Value{String: ep.Upstream.Dial()}
@@ -87,10 +89,10 @@ func (r *run) exposePort(ctx context.Context, name string, ep step.ExposedPort, 
 		r.emit(name, "warning: local forward for "+ep.Name+": "+fwdErr.Error())
 		return nil
 	}
-	r.addForward(name, pf)
+	r.addForward(id, pf)
 	addr := pf.Addr().String()
 	r.emit(name, fmt.Sprintf("forwarding %s at %s", ep.Name, addr))
-	r.store.AddStepDetail(name, session.Detail{
+	r.store.AddStepDetail(id, session.Detail{
 		Label: ep.Name + " (local)", Value: addr, Copyable: true,
 	})
 	systemThis["forward_"+ep.Name] = output.Value{String: addr}

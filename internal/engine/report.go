@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kevin-env/kevin/internal/config"
@@ -18,12 +19,12 @@ import (
 )
 
 // trackProgress starts a ticker that reports an estimated completion
-// fraction for step name to the console, based on estimate. estimate <= 0
+// fraction for step id to the console, based on estimate. estimate <= 0
 // means no history exists for this step; trackProgress then does nothing,
 // and the console keeps showing the plain state pill with no bar. The
 // returned stop func must be called exactly once, when the step's plugin
 // call returns; it also stops the ticker if ctx is canceled first.
-func (r *run) trackProgress(ctx context.Context, name string, estimate time.Duration) func() {
+func (r *run) trackProgress(ctx context.Context, id config.StepID, estimate time.Duration) func() {
 	if estimate <= 0 {
 		return func() {}
 	}
@@ -42,7 +43,7 @@ func (r *run) trackProgress(ctx context.Context, name string, estimate time.Dura
 				if fraction > progressCap {
 					fraction = progressCap
 				}
-				r.store.SetStepProgress(name, fraction)
+				r.store.SetStepProgress(id, fraction)
 			}
 		}
 	}()
@@ -122,30 +123,17 @@ func outputRows(values map[string]output.Value) []session.Detail {
 	return rows
 }
 
-// reportUpFailure marks name Failed and logs err, unless ctx is already
+// reportUpFailure marks id Failed and logs err, unless ctx is already
 // canceled - then err is just this step's in-flight call reacting to the
 // same shutdown that's tearing down the whole run, not a genuine failure.
 // markSkipped gives an unreported step this treatment its final state.
-func (r *run) reportUpFailure(ctx context.Context, name string, err error) {
+func (r *run) reportUpFailure(ctx context.Context, id config.StepID, err error) {
 	if ctx.Err() != nil {
 		return
 	}
 	msg := uerr.Display(err)
-	r.emit(name, "failed: "+msg)
-	r.store.SetStep(name, session.Failed, msg)
-}
-
-// failUp reports that name's Up returned err. A step that failed on its own
-// is settled and left to its plugin; a step that Up canceled stays started,
-// and shutdown calls Down for it.
-func (r *run) failUp(ctx context.Context, name string, err error) {
-	// Read the context before the report: the report reaches a watcher,
-	// which can cancel the run.
-	canceled := ambiguousUp(ctx, err)
-	r.reportUpFailure(ctx, name, err)
-	if !canceled {
-		r.state.MarkSettled(name)
-	}
+	r.emit(r.label(id), "failed: "+msg)
+	r.store.SetStep(id, session.Failed, msg)
 }
 
 // warnDenied names the hosts that the proxy denied since start, after the Up
@@ -172,29 +160,47 @@ func (r *run) warnDenied(ctx context.Context, name string, start time.Time) {
 // plugin. A step's own log lines go to the web console and the durable log
 // file, not to the terminal - the terminal only narrates kevin's own DAG
 // progress (up/ready/failed/removed, elsewhere in this package).
-func (r *run) onEvent(name string) stepEvents {
-	return stepEvents{r: r, name: name}
+func (r *run) onEvent(id config.StepID) stepEvents {
+	return stepEvents{r: r, id: id, conflict: &atomic.Pointer[error]{}}
 }
 
-// stepEvents is the step.Events of one step's Up or Down call.
+// stepEvents is the step.Events of one step's Up or Down call. The zero value
+// is not usable. Call [run.onEvent].
 type stepEvents struct {
-	r    *run
-	name string
+	r  *run
+	id config.StepID
+	// conflict keeps the first ownership conflict a report caused. A report
+	// has no reply, so the call can only fail once it returns.
+	conflict *atomic.Pointer[error]
 }
 
 var _ step.Events = stepEvents{}
 
 func (e stepEvents) Log(stream, text string, _ time.Time) {
-	e.r.store.Log(e.name, stream, text)
-	e.r.stepLog.Info(text, "step", e.name, "stream", stream)
+	e.r.store.Log(e.id, stream, text)
+	e.r.stepLog.Info(text, "scope", e.id.Scope.String(), "step", e.id.Name, "stream", stream)
 }
 
 func (e stepEvents) Progress(label string, current, total int64) {
 	if total > 0 {
-		e.r.emit(e.name, fmt.Sprintf("%s (%d/%d)", label, current, total))
+		e.r.emit(e.r.label(e.id), fmt.Sprintf("%s (%d/%d)", label, current, total))
 		return
 	}
-	e.r.emit(e.name, label)
+	e.r.emit(e.r.label(e.id), label)
+}
+
+func (e stepEvents) Ownership(entry step.Ownership) {
+	if err := e.r.ownership.Update(e.id, entry); err != nil {
+		e.conflict.CompareAndSwap(nil, &err)
+	}
+}
+
+// ownershipConflict is the first conflict the reports of e caused, or nil.
+func (e stepEvents) ownershipConflict() error {
+	if err := e.conflict.Load(); err != nil {
+		return *err
+	}
+	return nil
 }
 
 func (r *run) emit(step, text string) {

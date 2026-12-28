@@ -33,6 +33,12 @@ func TestNeed(t *testing.T) {
 		assert.Equal(t, []Need{{Step: "a"}, {Setup: true, Step: "b"}}, needs)
 	})
 
+	t.Run("encodes to JSON strings", func(t *testing.T) {
+		out, err := json.Marshal([]Need{{Step: "a"}, {Setup: true, Step: "b"}})
+		require.NoError(t, err)
+		assert.JSONEq(t, `["a","setup.b"]`, string(out))
+	})
+
 	t.Run("NeedStrings renders each entry", func(t *testing.T) {
 		assert.Equal(t, []string{"a", "setup.b"}, NeedStrings([]Need{{Step: "a"}, {Setup: true, Step: "b"}}))
 		assert.Empty(t, NeedStrings(nil))

@@ -1,0 +1,3 @@
+kind: Changed
+body: 'A container step is named after its project, scope and step, such as kevin-demo-env-web-1a2b3c4d, and a kubernetes step creates its cluster with a name made of the project, scope and step, such as demo-env-cluster. A setup step and an env step with the same name get separate containers, images and clusters. Before, they shared one name.'
+time: 2026-12-27T17:03:00-05:00

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/kevin-env/kevin/internal/config"
 )
 
 // timingsFileName holds the timing history of a project, relative to the
@@ -20,10 +22,10 @@ const maxSamples = 5
 
 // timingsFile is the on-disk shape of timingsFileName.
 type timingsFile struct {
-	// Steps keys a sample list by step name.
+	// Steps keys a sample list by scoped step identity, "<scope>.<name>".
 	Steps map[string]samples `json:"steps,omitempty"`
 	// Types keys a sample list by step type, "<plugin>:<step>". It serves an
-	// estimate for a step name with no history of its own.
+	// estimate for a step with no history of its own.
 	Types map[string]samples `json:"types,omitempty"`
 }
 
@@ -92,16 +94,16 @@ func writeAtomic(ctx context.Context, path string, b []byte) {
 	}
 }
 
-// EstimateUp reports a duration to expect for step name's Up, from its own
+// EstimateUp reports a duration to expect for step id's Up, from its own
 // history, or failing that from the history of every step of type uses. ok
 // is false when neither exists.
-func (s *timingStore) EstimateUp(name, uses string) (time.Duration, bool) {
-	return s.estimate(name, uses, func(x samples) []int64 { return x.Up })
+func (s *timingStore) EstimateUp(id config.StepID, uses string) (time.Duration, bool) {
+	return s.estimate(id.String(), uses, func(x samples) []int64 { return x.Up })
 }
 
 // EstimateDown is EstimateUp for a step's Down.
-func (s *timingStore) EstimateDown(name, uses string) (time.Duration, bool) {
-	return s.estimate(name, uses, func(x samples) []int64 { return x.Down })
+func (s *timingStore) EstimateDown(id config.StepID, uses string) (time.Duration, bool) {
+	return s.estimate(id.String(), uses, func(x samples) []int64 { return x.Down })
 }
 
 func (s *timingStore) estimate(name, uses string, pick func(samples) []int64) (time.Duration, bool) {
@@ -121,15 +123,15 @@ func (s *timingStore) estimate(name, uses string, pick func(samples) []int64) (t
 	return 0, false
 }
 
-// RecordUp adds a completed Up duration for step name of type uses, under
+// RecordUp adds a completed Up duration for step id of type uses, under
 // both keys, and persists the history.
-func (s *timingStore) RecordUp(ctx context.Context, name, uses string, d time.Duration) {
-	s.record(ctx, name, uses, d, func(x *samples, ms int64) { x.Up = pushSample(x.Up, ms) })
+func (s *timingStore) RecordUp(ctx context.Context, id config.StepID, uses string, d time.Duration) {
+	s.record(ctx, id.String(), uses, d, func(x *samples, ms int64) { x.Up = pushSample(x.Up, ms) })
 }
 
 // RecordDown is RecordUp for a step's Down.
-func (s *timingStore) RecordDown(ctx context.Context, name, uses string, d time.Duration) {
-	s.record(ctx, name, uses, d, func(x *samples, ms int64) { x.Down = pushSample(x.Down, ms) })
+func (s *timingStore) RecordDown(ctx context.Context, id config.StepID, uses string, d time.Duration) {
+	s.record(ctx, id.String(), uses, d, func(x *samples, ms int64) { x.Down = pushSample(x.Down, ms) })
 }
 
 func (s *timingStore) record(ctx context.Context, name, uses string, d time.Duration, push func(*samples, int64)) {

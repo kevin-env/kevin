@@ -23,6 +23,8 @@ type capture struct{ logs []string }
 func (c *capture) Log(_, text string)            { c.logs = append(c.logs, text) }
 func (c *capture) Progress(string, int64, int64) {}
 
+func (*capture) Own(plugin.Ownership) {}
+
 func TestSchemaCarriesTheEmbeddedSchema(t *testing.T) {
 	assert.NotEmpty(t, schema, "Schema must return the embedded schema.cue")
 }
@@ -321,4 +323,99 @@ func decode(data []byte) (config, error) {
 	}
 	err := json.Unmarshal(data, &cfg)
 	return cfg, err
+}
+
+func TestEnsure(t *testing.T) {
+	ensure := func(t *testing.T, workspace, step, with string) (*plugin.Result, error) {
+		t.Helper()
+		req := &plugin.UpRequest{
+			Step:   step,
+			Env:    plugin.Env{Workspace: workspace, ProjectDir: t.TempDir(), Scope: plugin.ScopeSetup},
+			Config: json.RawMessage(with),
+		}
+		ensurer, ok := plugin.Typed(schema, Step{}).(plugin.Ensurer)
+		require.True(t, ok)
+		return ensurer.Ensure(t.Context(), req, &capture{})
+	}
+	withCheck := func(check, up string) string {
+		return `{"check":{"command":["sh","-c","` + check + `"]},"up":{"command":["sh","-c","` + up + `"]}}`
+	}
+
+	t.Run("runs up when the check exits 1 and captures stdout", func(t *testing.T) {
+		ws := t.TempDir()
+		marker := filepath.Join(t.TempDir(), "ran")
+
+		res, err := ensure(t, ws, "a", withCheck("exit 1", "touch "+marker+"; echo made"))
+
+		require.NoError(t, err)
+		assert.FileExists(t, marker)
+		assert.Equal(t, "made", res.Outputs["stdout"].Reveal())
+	})
+
+	t.Run("does not run up when the check exits 0 and reports the captured stdout", func(t *testing.T) {
+		ws := t.TempDir()
+		_, err := ensure(t, ws, "a", withCheck("exit 1", "echo made"))
+		require.NoError(t, err)
+		marker := filepath.Join(t.TempDir(), "ran")
+
+		res, err := ensure(t, ws, "a", withCheck("exit 0", "touch "+marker+"; echo again"))
+
+		require.NoError(t, err)
+		assert.NoFileExists(t, marker, "a satisfied check must not replay up")
+		assert.Equal(t, "made", res.Outputs["stdout"].Reveal())
+	})
+
+	t.Run("a satisfied check with no captured stdout is an error", func(t *testing.T) {
+		_, err := ensure(t, t.TempDir(), "a", withCheck("exit 0", "echo x"))
+
+		require.ErrorIs(t, err, ErrNoCapture)
+	})
+
+	t.Run("any other check exit runs nothing", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+
+		_, err := ensure(t, t.TempDir(), "a", withCheck("exit 2", "touch "+marker))
+
+		require.ErrorIs(t, err, ErrCheckFailed)
+		assert.NoFileExists(t, marker)
+	})
+
+	t.Run("a check that cannot start runs nothing", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+
+		_, err := ensure(t, t.TempDir(), "a", `{"check":{"command":["/nonexistent/check"]},"up":{"command":["touch","`+marker+`"]}}`)
+
+		require.ErrorIs(t, err, ErrCheckFailed)
+		assert.NoFileExists(t, marker)
+	})
+
+	t.Run("a step without a check is refused", func(t *testing.T) {
+		_, err := ensure(t, t.TempDir(), "a", `{"up":{"command":["echo","x"]}}`)
+
+		require.ErrorIs(t, err, ErrNoCheck)
+	})
+
+	t.Run("a failed attempt leaves no old output to recover", func(t *testing.T) {
+		ws := t.TempDir()
+		_, err := ensure(t, ws, "a", withCheck("exit 1", "echo old"))
+		require.NoError(t, err)
+
+		_, err = ensure(t, ws, "a", withCheck("exit 1", "exit 3"))
+		require.Error(t, err)
+
+		_, err = ensure(t, ws, "a", withCheck("exit 0", "echo never"))
+		require.ErrorIs(t, err, ErrNoCapture, "the output of the earlier success must not stand in for the failed attempt")
+	})
+
+	t.Run("setup and env steps with one name keep separate output", func(t *testing.T) {
+		ws := t.TempDir()
+		_, err := ensure(t, ws, "db", withCheck("exit 1", "echo setup-out"))
+		require.NoError(t, err)
+
+		_, err = typed().Export(t.Context(), &plugin.ExportRequest{Step: "db", Env: plugin.Env{Workspace: ws, Scope: plugin.ScopeEnv}})
+		require.Error(t, err)
+		got, err := typed().Export(t.Context(), &plugin.ExportRequest{Step: "db", Env: plugin.Env{Workspace: ws, Scope: plugin.ScopeSetup}})
+		require.NoError(t, err)
+		assert.Equal(t, "setup-out", got.Out["stdout"].Reveal())
+	})
 }

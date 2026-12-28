@@ -37,5 +37,5 @@ Set exactly one of `manifest`, `path`, and `kustomize`.
 ## Behavior
 
 - Runs `kubectl apply`, so running the step again is safe.
-- Deletes the applied resources on teardown, unless `keep` is `true`.
+- Deletes the applied resources on teardown, unless `keep` is `true`. When the kubeconfig is one that kevin wrote for a cluster and the file is missing or the cluster does not answer, teardown succeeds without deleting, because the resources went with the cluster.
 - Does not wait for the resources to become ready. Add a [`builtin:wait`]({{< relref "/docs/reference/steps/wait" >}}) step.

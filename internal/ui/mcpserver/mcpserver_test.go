@@ -3,6 +3,7 @@ package mcpserver_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -50,7 +51,7 @@ func defaultView() *session.View {
 		ProxyAddr: "127.0.0.1:9999",
 		Steps: []session.Step{
 			{
-				Name: "api", State: session.Ready, Kind: "resource", Provider: "builtin",
+				Scope: config.ScopeEnv, Name: "api", State: session.Ready, Kind: "resource", Provider: "builtin",
 				Idempotent: true, Needs: []config.Need{{Step: "network"}},
 				Details: []session.Detail{
 					{Label: "url", Value: "http://api.kevin.home"},
@@ -75,7 +76,7 @@ func defaultView() *session.View {
 func newLogsFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "logs.ndjson")
-	line := `{"time":"2026-01-01T00:00:00Z","level":"INFO","msg":"listening","step":"api","stream":"stdout"}` + "\n"
+	line := `{"time":"2026-01-01T00:00:00Z","level":"INFO","msg":"listening","scope":"env","step":"api","stream":"stdout"}` + "\n"
 	require.NoError(t, os.WriteFile(path, []byte(line), 0o600))
 	return path
 }
@@ -85,7 +86,7 @@ func appendLogLine(t *testing.T, path, step, text string) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
-	_, err = f.WriteString(`{"time":"2026-01-01T00:00:01Z","level":"INFO","msg":"` + text + `","step":"` + step + `","stream":"stdout"}` + "\n")
+	_, err = f.WriteString(`{"time":"2026-01-01T00:00:01Z","level":"INFO","msg":"` + text + `","scope":"env","step":"` + step + `","stream":"stdout"}` + "\n")
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
 }
@@ -138,7 +139,7 @@ func newTestServerWithLogs(t *testing.T, view *session.View, logsPath string,
 		LogsPath: logsPath,
 		View:     fakeView{v: view},
 		Proxy:    px,
-		Control:  fakeControl{rerun: rerun, export: export, callTool: dispatch},
+		Control:  fakeControl{view: view, rerun: rerun, export: export, callTool: dispatch},
 		Tools:    tools,
 	})
 	ts := httptest.NewServer(s.Handler())
@@ -250,6 +251,26 @@ func TestTools(t *testing.T) {
 		assert.Equal(t, "********", out.Outputs[1].Value)
 	})
 
+	t.Run("get_step keeps equal names of the two scopes apart", func(t *testing.T) {
+		view := defaultView()
+		view.Steps = append(view.Steps, session.Step{Scope: config.ScopeSetup, Name: "api", State: session.Failed})
+		sess := newTestServerWithView(t, view, noopRerun, noopExport, nil, nil)
+
+		res := callTool(t, sess, "get_step", mcpserver.GetStepInput{Name: "api"})
+		require.True(t, res.IsError)
+		text, ok := res.Content[0].(*mcp.TextContent)
+		require.True(t, ok)
+		assert.Contains(t, text.Text, `config: selector "api" is ambiguous: matches setup.api and env.api`)
+
+		res = callTool(t, sess, "get_step", mcpserver.GetStepInput{Name: "setup.api"})
+		require.False(t, res.IsError)
+		var out mcpserver.GetStepOutput
+		decodeStructured(t, res, &out)
+		assert.Equal(t, "setup", out.Scope)
+		assert.Equal(t, "failed", out.State)
+		assert.Empty(t, out.Logs, "the env step's log lines are not the setup step's")
+	})
+
 	t.Run("get_step unknown name is a tool error", func(t *testing.T) {
 		sess := newTestServer(t, noopRerun, noopExport, nil, nil)
 		res := callTool(t, sess, "get_step", mcpserver.GetStepInput{Name: "ghost"})
@@ -278,9 +299,10 @@ func TestTools(t *testing.T) {
 		rerun := func(_ context.Context, req api.RerunRequest) (api.RerunResult, error) {
 			view.Steps[0].State = session.Failed
 			return api.RerunResult{
+				Scope:   config.ScopeEnv,
 				Step:    req.Step,
 				Failed:  true,
-				Changed: []api.StepSummary{{Name: "api", State: "failed"}},
+				Changed: []api.StepSummary{{Scope: "env", Name: "api", State: "failed"}},
 				Denied: []api.DeniedRequest{
 					{Method: "GET", Host: "blocked.example.com", Path: "/data"},
 					{Method: "GET", Host: "second.example.com", Path: "/two"},
@@ -314,9 +336,21 @@ func TestTools(t *testing.T) {
 
 		var out mcpserver.ExportStepOutput
 		decodeStructured(t, res, &out)
-		assert.Equal(t, "api", out.Name)
+		assert.Equal(t, "env", out.Scope)
+		assert.Equal(t, "api", out.Name, "the resolved name")
 		require.Len(t, out.Out, 1)
 		assert.Equal(t, mcpserver.DetailRow{Label: "kubeconfig", Value: "/tmp/kubeconfig"}, out.Out[0])
+	})
+
+	t.Run("export_step resolves a scope-prefixed selector", func(t *testing.T) {
+		sess := newTestServer(t, noopRerun, noopExport, nil, nil)
+		res := callTool(t, sess, "export_step", mcpserver.ExportStepInput{Name: "env.api"})
+		require.False(t, res.IsError)
+
+		var out mcpserver.ExportStepOutput
+		decodeStructured(t, res, &out)
+		assert.Equal(t, "env", out.Scope)
+		assert.Equal(t, "api", out.Name)
 	})
 
 	t.Run("export_step masks a sensitive value and sorts rows by label", func(t *testing.T) {
@@ -414,6 +448,7 @@ func noopRerun(context.Context, api.RerunRequest) (api.RerunResult, error) {
 
 // fakeControl is a stub of the running environment's control surface.
 type fakeControl struct {
+	view     *session.View
 	rerun    func(ctx context.Context, req api.RerunRequest) (api.RerunResult, error)
 	export   func(ctx context.Context, step string) (output.Map, error)
 	callTool func(ctx context.Context, step, tool string, args json.RawMessage) (mcpserver.ToolResult, error)
@@ -433,4 +468,17 @@ func (f fakeControl) CallTool(ctx context.Context, step, tool string, args json.
 
 func noopExport(context.Context, string) (output.Map, error) {
 	return output.Map{}, nil
+}
+
+// Resolve resolves selector against the steps of the fake view.
+func (f fakeControl) Resolve(selector string) (config.StepID, error) {
+	cfg := &config.Config{Setup: map[string]config.Step{}, Env: map[string]config.Step{}}
+	for _, st := range f.view.Steps {
+		cfg.Steps(st.Scope)[st.Name] = config.Step{}
+	}
+	id, err := cfg.ResolveSelector(selector)
+	if errors.Is(err, config.ErrUnknownSelector) {
+		return config.StepID{}, session.ErrUnknownStep
+	}
+	return id, err
 }

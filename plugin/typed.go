@@ -23,6 +23,12 @@ type TypedPreparer[C any] interface {
 	Prepare(ctx context.Context, cfg C, req *UpRequest) (*PrepareResult, error)
 }
 
+// TypedEnsurer is a [TypedStep] that also brings its resource up while
+// preserving what already exists. See [Ensurer].
+type TypedEnsurer[C any] interface {
+	Ensure(ctx context.Context, cfg C, req *UpRequest, out Emitter) (*Result, error)
+}
+
 // TypedDowner is a [TypedStep] that also removes what it created. See
 // [Downer].
 type TypedDowner[C any] interface {
@@ -43,7 +49,7 @@ type TypedToolProvider[C any] interface {
 }
 
 // Typed adapts s to a [Step]. schema is the CUE schema of the with block.
-// Typed passes Prepare, Down, Export, CallTool and Idempotent through when s
+// Typed passes Prepare, Ensure, Down, Export, CallTool and Idempotent through when s
 // implements the typed form of each, and the plugin reports only those.
 func Typed[C any](schema []byte, s TypedStep[C]) Step { //nolint:ireturn // Step is the SDK's step contract
 	return &typedStep[C]{schema: schema, step: s}
@@ -58,6 +64,7 @@ const (
 	capExport
 	capPrepare
 	capTools
+	capEnsure
 )
 
 // capable is implemented by a step that only has some of the optional parts
@@ -75,6 +82,7 @@ type typedStep[C any] struct {
 var (
 	_ Step           = (*typedStep[struct{}])(nil)
 	_ Preparer       = (*typedStep[struct{}])(nil)
+	_ Ensurer        = (*typedStep[struct{}])(nil)
 	_ Downer         = (*typedStep[struct{}])(nil)
 	_ Exporter       = (*typedStep[struct{}])(nil)
 	_ ToolProvider   = (*typedStep[struct{}])(nil)
@@ -99,6 +107,9 @@ func (t *typedStep[C]) supports(c capability) bool {
 		return ok
 	case capPrepare:
 		_, ok := t.step.(TypedPreparer[C])
+		return ok
+	case capEnsure:
+		_, ok := t.step.(TypedEnsurer[C])
 		return ok
 	default:
 		return false
@@ -128,6 +139,18 @@ func (t *typedStep[C]) Prepare(ctx context.Context, req *UpRequest) (*PrepareRes
 		return nil, err
 	}
 	return preparer.Prepare(ctx, cfg, req)
+}
+
+func (t *typedStep[C]) Ensure(ctx context.Context, req *UpRequest, out Emitter) (*Result, error) {
+	ensurer, ok := t.step.(TypedEnsurer[C])
+	if !ok {
+		return nil, fmt.Errorf("plugin: step type %q: %w", req.Type, ErrNotImplemented)
+	}
+	cfg, err := decodeWith[C](req.Type, req.Config)
+	if err != nil {
+		return nil, err
+	}
+	return ensurer.Ensure(ctx, cfg, req, out)
 }
 
 func (t *typedStep[C]) Down(ctx context.Context, req *DownRequest, out Emitter) error {

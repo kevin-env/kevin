@@ -47,7 +47,13 @@ type config struct {
 	RateKbit         int32    `json:"rate_kbit"`
 }
 
-// Step is the fault step.
+// Do not add Ensure: a fault is a netem qdisc that only the relay applies and
+// only the engine's teardown of the step clears. A persistent step gets no
+// teardown on exit, so the fault would stay on its target with no owner after
+// the relay is gone.
+
+// Step is the fault step. It has no Ensure, so it reports no support for a
+// persistent setup step.
 type Step struct{}
 
 // New returns the fault step.

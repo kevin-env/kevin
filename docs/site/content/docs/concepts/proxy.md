@@ -10,9 +10,9 @@ kevin changes no file on your machine: no entry in `/etc/hosts`, no file in `/et
 
 ## Names
 
-The environment has a base domain, `kevin.home` by default. A [`builtin:route`]({{< relref "/docs/reference/steps/route" >}}) step adds names under it. When a step's `Up` returns routes, kevin adds them to the proxy's routing table.
+The environment has a base domain, `kevin.home` by default. A [`builtin:route`]({{< relref "/docs/reference/steps/route" >}}) step adds names under it. When a step's `Up` or `Ensure` returns routes, kevin adds them to the proxy's routing table.
 
-A step owns its proxy routes and its `egress_allow` contribution. kevin adds the hosts from the step's `Prepare` before it calls `Up`, so the step can reach them while it starts. It adds routes when `Up` returns. A successful rerun replaces both. Failed bring-up clears routes and normally clears the egress contribution. If the failure is ambiguous, such as a cancellation, timeout, or lost plugin connection, kevin keeps the egress contribution because plugin work may still need it. Successful removal clears the contribution; failed removal leaves it in place. A host can remain allowed by global policy or another step. When two steps route the same host, the one whose `Up` finished last wins, and a rerun counts.
+A step owns its proxy routes and its `egress_allow` contribution. kevin adds the hosts from the step's `Prepare` before it calls `Up` or `Ensure`, so the step can reach them while it starts. It adds routes when the call returns. A successful rerun replaces both. Failed bring-up clears routes and normally clears the egress contribution. For cancellation, timeout, or a lost plugin connection, kevin initially keeps the egress contribution because plugin work may still need it. A later attempt or removal can replace or clear it while that work continues. Successful removal clears the contribution; failed removal leaves it in place. A host can remain allowed by global policy or another step. When two steps route the same host, the one whose call finished last wins, and a rerun counts.
 
 A bare step name is never a route. A name with no dot could hide a real host.
 

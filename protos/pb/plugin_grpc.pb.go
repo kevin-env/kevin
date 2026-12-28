@@ -23,6 +23,7 @@ const (
 	Plugin_Configure_FullMethodName = "/kevin.plugin.v1.Plugin/Configure"
 	Plugin_Prepare_FullMethodName   = "/kevin.plugin.v1.Plugin/Prepare"
 	Plugin_Up_FullMethodName        = "/kevin.plugin.v1.Plugin/Up"
+	Plugin_Ensure_FullMethodName    = "/kevin.plugin.v1.Plugin/Ensure"
 	Plugin_Down_FullMethodName      = "/kevin.plugin.v1.Plugin/Down"
 	Plugin_Export_FullMethodName    = "/kevin.plugin.v1.Plugin/Export"
 	Plugin_CallTool_FullMethodName  = "/kevin.plugin.v1.Plugin/CallTool"
@@ -51,6 +52,17 @@ type PluginClient interface {
 	// Up runs the action of the step.
 	// The stream carries log lines and progress. A final Result ends the stream.
 	Up(ctx context.Context, in *UpRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Event], error)
+	// Ensure brings the step up while preserving what already exists. It takes
+	// the request that Up takes and ends the same way: the stream carries log
+	// lines and progress, and exactly one final Result ends it.
+	//
+	// Ensure reuses a compatible existing resource and refuses to replace or
+	// delete one that has drifted or that the step cannot show to be its own.
+	// The supervisor calls Ensure for persistent setup steps, and never falls
+	// back to Up for a step type that does not implement it.
+	//
+	// A step type with nothing to preserve does not implement Ensure.
+	Ensure(ctx context.Context, in *UpRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Event], error)
 	// Down destroys the resources of the step.
 	// The stream carries log lines and progress. But it sends no final Result.
 	// A step that does not destroy anything does not implement Down.
@@ -125,9 +137,28 @@ func (c *pluginClient) Up(ctx context.Context, in *UpRequest, opts ...grpc.CallO
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Plugin_UpClient = grpc.ServerStreamingClient[Event]
 
+func (c *pluginClient) Ensure(ctx context.Context, in *UpRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Event], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Plugin_ServiceDesc.Streams[1], Plugin_Ensure_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[UpRequest, Event]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Plugin_EnsureClient = grpc.ServerStreamingClient[Event]
+
 func (c *pluginClient) Down(ctx context.Context, in *DownRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Event], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &Plugin_ServiceDesc.Streams[1], Plugin_Down_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &Plugin_ServiceDesc.Streams[2], Plugin_Down_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +218,17 @@ type PluginServer interface {
 	// Up runs the action of the step.
 	// The stream carries log lines and progress. A final Result ends the stream.
 	Up(*UpRequest, grpc.ServerStreamingServer[Event]) error
+	// Ensure brings the step up while preserving what already exists. It takes
+	// the request that Up takes and ends the same way: the stream carries log
+	// lines and progress, and exactly one final Result ends it.
+	//
+	// Ensure reuses a compatible existing resource and refuses to replace or
+	// delete one that has drifted or that the step cannot show to be its own.
+	// The supervisor calls Ensure for persistent setup steps, and never falls
+	// back to Up for a step type that does not implement it.
+	//
+	// A step type with nothing to preserve does not implement Ensure.
+	Ensure(*UpRequest, grpc.ServerStreamingServer[Event]) error
 	// Down destroys the resources of the step.
 	// The stream carries log lines and progress. But it sends no final Result.
 	// A step that does not destroy anything does not implement Down.
@@ -222,6 +264,9 @@ func (UnimplementedPluginServer) Prepare(context.Context, *UpRequest) (*PrepareR
 }
 func (UnimplementedPluginServer) Up(*UpRequest, grpc.ServerStreamingServer[Event]) error {
 	return status.Error(codes.Unimplemented, "method Up not implemented")
+}
+func (UnimplementedPluginServer) Ensure(*UpRequest, grpc.ServerStreamingServer[Event]) error {
+	return status.Error(codes.Unimplemented, "method Ensure not implemented")
 }
 func (UnimplementedPluginServer) Down(*DownRequest, grpc.ServerStreamingServer[Event]) error {
 	return status.Error(codes.Unimplemented, "method Down not implemented")
@@ -317,6 +362,17 @@ func _Plugin_Up_Handler(srv interface{}, stream grpc.ServerStream) error {
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Plugin_UpServer = grpc.ServerStreamingServer[Event]
 
+func _Plugin_Ensure_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(UpRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(PluginServer).Ensure(m, &grpc.GenericServerStream[UpRequest, Event]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Plugin_EnsureServer = grpc.ServerStreamingServer[Event]
+
 func _Plugin_Down_Handler(srv interface{}, stream grpc.ServerStream) error {
 	m := new(DownRequest)
 	if err := stream.RecvMsg(m); err != nil {
@@ -396,6 +452,11 @@ var Plugin_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "Up",
 			Handler:       _Plugin_Up_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "Ensure",
+			Handler:       _Plugin_Ensure_Handler,
 			ServerStreams: true,
 		},
 		{

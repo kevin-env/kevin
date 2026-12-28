@@ -2,43 +2,59 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 
 	"github.com/kevin-env/kevin/internal/config"
-	"github.com/kevin-env/kevin/internal/config/expr"
 	"github.com/kevin-env/kevin/internal/output"
 	"github.com/kevin-env/kevin/internal/plugins/launcher"
+	"github.com/kevin-env/kevin/internal/run/session"
 	"github.com/kevin-env/kevin/internal/step"
 )
 
-// Export asks name's plugin how to reach what it created, against this
-// session's already-running plugin client.
-func (r *run) Export(ctx context.Context, name string) (output.Map, error) {
-	cfgStep, ok := r.steps[name]
-	if !ok {
-		return nil, fmt.Errorf("engine: no step named %q", name)
+// Export asks the plugin of the step that selector names how to reach what it
+// created, against this session's already-running plugin client. Its inputs
+// are the current results of its dependencies in this session.
+func (r *run) Export(ctx context.Context, selector string) (output.Map, error) {
+	id, err := r.resolveStep(selector)
+	if errors.Is(err, session.ErrUnknownStep) {
+		return nil, fmt.Errorf("engine: no step named %q", selector)
 	}
+	if err != nil {
+		return nil, err
+	}
+	cfgStep, _ := r.graph.step(id)
 	ref := cfgStep.Uses
 	client, ok := r.plugins[ref.Plugin]
 	if !ok {
 		return nil, fmt.Errorf("engine: plugin %q not loaded", ref.Plugin)
 	}
-	cross, err := r.crossScopeDeps(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	with, err := r.renderWith(name, cfgStep, r.sameScopeDeps(name), cross.Outputs)
+	with, err := r.renderWith(id, cfgStep, r.inputsFor(id, r.currentDeps(id)))
 	if err != nil {
 		return nil, err
 	}
 	resp, err := client.Export(ctx, step.ExportRequest{
-		Step: name, Type: ref.Step, Env: r.env, Config: with,
+		Step: id.Name, Type: ref.Step, Env: r.envFor(id), Config: with,
+		Ownership: r.ownership.Entries(id),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("engine: export %s: %w", name, err)
+		return nil, fmt.Errorf("engine: export %s: %w", id.Name, err)
 	}
 	return resp.Out, nil
+}
+
+// currentDeps returns the current results of the dependencies of id. A
+// dependency with no valid result is absent.
+func (r *run) currentDeps(id config.StepID) map[config.StepID]output.Map {
+	current := r.state.Current()
+	deps := make(map[config.StepID]output.Map, len(r.graph.needs[id]))
+	for _, dep := range r.graph.needs[id] {
+		if out, ok := current[dep]; ok {
+			deps[dep] = out
+		}
+	}
+	return deps
 }
 
 // stepExports reports whether info's step type name implements Export.
@@ -66,24 +82,21 @@ func (r *run) exportCrossScopeStep(ctx context.Context, setupName string) (expor
 		if grp, ok := r.cfg.Groups(config.ScopeSetup)[setupName]; ok {
 			return r.doExportCrossScopeGroup(ctx, setupName, grp)
 		}
-		return r.doExportCrossScopeStep(ctx, setupName)
+		return r.doExportStep(ctx, config.ScopeSetup, setupName)
 	})
 	if err != nil {
-		return exportedStep{}, err //nolint:wrapcheck // doExportCrossScopeStep already wraps its own errors; singleflight only relays them
+		return exportedStep{}, err //nolint:wrapcheck // doExportStep already wraps its own errors; singleflight only relays them
 	}
 	exported, _ := v.(exportedStep) // this Group's Do calls only ever return exportedStep
 	return exported, nil
 }
 
-// doExportCrossScopeStep is exportCrossScopeStep's uncached call.
-func (r *run) doExportCrossScopeStep(ctx context.Context, setupName string) (exportedStep, error) {
-	return r.doExportStep(ctx, config.ScopeSetup, setupName)
-}
-
 // doExportStep asks the plugin of the named step of scope how to reach what
-// the step created. An env step's own setup needs are exported first, so its
-// with block renders.
+// the step created. Its same-scope inputs are the current results of its
+// dependencies; an env step's setup needs are exported first, so its with
+// block renders.
 func (r *run) doExportStep(ctx context.Context, scope config.Scope, name string) (exportedStep, error) {
+	id := config.StepID{Scope: scope, Name: name}
 	cfgStep, ok := r.cfg.Steps(scope)[name]
 	if !ok {
 		return exportedStep{}, fmt.Errorf("no such step in scope %q", scope)
@@ -96,19 +109,21 @@ func (r *run) doExportStep(ctx context.Context, scope config.Scope, name string)
 	if !stepExports(r.caps[ref.Plugin], ref.Step) {
 		return exportedStep{}, fmt.Errorf("%s step %q (%s) does not implement export", scope, name, ref)
 	}
-	var setupDeps map[string]output.Map
+	deps := r.currentDeps(id)
+	maps.DeleteFunc(deps, func(dep config.StepID, _ output.Map) bool { return dep.Scope != scope })
+	in := r.inputsFor(id, deps)
 	if scope == config.ScopeEnv {
-		cross, err := r.crossScopeDeps(ctx, name)
+		setupDeps, err := r.exportSetupDeps(ctx, id, cfgStep)
 		if err != nil {
 			return exportedStep{}, err
 		}
-		setupDeps = cross.Outputs
+		in.Setup = setupDeps
 	}
 	tpl, err := cfgStep.WithTemplate()
 	if err != nil {
 		return exportedStep{}, fmt.Errorf("%s step %q: %w", scope, name, err)
 	}
-	with, err := tpl.Render(name, expr.Scopes{Needs: r.sameScopeDeps(name), Env: expr.HostEnv(), Setup: setupDeps, Project: r.project, Vars: r.cfg.VariableValues})
+	with, err := tpl.Render(name, r.scopesFor(id, in))
 	if err != nil {
 		return exportedStep{}, fmt.Errorf("%s step %q: %w", scope, name, err)
 	}
@@ -116,10 +131,9 @@ func (r *run) doExportStep(ctx context.Context, scope config.Scope, name string)
 	if err != nil {
 		return exportedStep{}, err
 	}
-	env := r.env
-	env.Scope = scope
 	resp, err := client.Export(ctx, step.ExportRequest{
-		Step: name, Type: ref.Step, Env: env, Config: with,
+		Step: name, Type: ref.Step, Env: r.envFor(id), Config: with,
+		Ownership: r.ownership.Entries(id),
 	})
 	if err != nil {
 		return exportedStep{}, fmt.Errorf("export %s step %q: %w", scope, name, err)
@@ -127,67 +141,25 @@ func (r *run) doExportStep(ctx context.Context, scope config.Scope, name string)
 	return exportedStep{Outputs: resp.Out, Containers: resp.Containers}, nil
 }
 
-// crossScope is what the "setup." entries of a step's needs resolve to,
-// keyed by the unprefixed setup-step name.
-type crossScope struct {
-	// Outputs feeds the "setup" CEL variable and the wire Deps.
-	Outputs map[string]output.Map
-
-	// Containers feeds UpRequest.Containers.
-	Containers map[string][]step.Container
-}
-
-// crossScopeDeps resolves every "setup."-prefixed entry in name's own
-// needs list via Export. A name with no such entry returns the zero
-// crossScope - the common case, most steps use only same-scope needs.
-func (r *run) crossScopeDeps(ctx context.Context, name string) (crossScope, error) {
-	var out crossScope
-	for _, dep := range r.steps[name].Needs {
-		if !dep.Setup {
-			continue // same-scope, resolved by the dag walk already.
-		}
-		setupName := dep.Step
-		exported, err := r.exportCrossScopeStep(ctx, setupName)
-		if err != nil {
-			return crossScope{}, fmt.Errorf("%s: needs %q: %w", name, dep, err)
-		}
-		if out.Outputs == nil {
-			out.Outputs = make(map[string]output.Map)
-		}
-		out.Outputs[setupName] = exported.Outputs
-		if len(exported.Containers) > 0 {
-			if out.Containers == nil {
-				out.Containers = make(map[string][]step.Container)
-			}
-			out.Containers[setupName] = exported.Containers
-		}
-	}
-	return out, nil
-}
-
-// sameScopeDeps builds name's same-scope deps map from already-completed
-// step outputs. Use it outside the DAG walk, such as from Export.
-func (r *run) sameScopeDeps(name string) map[string]output.Map {
-	completed := r.state.Snapshot()
+// exportSetupDeps exports the setup steps that the "setup." entries of the
+// env step id need, keyed by the unprefixed setup-step name. Only read-only
+// planning uses it: a live session reads its own setup results instead.
+func (r *run) exportSetupDeps(ctx context.Context, id config.StepID, cfgStep config.Step) (map[string]output.Map, error) {
 	var out map[string]output.Map
-	for _, dep := range r.steps[name].Needs {
-		if dep.Setup {
-			continue // cross-scope, resolved by crossScopeDeps instead.
-		}
-		resolved, ok := r.resolveNeed(name, dep)
-		if !ok {
+	for _, dep := range cfgStep.Needs {
+		if !dep.Setup {
 			continue
 		}
-		outputs, ok := completed[resolved]
-		if !ok {
-			continue
+		exported, err := r.exportCrossScopeStep(ctx, dep.Step)
+		if err != nil {
+			return nil, fmt.Errorf("%s: needs %q: %w", id.Name, dep, err)
 		}
 		if out == nil {
 			out = make(map[string]output.Map)
 		}
-		out[resolved] = outputs
+		out[dep.Step] = exported.Outputs
 	}
-	return out
+	return out, nil
 }
 
 // setupKey is the key a setup step's value carries on the wire, where it
@@ -207,26 +179,6 @@ func depsWithSetup(deps, setupDeps map[string]output.Map) map[string]output.Map 
 	maps.Copy(out, deps)
 	for name, vals := range setupDeps {
 		out[setupKey(name)] = vals
-	}
-	return out
-}
-
-// stepContainersFor builds the UpRequest.Containers a step's own needs
-// resolve to: deps' keys name its same-scope needs, looked up in
-// r.state.containers; setupContainers is what crossScopeDeps already
-// resolved for its "setup."-prefixed ones, reattaching that prefix here -
-// the same shape depsWithSetup gives the wire Deps field. A needs entry
-// that reported no containers (most step types) contributes no entry, not
-// an empty one.
-func (r *run) stepContainersFor(deps map[string]output.Map, setupContainers map[string][]step.Container) []step.StepContainers {
-	var out []step.StepContainers
-	for name := range deps {
-		if containers := r.state.Containers(name); len(containers) > 0 {
-			out = append(out, step.StepContainers{Scope: r.scope, Step: name, Containers: containers})
-		}
-	}
-	for name, containers := range setupContainers {
-		out = append(out, step.StepContainers{Scope: config.ScopeSetup, Step: name, Containers: containers})
 	}
 	return out
 }

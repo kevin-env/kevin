@@ -2,8 +2,9 @@
 	// image is the container image to run. Set exactly one of image and build.
 	image?: string
 
-	// build builds the image from a local Dockerfile on every run, then runs
-	// it. Set exactly one of image and build.
+	// build builds the image from a local Dockerfile when creating the container.
+	// A container that matches is reused without rebuilding, in either scope. Set exactly one
+	// of image and build.
 	build?: #Build
 
 	// pull fetches the image before the container starts. It cannot be set

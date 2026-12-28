@@ -1,6 +1,10 @@
 package kubernetes
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+
 	"github.com/kevin-env/kevin/internal/container"
 	"github.com/kevin-env/kevin/plugin"
 )
@@ -85,12 +89,75 @@ type expose struct {
 	HostPort int             `json:"host_port"`
 }
 
-// clusterName builds the name of the cluster.
-func clusterName(cfg config, project, step string) string {
+// The longest cluster name that each driver can use.
+const (
+	// maxLabelLen is the longest Kubernetes label value. A node's name is one.
+	maxLabelLen = 63
+
+	// kind names the control-plane node "<cluster>-control-plane". kind itself
+	// only warns about a long name.
+	maxKindNameLen = maxLabelLen - len("-"+controlPlaneNodeName)
+
+	// k3d refuses a longer name.
+	maxK3dNameLen = 32
+
+	// minikube names a worker node "<cluster>-m02", and sets no limit itself.
+	maxMinikubeNameLen = maxLabelLen - len("-m02")
+)
+
+// nameHashLen is the number of hex characters that end a shortened name.
+const nameHashLen = 8
+
+// clusterName builds the name of the cluster. A generated name carries the
+// scope, so a setup step and an env step with one name get separate clusters.
+// A generated name that is too long for the driver is shortened. A name that
+// the with block pins is used exactly.
+func clusterName(cfg config, project string, scope plugin.Scope, step string) string {
 	if cfg.Name != "" {
 		return cfg.Name
 	}
-	return project + "-" + step
+	name := project + "-" + scope.String() + "-" + step
+	limit := maxNameLen(cfg.Driver)
+	if limit == 0 || len(name) <= limit {
+		return name
+	}
+	return shortName(name, limit, project, scope.String(), step)
+}
+
+// maxNameLen is the longest cluster name for driver, or 0 for a driver that
+// [newDriver] refuses.
+func maxNameLen(driver string) int {
+	switch driver {
+	case driverKind:
+		return maxKindNameLen
+	case driverK3d:
+		return maxK3dNameLen
+	case driverMinikube:
+		return maxMinikubeNameLen
+	default:
+		return 0
+	}
+}
+
+// shortName cuts name to at most limit characters and ends it with a hash of
+// parts, so that names with a long common start stay distinct. The result is a
+// DNS label even when name is not.
+func shortName(name string, limit int, parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	hash := hex.EncodeToString(sum[:])[:nameHashLen]
+
+	label := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(name))
+	label = strings.TrimLeft(label, "-")
+	prefix := strings.TrimRight(label[:min(len(label), limit-nameHashLen-1)], "-")
+	if prefix == "" {
+		return hash
+	}
+	return prefix + "-" + hash
 }
 
 // proxyEnv reports the proxy variables to set in the nodes, or nil when

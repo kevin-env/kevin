@@ -78,7 +78,7 @@ func clearFault(netnsPath, iface string) error {
 	if err != nil {
 		return fmt.Errorf("relay: find interface %q in %s: %w", faultInterface(iface), netnsPath, err)
 	}
-	qdisc := &netlink.Netem{QdiscAttrs: netlink.QdiscAttrs{LinkIndex: link.Attrs().Index, Handle: faultQdiscHandle, Parent: netlink.HANDLE_ROOT}}
+	qdisc := &netlink.Netem{LinkIndex: link.Attrs().Index, Handle: faultQdiscHandle, Parent: netlink.HANDLE_ROOT}
 	if err := handle.QdiscDel(qdisc); err != nil {
 		return fmt.Errorf("relay: remove netem qdisc in %s: %w", netnsPath, err)
 	}

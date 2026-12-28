@@ -45,6 +45,7 @@ up: command: [
 | Field | Type | Default | Description |
 |:------|:----:|:-------:|:------------|
 | `up` | `#Exec` | - | Runs once when the step starts. A nonzero exit fails the step. Its stdout, with surrounding whitespace removed, is the `"stdout"` output. |
+| `check` | `#Exec` | - | Tells a persistent step whether its effect exists. Exit 0 means it exists, and up does not run again. Exit 1 means it does not, and up runs. Any other exit is an error and up does not run. A step in setup needs a check. A step in env does not use it. |
 | `down` | `#Exec` | - | Runs on teardown. Unset, teardown runs nothing. |
 | `proxy` | `bool` | - | Sets the proxy environment variables and the kevin CA for up and down, so their requests go through the kevin proxy and show in the console. |
 | `egress` | `[...string]` | - | Lists external hosts that the commands can reach when proxy.egress.deny is true. The hosts are available to all proxy clients. |
@@ -65,5 +66,5 @@ up: command: [
 
 ## Behavior
 
-- Supports export: `stdout`, for a `setup.<step>` need or a command. Export returns the output of the last `up` and does not run the command again. It fails if `up` has not run.
-- When you rerun a step that this step needs, kevin does not rerun this step, because the command might not be safe to run twice.
+- Supports export: `stdout`, for a command, the MCP `export_step` tool, or `kevin teardown`. Export returns the output of the last `up` and does not run the command again. It fails if `up` has not run.
+- A cascading rerun selects this step if it has no current result. It does not select this step when it has a current result.

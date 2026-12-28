@@ -11,11 +11,14 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"github.com/kevin-env/kevin/internal/config"
 )
 
 // Entry is one logged line from a step's durable output.
 type Entry struct {
 	Time   time.Time
+	Scope  config.Scope
 	Step   string
 	Stream string
 	Text   string
@@ -26,15 +29,17 @@ type Entry struct {
 type rawEntry struct {
 	Time   time.Time `json:"time"`
 	Msg    string    `json:"msg"`
+	Scope  string    `json:"scope"`
 	Step   string    `json:"step"`
 	Stream string    `json:"stream"`
 }
 
 // ReadSince reads every entry logged to the NDJSON file at path after
-// cursor since, optionally filtered to one step (step == "" returns every
-// step's entries, interleaved in the order they were written). It returns
-// the entries and the cursor to pass as since on the next call.
-func ReadSince(path, step string, since Cursor) ([]Entry, Cursor, error) {
+// cursor since, optionally filtered to one step. A step with no Name returns
+// every step's entries, interleaved in the order they were written, and a
+// step with no Scope matches its Name in either scope. ReadSince returns the
+// entries and the cursor to pass as since on the next call.
+func ReadSince(path string, step config.StepID, since Cursor) ([]Entry, Cursor, error) {
 	offset, err := decodeCursor(since)
 	if err != nil {
 		return nil, "", fmt.Errorf("steplog: %s: %w", path, err)
@@ -77,10 +82,16 @@ func ReadSince(path, step string, since Cursor) ([]Entry, Cursor, error) {
 			return nil, "", fmt.Errorf("steplog: %s: decode entry: %w", path, err)
 		}
 		pos = offset + dec.InputOffset()
-		if step != "" && raw.Step != step {
+		if step.Name != "" && raw.Step != step.Name {
 			continue
 		}
-		entries = append(entries, Entry{Time: raw.Time, Step: raw.Step, Stream: raw.Stream, Text: raw.Msg})
+		var scope config.Scope
+		// A record that names no known scope keeps the zero Scope.
+		_ = scope.UnmarshalText([]byte(raw.Scope))
+		if step.Scope.Valid() && scope != step.Scope {
+			continue
+		}
+		entries = append(entries, Entry{Time: raw.Time, Scope: scope, Step: raw.Step, Stream: raw.Stream, Text: raw.Msg})
 	}
 	return entries, encodeCursor(pos), nil
 }

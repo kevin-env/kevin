@@ -62,6 +62,7 @@ func (s *server) Info(context.Context, *pb.InfoRequest) (*pb.InfoResponse, error
 	for _, name := range names {
 		step := s.provider.Steps[name]
 		_, prepares := preparerOf(step)
+		_, ensures := ensurerOf(step)
 		_, exports := exporterOf(step)
 		_, downs := downerOf(step)
 		idempotentStep, _ := step.(IdempotentStep)
@@ -69,7 +70,7 @@ func (s *server) Info(context.Context, *pb.InfoRequest) (*pb.InfoResponse, error
 		var tools []*pb.ToolDefinition
 		if hasTools {
 			for _, t := range toolProvider.Tools() {
-				tools = append(tools, &pb.ToolDefinition{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema})
+				tools = append(tools, &pb.ToolDefinition{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, ReadOnly: t.ReadOnly})
 			}
 		}
 		steps = append(steps, &pb.StepType{
@@ -81,6 +82,7 @@ func (s *server) Info(context.Context, *pb.InfoRequest) (*pb.InfoResponse, error
 			Idempotent: idempotentStep != nil && idempotentStep.Idempotent(),
 			Tools:      tools,
 			Prepare:    prepares,
+			Ensure:     ensures,
 		})
 	}
 	return &pb.InfoResponse{
@@ -111,6 +113,13 @@ func (s *server) Configure(ctx context.Context, req *pb.ConfigureRequest) (*pb.C
 func preparerOf(step Step) (Preparer, bool) { //nolint:ireturn // Preparer is the SDK's contract
 	p, ok := step.(Preparer)
 	return p, ok && supports(step, capPrepare)
+}
+
+// ensurerOf returns step's Ensurer, if it has one. A [Typed] step has Ensure
+// only when the step it wraps does.
+func ensurerOf(step Step) (Ensurer, bool) { //nolint:ireturn // Ensurer is the SDK's contract
+	e, ok := step.(Ensurer)
+	return e, ok && supports(step, capEnsure)
 }
 
 // downerOf returns step's Downer, if it has one. A [Typed] step has Down only
@@ -180,6 +189,28 @@ func (s *server) Up(req *pb.UpRequest, stream grpc.ServerStreamingServer[pb.Even
 	out := &emitter{stream: stream}
 
 	result, err := step.Up(stream.Context(), upRequestFromProto(req), out)
+	return finishUp(out, result, err)
+}
+
+func (s *server) Ensure(req *pb.UpRequest, stream grpc.ServerStreamingServer[pb.Event]) error {
+	step, err := s.step(req.GetType())
+	if err != nil {
+		return err
+	}
+	ensurer, ok := ensurerOf(step)
+	if !ok {
+		return fmt.Errorf("plugin: %q step type %q: %w", s.provider.Name, req.GetType(), ErrNotImplemented)
+	}
+
+	out := &emitter{stream: stream}
+
+	result, err := ensurer.Ensure(stream.Context(), upRequestFromProto(req), out)
+	return finishUp(out, result, err)
+}
+
+// finishUp ends an Up or Ensure stream: it returns err, or sends result as the
+// one terminal event.
+func finishUp(out *emitter, result *Result, err error) error {
 	if err != nil {
 		return withUserMessage(err)
 	}
@@ -232,6 +263,7 @@ func (s *server) Up(req *pb.UpRequest, stream grpc.ServerStreamingServer[pb.Even
 		Details:      details,
 		Containers:   containersToProto(result.Containers),
 		Faults:       faults,
+		Ownership:    ownershipsToProto(result.Ownership),
 	}}})
 }
 
@@ -244,6 +276,7 @@ func upRequestFromProto(req *pb.UpRequest) *UpRequest {
 		Config:     req.GetConfig(),
 		Deps:       depsFromProto(req.GetDeps()),
 		Containers: containersFromProto(req.GetContainers()),
+		Ownership:  ownershipsFromProto(req.GetOwnership()),
 	}
 }
 
@@ -265,7 +298,7 @@ func (s *server) Prepare(ctx context.Context, req *pb.UpRequest) (*pb.PrepareRes
 	if result == nil {
 		result = &PrepareResult{}
 	}
-	return &pb.PrepareResponse{EgressAllow: result.EgressAllow}, nil
+	return &pb.PrepareResponse{EgressAllow: result.EgressAllow, OwnershipKeys: result.OwnershipKeys}, nil
 }
 
 func (s *server) Down(req *pb.DownRequest, stream grpc.ServerStreamingServer[pb.Event]) error {
@@ -282,11 +315,12 @@ func (s *server) Down(req *pb.DownRequest, stream grpc.ServerStreamingServer[pb.
 	}
 
 	err = downer.Down(stream.Context(), &DownRequest{
-		Step:    req.GetStep(),
-		Type:    req.GetType(),
-		Env:     envFromProto(req.GetEnv()),
-		Config:  req.GetConfig(),
-		Outputs: outputsFromProto(req.GetOutputs().GetValues()),
+		Step:      req.GetStep(),
+		Type:      req.GetType(),
+		Env:       envFromProto(req.GetEnv()),
+		Config:    req.GetConfig(),
+		Outputs:   outputsFromProto(req.GetOutputs().GetValues()),
+		Ownership: ownershipsFromProto(req.GetOwnership()),
 	}, &emitter{stream: stream})
 	return withUserMessage(err)
 }
@@ -305,10 +339,11 @@ func (s *server) Export(ctx context.Context, req *pb.ExportRequest) (*pb.ExportR
 	}
 
 	result, err := exporter.Export(ctx, &ExportRequest{
-		Step:   req.GetStep(),
-		Type:   req.GetType(),
-		Env:    envFromProto(req.GetEnv()),
-		Config: req.GetConfig(),
+		Step:      req.GetStep(),
+		Type:      req.GetType(),
+		Env:       envFromProto(req.GetEnv()),
+		Config:    req.GetConfig(),
+		Ownership: ownershipsFromProto(req.GetOwnership()),
 	})
 	if err != nil {
 		return nil, withUserMessage(err)
@@ -459,6 +494,65 @@ func scopeFromProto(s pb.Scope) Scope {
 	}
 }
 
+// ownershipToProto lowers an SDK Ownership to its wire form.
+func ownershipToProto(o Ownership) *pb.Ownership {
+	return &pb.Ownership{Key: o.Key, Identity: o.Identity, State: ownershipStateToProto(o.State)}
+}
+
+func ownershipStateToProto(s OwnershipState) pb.OwnershipState {
+	switch s {
+	case OwnershipStateCreating:
+		return pb.OwnershipState_OWNERSHIP_STATE_CREATING
+	case OwnershipStateCreated:
+		return pb.OwnershipState_OWNERSHIP_STATE_CREATED
+	case OwnershipStateAbsent:
+		return pb.OwnershipState_OWNERSHIP_STATE_ABSENT
+	case OwnershipStateUnspecified:
+		return pb.OwnershipState_OWNERSHIP_STATE_UNSPECIFIED
+	default:
+		return pb.OwnershipState_OWNERSHIP_STATE_UNSPECIFIED
+	}
+}
+
+func ownershipStateFromProto(s pb.OwnershipState) OwnershipState {
+	switch s {
+	case pb.OwnershipState_OWNERSHIP_STATE_CREATING:
+		return OwnershipStateCreating
+	case pb.OwnershipState_OWNERSHIP_STATE_CREATED:
+		return OwnershipStateCreated
+	case pb.OwnershipState_OWNERSHIP_STATE_ABSENT:
+		return OwnershipStateAbsent
+	case pb.OwnershipState_OWNERSHIP_STATE_UNSPECIFIED:
+		return OwnershipStateUnspecified
+	default:
+		return OwnershipStateUnspecified
+	}
+}
+
+// ownershipsToProto lowers an SDK Ownership list to its wire form.
+func ownershipsToProto(entries []Ownership) []*pb.Ownership {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]*pb.Ownership, len(entries))
+	for i, o := range entries {
+		out[i] = ownershipToProto(o)
+	}
+	return out
+}
+
+// ownershipsFromProto lifts a wire Ownership list into its SDK form.
+func ownershipsFromProto(entries []*pb.Ownership) []Ownership {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]Ownership, len(entries))
+	for i, o := range entries {
+		out[i] = Ownership{Key: o.GetKey(), Identity: o.GetIdentity(), State: ownershipStateFromProto(o.GetState())}
+	}
+	return out
+}
+
 // valueToProto lowers an SDK Value to its wire form.
 func valueToProto(v Value) *pb.Value {
 	return &pb.Value{Kind: &pb.Value_StringValue{StringValue: v.Reveal()}, Sensitive: v.IsSensitive()}
@@ -497,7 +591,7 @@ func outputsFromProto(m map[string]*pb.Value) map[string]Value {
 	return out
 }
 
-// emitter sends log and progress events on the open stream. It is safe for
+// emitter sends log, progress, and ownership events on the open stream. It is safe for
 // concurrent use: gRPC allows one Send at a time, and a Step may log from
 // several goroutines, such as a child process's stdout and stderr.
 type emitter struct {
@@ -522,6 +616,10 @@ func (e *emitter) Log(stream, text string) {
 		Text:     text,
 		UnixNano: time.Now().UnixNano(),
 	}}})
+}
+
+func (e *emitter) Own(entry Ownership) {
+	_ = e.send(&pb.Event{Event: &pb.Event_Ownership{Ownership: ownershipToProto(entry)}})
 }
 
 func (e *emitter) Progress(label string, current, total int64) {

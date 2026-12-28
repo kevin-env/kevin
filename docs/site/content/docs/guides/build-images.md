@@ -70,10 +70,10 @@ To rebuild when files change, see [Rerun on change]({{< relref "/docs/guides/rer
 
 ## Remove built images
 
-Teardown keeps the built image, named `kevin-<project>-<step>:latest`. Remove it with your engine:
+Teardown keeps the built image, named `kevin-<project>-<scope>-<step>:latest`. Remove it with your engine:
 
 ```sh
-docker image rm kevin-my-project-api:latest
+docker image rm kevin-my-project-env-api:latest
 ```
 
 For how the build relates to egress control, see [Proxy]({{< relref "/docs/concepts/proxy#which-traffic-reaches-the-proxy" >}}).

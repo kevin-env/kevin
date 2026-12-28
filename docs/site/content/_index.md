@@ -5,12 +5,12 @@ type: docs
 
 # kevin
 
-kevin starts a local development environment from one file, `kevin.cue`, and removes it when you stop. The file lists the pieces your environment needs (containers, Kubernetes clusters, manifests, commands) and how they depend on each other.
+kevin starts a local development environment from one file, `kevin.cue`. It keeps setup resources between runs and removes environment resources on exit when cleanup succeeds. The file lists the pieces your environment needs (containers, Kubernetes clusters, manifests, commands) and how they depend on each other.
 
 kevin gives you:
 
 - **Parallel startup in dependency order.** Steps with no dependency between them start at the same time. Each step gets the outputs of the steps it needs, such as an address or a kubeconfig path.
-- **Clean teardown.** If a step fails, or you press Ctrl-C, kevin removes everything it started. Teardown uses the resources that are running, not a state file, so it works after a crash.
+- **Teardown.** On exit, kevin attempts to remove environment resources while keeping setup resources for reuse. A failed cleanup can leave resources behind.
 - **HTTPS names for your services.** A forward proxy gives each service a name such as `web.kevin.home` and terminates TLS with a local CA. You do not edit `/etc/hosts`.
 - **Egress control.** The proxy can block outbound traffic to hosts you did not allow, and logs each request in a web console.
 - **Hostname interception.** A route can send traffic for a real hostname, such as `s3.amazonaws.com`, to a local container, with no change to your code.

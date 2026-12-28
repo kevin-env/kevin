@@ -7,7 +7,9 @@ weight: 1
 
 # `kevin run`
 
-Starts the `env` steps in dependency order and waits. On Ctrl-C, it removes the steps in reverse order. A second Ctrl-C quits at once and leaves the rest for the next run to clean up. Removal stops after 5 minutes.
+Brings up the `setup` and `env` steps in one dependency graph and waits. A `setup` step is created or reused, and an `env` step is started. Steps that do not depend on each other start in parallel, across both scopes, within one `engine.max_parallel` limit. A failed step skips only the steps that depend on it.
+
+On Ctrl-C or [`kevin stop`]({{< relref "/docs/reference/commands/stop" >}}), `run` attempts to remove `env` steps in reverse dependency order. It keeps `setup` resources, including after a step fails. A failed removal keeps its prerequisites in place. Independent branches still receive cleanup. A second Ctrl-C quits at once and can leave resources behind. Removal stops after 5 minutes. With `--keep`, `run` does not remove step resources. It still attempts to release setup intercept registrations when the session ends. Remove setup resources with [`kevin teardown`]({{< relref "/docs/reference/commands/teardown" >}}).
 
 With `--detach`/`-d`, `run` starts in the background, prints the console and proxy addresses, and returns. Stop it with [`kevin stop`]({{< relref "/docs/reference/commands/stop" >}}).
 

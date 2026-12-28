@@ -351,7 +351,7 @@ func TestKindDriverFingerprint(t *testing.T) {
 		generated, err := clusterConfig(cfg)
 		require.NoError(t, err)
 		assert.True(t, strings.HasPrefix(got, generated),
-			"the fingerprint must extend clusterConfig's own text, not replace it - configMarkerFile's content is never fed back into kind create")
+			"the fingerprint must extend clusterConfig's own text, not replace it")
 	})
 }
 
@@ -526,5 +526,19 @@ func TestKindDriverCLI(t *testing.T) {
 
 		err := (&kindDriver{name: "demo", cli: cli}).LoadImage(t.Context(), "/img.tar", &capture{})
 		require.ErrorContains(t, err, "load the image archive: boom")
+	})
+}
+
+func TestKindDriverNodeCount(t *testing.T) {
+	workers := map[string]map[string]any{"a": {}, "b": {}}
+
+	t.Run("counts the control plane and every worker", func(t *testing.T) {
+		assert.Equal(t, 3, newKindDriver(config{Workers: workers}, plugin.Env{}, "demo", "", nil).NodeCount())
+	})
+
+	t.Run("a hand-written config says nothing", func(t *testing.T) {
+		cfg := config{Workers: workers, Kind: kindConfig{Config: "kind: Cluster"}}
+
+		assert.Zero(t, newKindDriver(cfg, plugin.Env{}, "demo", "", nil).NodeCount())
 	})
 }

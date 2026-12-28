@@ -16,8 +16,9 @@
 	outputs?: [string]: string
 
 	// export are the values Export reports for this step, for a
-	// cross-scope "needs" reference or a "commands:" entry's "run" to read.
-	export?: [string]: string
+	// "commands:" entry's "run" to read. Up and Ensure publish them as
+	// outputs too.
+	export?: {[string]: string} @sensitive()
 
 	// export_sensitive lists which keys of export must be marked sensitive.
 	export_sensitive?: [...string]

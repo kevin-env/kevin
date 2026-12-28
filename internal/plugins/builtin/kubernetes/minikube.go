@@ -283,8 +283,8 @@ func (d *minikubeDriver) prepareHome() error {
 	return nil
 }
 
-// Create removes a stale cluster of the same name, then creates a fresh one.
-// Unless retain is set, a failure removes what it made. When minikube fails
+// Create creates a cluster that does not exist yet. It removes nothing that
+// existed before. Unless retain is set, a failure removes what it made. When minikube fails
 // the start with the label race, Create creates the cluster again, up to
 // maxLabelRaceRetries times, and the cluster that retain keeps is the one of
 // the last attempt.
@@ -302,11 +302,13 @@ func (d *minikubeDriver) Create(ctx context.Context, spec createSpec, out plugin
 	// next attempt starts from nothing.
 	var nodes []string
 	for attempt := 0; ; attempt++ {
-		// A stale cluster of this name survives a crash or a changed config,
-		// and a failed attempt can leave its nodes; Delete succeeds when there
-		// is none.
-		if err := d.Delete(ctx, out); err != nil {
-			return nil, fmt.Errorf("kubernetes: minikube: remove the previous cluster %q: %w", d.name, err)
+		// A failed attempt of this call can leave its nodes, and the next
+		// attempt starts from nothing. The first attempt removes nothing that
+		// existed before.
+		if attempt > 0 {
+			if err := d.Delete(ctx, out); err != nil {
+				return nil, fmt.Errorf("kubernetes: minikube: remove the failed attempt of %q: %w", d.name, err)
+			}
 		}
 		if err := d.prepareHome(); err != nil {
 			return nil, fmt.Errorf("kubernetes: minikube: prepare the state of %q: %w", d.name, err)
@@ -345,8 +347,7 @@ func (d *minikubeDriver) downloadHome() string {
 // cannot fetch them. The download runs in a profile and a home of its own,
 // which share only the cache: a profile left by the download would make the
 // start one of an existing cluster, and minikube ignores the node count of
-// that. It runs before Create removes anything, so that a failure leaves a
-// stale cluster as it was.
+// that.
 func (d *minikubeDriver) download(ctx context.Context, spec createSpec, out plugin.Emitter) error {
 	name := d.name + downloadSuffix
 	home := d.downloadHome()

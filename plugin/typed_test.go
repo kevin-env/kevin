@@ -107,7 +107,7 @@ func TestTyped(t *testing.T) {
 
 	t.Run("a step with every part reports each", func(t *testing.T) {
 		var a, b, c, d, e typedConfig
-		full := fullTyped{minimalTyped: minimalTyped{got: &a}, prepareCfg: &e, downCfg: &b, exportCfg: &c, toolCfg: &d}
+		full := fullTyped{got: &a, prepareCfg: &e, downCfg: &b, exportCfg: &c, toolCfg: &d}
 		srv := &server{provider: Plugin{Steps: map[string]Step{"x": Typed[typedConfig](nil, full)}}}
 
 		info, err := srv.Info(t.Context(), &pb.InfoRequest{})
@@ -123,7 +123,7 @@ func TestTyped(t *testing.T) {
 
 	t.Run("Prepare, Down, Export and CallTool decode the with block", func(t *testing.T) {
 		var a, prepare, down, export, tool typedConfig
-		full := fullTyped{minimalTyped: minimalTyped{got: &a}, prepareCfg: &prepare, downCfg: &down, exportCfg: &export, toolCfg: &tool}
+		full := fullTyped{got: &a, prepareCfg: &prepare, downCfg: &down, exportCfg: &export, toolCfg: &tool}
 		step := Typed[typedConfig](nil, full)
 		with := []byte(`{"image":"i"}`)
 
@@ -167,5 +167,52 @@ func TestTyped(t *testing.T) {
 		_, err := srv.Prepare(t.Context(), &pb.UpRequest{Type: "x"})
 
 		require.Error(t, err)
+	})
+}
+
+// ensureTyped adds Ensure to minimalTyped.
+type ensureTyped struct {
+	minimalTyped
+
+	ensured *typedConfig
+}
+
+func (e ensureTyped) Ensure(_ context.Context, cfg typedConfig, _ *UpRequest, _ Emitter) (*Result, error) {
+	*e.ensured = cfg
+	return &Result{Outputs: map[string]Value{"how": String("ensure")}}, nil
+}
+
+func TestTypedEnsure(t *testing.T) {
+	t.Run("a step with Ensure reports it and Ensure decodes the with block", func(t *testing.T) {
+		var up, ensured typedConfig
+		srv := &server{provider: Plugin{Steps: map[string]Step{
+			"x": Typed[typedConfig](nil, ensureTyped{got: &up, ensured: &ensured}),
+		}}}
+
+		info, err := srv.Info(t.Context(), &pb.InfoRequest{})
+		require.NoError(t, err)
+		assert.True(t, info.GetSteps()[0].GetEnsure())
+
+		stream := &fakeStream{}
+		require.NoError(t, srv.Ensure(&pb.UpRequest{Step: "a", Type: "x", Config: []byte(`{"image":"pg"}`)}, stream))
+		assert.Equal(t, "pg", ensured.Image)
+		assert.Empty(t, up.Image, "Ensure must not run Up")
+		require.Len(t, stream.events, 1)
+		assert.NotNil(t, stream.events[0].GetResult())
+	})
+
+	t.Run("a step with only Up reports no Ensure and refuses the call", func(t *testing.T) {
+		var up typedConfig
+		srv := &server{provider: Plugin{Steps: map[string]Step{"x": Typed[typedConfig](nil, minimalTyped{got: &up})}}}
+
+		info, err := srv.Info(t.Context(), &pb.InfoRequest{})
+		require.NoError(t, err)
+		assert.False(t, info.GetSteps()[0].GetEnsure())
+
+		stream := &fakeStream{}
+		err = srv.Ensure(&pb.UpRequest{Step: "a", Type: "x"}, stream)
+		require.ErrorIs(t, err, ErrNotImplemented)
+		assert.Empty(t, stream.events)
+		assert.Empty(t, up.Image, "a refused Ensure must not fall back to Up")
 	})
 }

@@ -43,9 +43,12 @@ func rerunStep(ctx context.Context, w io.Writer, state runstate.State, step stri
 		return err
 	}
 	result, err := api.Dial(addrs).Rerun(ctx, api.RerunRequest{Step: step, Cascade: cascade})
+	var busy *api.BusyError
 	switch {
 	case errors.Is(err, api.ErrUnknownStep):
 		return fmt.Errorf("cmd: rerun: no step named %q", step)
+	case errors.As(err, &busy):
+		return fmt.Errorf("cmd: rerun: %s", busy.Reason)
 	case errors.Is(err, api.ErrBusy):
 		return fmt.Errorf("cmd: rerun: step %q is busy", step)
 	case err != nil:
@@ -58,7 +61,7 @@ func rerunStep(ctx context.Context, w io.Writer, state runstate.State, step stri
 // step ended failed.
 func printRerun(w io.Writer, result api.RerunResult) error {
 	for _, st := range result.Changed {
-		line := st.Name + " " + st.State
+		line := stepRef(st) + " " + st.State
 		if st.Message != "" {
 			line += ": " + st.Message
 		}

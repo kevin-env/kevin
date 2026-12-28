@@ -37,14 +37,14 @@ func TestExposePort(t *testing.T) {
 	t.Run("a failed UDP forward is an error", func(t *testing.T) {
 		var events bytes.Buffer
 		r := &run{events: &events}
-		err := r.exposePort(t.Context(), "udp", newEP(step.UDP, 0), output.Map{})
+		err := r.exposePort(t.Context(), envID("udp"), newEP(step.UDP, 0), output.Map{})
 		require.ErrorContains(t, err, "local forward for u")
 	})
 
 	t.Run("a failed TCP forward is only a warning", func(t *testing.T) {
 		var events bytes.Buffer
 		r := &run{events: &events}
-		require.NoError(t, r.exposePort(t.Context(), "web", newEP(step.TCP, busyPort(t)), output.Map{}))
+		require.NoError(t, r.exposePort(t.Context(), envID("web"), newEP(step.TCP, busyPort(t)), output.Map{}))
 		assert.Contains(t, events.String(), "warning: local forward for u")
 	})
 
@@ -54,7 +54,7 @@ func TestExposePort(t *testing.T) {
 		ep := step.ExposedPort{Name: "db", Upstream: step.Upstream{Addr: "127.0.0.1:5432"}}
 		out := output.Map{}
 
-		require.NoError(t, r.exposePort(t.Context(), "db", ep, out))
+		require.NoError(t, r.exposePort(t.Context(), envID("db"), ep, out))
 
 		assert.Equal(t, output.Map{"expose_db": {String: "127.0.0.1:5432"}}, out)
 	})
@@ -64,7 +64,7 @@ func TestExposePort(t *testing.T) {
 		store := session.NewStore()
 		r := &run{events: &events, store: store}
 		eps := []step.ExposedPort{newEP(step.UDP, 0)}
-		require.Error(t, r.exposePorts(t.Context(), "udp", eps, output.Map{}))
+		require.Error(t, r.exposePorts(t.Context(), envID("udp"), eps, output.Map{}))
 		assert.Contains(t, events.String(), "failed: ")
 	})
 }

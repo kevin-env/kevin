@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kevin-env/kevin/internal/config"
 )
 
 func TestMedian(t *testing.T) {
@@ -30,18 +32,18 @@ func TestTimingStore(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "timings.json")
 
 		s := loadTimings(ctx, path)
-		_, ok := s.EstimateUp("web", "builtin:container")
+		_, ok := s.EstimateUp(envID("web"), "builtin:container")
 		assert.False(t, ok)
 
-		s.RecordUp(ctx, "web", "builtin:container", 10*time.Second)
-		s.RecordUp(ctx, "web", "builtin:container", 20*time.Second)
+		s.RecordUp(ctx, envID("web"), "builtin:container", 10*time.Second)
+		s.RecordUp(ctx, envID("web"), "builtin:container", 20*time.Second)
 
-		got, ok := s.EstimateUp("web", "builtin:container")
+		got, ok := s.EstimateUp(envID("web"), "builtin:container")
 		require.True(t, ok)
 		assert.Equal(t, 15*time.Second, got)
 
 		reloaded := loadTimings(ctx, path)
-		got, ok = reloaded.EstimateUp("web", "builtin:container")
+		got, ok = reloaded.EstimateUp(envID("web"), "builtin:container")
 		require.True(t, ok)
 		assert.Equal(t, 15*time.Second, got)
 	})
@@ -50,9 +52,9 @@ func TestTimingStore(t *testing.T) {
 		ctx := t.Context()
 		s := loadTimings(ctx, filepath.Join(t.TempDir(), "timings.json"))
 
-		s.RecordUp(ctx, "db", "builtin:container", 5*time.Second)
+		s.RecordUp(ctx, envID("db"), "builtin:container", 5*time.Second)
 
-		got, ok := s.EstimateUp("api", "builtin:container")
+		got, ok := s.EstimateUp(envID("api"), "builtin:container")
 		require.True(t, ok)
 		assert.Equal(t, 5*time.Second, got)
 	})
@@ -63,21 +65,26 @@ func TestTimingStore(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte("not json"), 0o600))
 
 		s := loadTimings(ctx, path)
-		_, ok := s.EstimateUp("web", "builtin:container")
+		_, ok := s.EstimateUp(envID("web"), "builtin:container")
 		assert.False(t, ok)
 	})
 
 	t.Run("a nil store no-ops instead of panicking", func(t *testing.T) {
 		var s *timingStore
 
-		_, ok := s.EstimateUp("web", "builtin:container")
+		_, ok := s.EstimateUp(envID("web"), "builtin:container")
 		assert.False(t, ok)
-		_, ok = s.EstimateDown("web", "builtin:container")
+		_, ok = s.EstimateDown(envID("web"), "builtin:container")
 		assert.False(t, ok)
 
 		assert.NotPanics(t, func() {
-			s.RecordUp(t.Context(), "web", "builtin:container", time.Second)
-			s.RecordDown(t.Context(), "web", "builtin:container", time.Second)
+			s.RecordUp(t.Context(), envID("web"), "builtin:container", time.Second)
+			s.RecordDown(t.Context(), envID("web"), "builtin:container", time.Second)
 		})
 	})
+}
+
+// envID is the identity of the env step name.
+func envID(name string) config.StepID {
+	return config.StepID{Scope: config.ScopeEnv, Name: name}
 }

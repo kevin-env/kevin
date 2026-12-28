@@ -2,6 +2,8 @@ package kubernetes
 
 import (
 	"encoding/json"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -127,14 +129,87 @@ func TestDecode(t *testing.T) {
 }
 
 func TestClusterName(t *testing.T) {
-	assert.Equal(t, "demo-cluster", clusterName(config{}, "demo", "cluster"))
-	assert.Equal(t, "chosen", clusterName(config{Name: "chosen"}, "demo", "cluster"),
+	assert.Equal(t, "demo-env-cluster", clusterName(config{}, "demo", plugin.ScopeEnv, "cluster"))
+	assert.Equal(t, "chosen", clusterName(config{Name: "chosen"}, "demo", plugin.ScopeEnv, "cluster"),
 		"an explicit name wins")
 
 	// Two projects must not share a cluster.
 	assert.NotEqual(t,
-		clusterName(config{}, "one", "cluster"),
-		clusterName(config{}, "two", "cluster"))
+		clusterName(config{}, "one", plugin.ScopeEnv, "cluster"),
+		clusterName(config{}, "two", plugin.ScopeEnv, "cluster"))
+
+	// A setup step and an env step with one name must not share a cluster.
+	assert.NotEqual(t,
+		clusterName(config{}, "demo", plugin.ScopeSetup, "cluster"),
+		clusterName(config{}, "demo", plugin.ScopeEnv, "cluster"))
+}
+
+func TestClusterNameLimit(t *testing.T) {
+	long := strings.Repeat("a", 80)
+	label := regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+	tests := []struct {
+		driver string
+		limit  int
+	}{
+		{driver: driverKind, limit: 49},
+		{driver: driverK3d, limit: 32},
+		{driver: driverMinikube, limit: 59},
+	}
+	for _, tt := range tests {
+		t.Run(tt.driver, func(t *testing.T) {
+			cfg := config{Driver: tt.driver}
+			// step is as long as makes "p-env-<step>" exactly the limit.
+			step := strings.Repeat("s", tt.limit-len("p-env-"))
+
+			assert.Equal(t, "p-env-"+step, clusterName(cfg, "p", plugin.ScopeEnv, step),
+				"a name that fits is unchanged")
+
+			over := clusterName(cfg, "p", plugin.ScopeEnv, step+"s")
+			assert.Len(t, over, tt.limit)
+			assert.Regexp(t, `^p-env-s+-[0-9a-f]{8}$`, over)
+			assert.Equal(t, over, clusterName(cfg, "p", plugin.ScopeEnv, step+"s"), "the name is stable")
+
+			names := []string{
+				clusterName(cfg, long, plugin.ScopeEnv, "one"),
+				clusterName(cfg, long, plugin.ScopeEnv, "two"),
+				clusterName(cfg, long, plugin.ScopeSetup, "one"),
+				clusterName(cfg, long+"a", plugin.ScopeEnv, "one"),
+				clusterName(cfg, long+"-env", plugin.ScopeEnv, "one"),
+				clusterName(cfg, long, plugin.ScopeEnv, "env-one"),
+			}
+			for i, name := range names {
+				assert.LessOrEqual(t, len(name), tt.limit)
+				assert.Regexp(t, label, name)
+				assert.NotContains(t, names[:i], name)
+			}
+
+			cfg.Name = long
+			assert.Equal(t, long, clusterName(cfg, "p", plugin.ScopeEnv, "one"), "a pinned name is exact")
+		})
+	}
+}
+
+func TestShortName(t *testing.T) {
+	// The hash is the start of the SHA-256 of "demo\x00env\x00cluster".
+	const hash = "42015fa8"
+
+	tests := []struct {
+		name  string
+		in    string
+		limit int
+		want  string
+	}{
+		{name: "cuts the end", in: "demo-env-cluster", limit: 15, want: "demo-e-" + hash},
+		{name: "drops a hyphen before the hash", in: "demo-env-cluster", limit: 14, want: "demo-" + hash},
+		{name: "makes a DNS label", in: "_Demo.Env_Cluster", limit: 17, want: "demo-env-" + hash},
+		{name: "keeps the hash alone", in: "________________", limit: 15, want: hash},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, shortName(tt.in, tt.limit, "demo", "env", "cluster"))
+		})
+	}
 }
 
 func TestProxyEnv(t *testing.T) {

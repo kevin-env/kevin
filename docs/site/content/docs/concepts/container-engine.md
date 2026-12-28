@@ -1,6 +1,6 @@
 ---
 title: "Container engine"
-description: "Why kevin runs the engine's command instead of using an SDK, docker and podman, and how labels replace a state file."
+description: "Why kevin runs the engine's command instead of using an SDK, docker and podman, and how labels help identify resources."
 weight: 9
 ---
 
@@ -32,7 +32,7 @@ A kevin-created minikube cluster cannot restart with `minikube start` after `min
 
 Each minikube cluster keeps its state in the project workspace, under `minikube/<name>/.minikube`. The `cache` directory in it links to `~/.minikube/cache`, so clusters share downloaded images with each other and with your own minikube.
 
-## Labels instead of a state file
+## Resource labels
 
 Each container has three labels. Each value includes the value of the label before it:
 
@@ -44,9 +44,9 @@ Each container has three labels. Each value includes the value of the label befo
 
 Label filters match exact values only, so each level needs its own label. `kevin.project` finds every resource of a project in one query. `kevin.scope` finds every resource of one scope, so a `setup` step and an `env` step with the same name stay separate.
 
-After kevin removes the steps, it lists the project's containers and deletes what is left. It keeps a running container of the other scope, because `setup` and `env` share one network.
+After step cleanup succeeds, kevin lists the project's containers and attempts to remove those left behind, except the relay and containers of the other scope. It keeps other-scope containers whether running or stopped, and retains the shared network when they exist. If step cleanup fails, kevin skips this orphan sweep.
 
-A label stays on the container after a crash. A state file can go out of date. This is why kevin can clean up after a crash with no record of what it created.
+A label stays on the container after a crash. kevin also keeps advisory ownership records, but live observation takes precedence over them.
 
 ## The project network
 

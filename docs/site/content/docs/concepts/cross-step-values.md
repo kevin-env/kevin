@@ -22,7 +22,9 @@ A [step group]({{< relref "/docs/reference/environment-file#step-groups" >}}) co
 
 An `env` step can need a `setup` step, with a `setup.` prefix: `needs: ["setup.cluster"]`. A bare name always means the same scope, so a name in both scopes is never ambiguous. The reverse is not allowed: `setup` steps exist independently of any `env` run.
 
-`kevin run` does not start the `setup` scope, so kevin cannot get the value from `Up`. It calls the setup step's `Export` instead. The plugin is already running, because kevin starts every plugin that either scope uses. `Export` has no side effects and reports current state, so kevin calls it each time a step needs it, with no cache.
+`kevin run` brings up both scopes in one graph. The `env` step reads the setup step's `Ensure` result from the same run, just as it reads an `Up` result. If the setup step fails, the `env` step is skipped.
+
+`Export` reports what a step created to a caller outside the walk. `kevin do` calls it for a command's `needs`, and the MCP `export_step` tool calls it for the step it names. `kevin teardown` calls it to recover each setup step's inputs, dependencies first, because no run holds them. `Export` has no side effects and reports current state.
 
 An expression reads the value as `${setup.<name>.out.<key>}`, not `${needs.setup.<name>...}`. The `needs` variable has three levels, and a setup reference needs a fourth. A separate `setup` variable with the same type as `needs` keeps both typed. It also keeps a same-scope step named `setup` readable at `needs.setup.out.<key>`.
 
@@ -32,6 +34,6 @@ A plugin can mark an output sensitive, such as a generated password. kevin then 
 
 ## Plugin crashes
 
-If an `Up` or `Down` call fails, the step fails, whether the plugin returned an error or its process exited. kevin then removes the steps that came up and any step whose `Up` was still running when the run was canceled, and deletes containers left with the project's labels. A crashed plugin shows as a gRPC `Unavailable` error, as in other go-plugin programs such as Terraform.
+If an `Up` or `Ensure` call fails, the step fails. Steps that need it are skipped, while independent steps keep running. On exit, kevin attempts to remove every `env` step that started, including one whose `Up` failed or timed out. A failed removal keeps its prerequisites in place, but independent branches still receive cleanup. If removal fails, kevin skips orphan cleanup and relay shutdown. It keeps the `setup` steps. A crashed plugin shows as a gRPC `Unavailable` error.
 
-kevin does not restart a crashed plugin or resume the walk. Run `kevin run` again. A builtin step that creates a resource, such as a container or a cluster, names it from the project and step name, and its `Up` replaces or reuses what is there. A new run continues from the state that the failed run left. `builtin:exec` is the exception: kevin cannot know whether a command is safe to run twice.
+kevin does not restart a crashed plugin or resume the walk. A new run encounters the resources the failed run left behind. Builtin resource steps may reuse or replace an existing resource, depending on its scope and state. A cluster is reused only when its record shows the same settings, it has the declared number of nodes, and all its nodes are running; otherwise it is replaced. A container is reused only when it carries the hash of the declared settings and was created from the image the reference names now; otherwise it is replaced. A helm release is upgraded in place. `builtin:exec` cannot know whether a command is safe to run twice.

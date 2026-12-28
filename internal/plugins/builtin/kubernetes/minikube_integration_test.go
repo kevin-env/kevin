@@ -77,6 +77,7 @@ func TestMinikubeSuite(t *testing.T) {
 func (s *MinikubeSuite) env() plugin.Env {
 	return plugin.Env{
 		Project:   s.project,
+		Scope:     plugin.ScopeEnv,
 		Workspace: s.workspace,
 		Network:   s.network,
 		CAPath:    statedir.ForUser().RootCert(),
@@ -93,7 +94,7 @@ func (s *MinikubeSuite) SetupSuite() {
 	t := s.T()
 	s.project = integrationProject("minikube")
 	s.workspace = t.TempDir()
-	s.clusterName = s.project + "-cluster"
+	s.clusterName = clusterName(config{}, s.project, plugin.ScopeEnv, minikubeStepName)
 	s.mountDir = t.TempDir()
 	requireDocker(t)
 	requireMinikube(t)
@@ -151,7 +152,7 @@ func (s *MinikubeSuite) cleanup(t *testing.T) {
 
 		downErr := typed(Step{}).Down(ctx, &plugin.DownRequest{
 			Step:   minikubeStepName,
-			Env:    plugin.Env{Project: s.project, Workspace: s.workspace},
+			Env:    plugin.Env{Project: s.project, Scope: plugin.ScopeEnv, Workspace: s.workspace},
 			Config: withDefaults(t, s.configJSON()),
 		}, &capture{})
 		assert.NoError(t, downErr, "Down must remove the cluster without error")
@@ -373,9 +374,10 @@ func (s *MinikubeSuite) TestUpReusesAnExistingClusterWithMatchingConfig() {
 
 	out := &capture{}
 	_, err = typed(Step{}).Up(t.Context(), &plugin.UpRequest{
-		Step:   minikubeStepName,
-		Env:    s.env(),
-		Config: withDefaults(t, s.configJSON()),
+		Step:      minikubeStepName,
+		Env:       s.env(),
+		Config:    withDefaults(t, s.configJSON()),
+		Ownership: s.up.Ownership,
 	}, out)
 	s.Require().NoError(err)
 
@@ -388,19 +390,40 @@ func (s *MinikubeSuite) TestUpReusesAnExistingClusterWithMatchingConfig() {
 	s.Contains(strings.Join(out.stdout, "\n"), "reusing cluster")
 }
 
-// TestUpWithAMissingNodeIsRefused proves that Up refuses to reuse a cluster
-// that lost a node while its config marker still matches: it reports the node
-// count and leaves the remaining nodes as they are. It removes a worker, so
+// TestEnsureKeepsASetupCluster proves that Ensure creates a setup cluster
+// once, keeps its nodes and data, replaces it when the settings change or the
+// record is lost, and that a setup Down with no record removes that cluster
+// alone.
+func (s *MinikubeSuite) TestEnsureKeepsASetupCluster() {
+	t := s.T()
+	other := nodeIDs(t, dockerClient, s.nodeList())
+
+	name := clusterName(config{}, s.project, plugin.ScopeSetup, "keep")
+	t.Cleanup(func() { removeDockerVolume(t, name) })
+	c := newSetupCluster(t, dockerClient, s.env(), "keep", `{"driver":"minikube","coredns":false,"minikube":{"memory":"2g"}}`)
+	c.createAndReuse(t)
+	c.replacesChange(t, `{"driver":"minikube","coredns":false,"minikube":{"memory":"3g"}}`)
+	c.replacesWithoutRecord(t)
+	c.owned = nil
+	c.downRemoves(t)
+
+	_, err := dockerClient.NetworkGateway(t.Context(), "kevin-minikube-"+c.name)
+	s.Require().ErrorIs(err, container.ErrNotFound, "Down must remove the network that Create made")
+	s.Equal(other, nodeIDs(t, dockerClient, s.nodeList()), "Down must leave another cluster alone")
+}
+
+// TestUpWithAMissingNodeReplacesTheCluster proves that Up replaces a cluster
+// that lost a node while its recorded settings still match: it reports the node
+// count and creates the cluster afresh with every node. It removes a worker, so
 // its name sorts after every other method of the suite.
-func (s *MinikubeSuite) TestUpWithAMissingNodeIsRefused() {
+func (s *MinikubeSuite) TestUpWithAMissingNodeReplacesTheCluster() {
 	t := s.T()
 	nodes, err := s.minikubeDriver().Nodes(t.Context())
 	s.Require().NoError(err)
 	s.Require().Len(nodes, 3)
 	lost := nodes[len(nodes)-1]
-	// Removing the container leaves the named volume of the node, which no
-	// later cleanup can find by listing containers.
-	t.Cleanup(func() { removeDockerVolume(t, lost) })
+	// Removing the container leaves the named volume of the node. The
+	// replacement cluster reuses that volume name, so the suite's Down removes it.
 	s.Require().NoError(dockerClient.Remove(t.Context(), lost))
 
 	remaining, err := s.minikubeDriver().Nodes(t.Context())
@@ -410,21 +433,22 @@ func (s *MinikubeSuite) TestUpWithAMissingNodeIsRefused() {
 	s.Require().NoError(err)
 
 	out := &capture{}
-	_, err = typed(Step{}).Up(t.Context(), &plugin.UpRequest{
-		Step:   minikubeStepName,
-		Env:    s.env(),
-		Config: withDefaults(t, s.configJSON()),
+	res, err := typed(Step{}).Up(t.Context(), &plugin.UpRequest{
+		Step:      minikubeStepName,
+		Env:       s.env(),
+		Config:    withDefaults(t, s.configJSON()),
+		Ownership: s.up.Ownership,
 	}, out)
-	s.Require().ErrorIs(err, ErrNodeCount)
-	s.Contains(err.Error(), "has 2 node(s), want 3")
-	s.NotContains(strings.Join(out.stdout, "\n"), "creating cluster")
+	s.Require().NoError(err)
+	s.Contains(strings.Join(out.stdout, "\n"), "replacing cluster "+s.clusterName+": it has 2 node(s) and the settings declare 3")
+	s.up = res
 
 	after, err := s.minikubeDriver().Nodes(t.Context())
 	s.Require().NoError(err)
-	s.Equal(remaining, after, "the refusal must not add or remove a node")
-	kept, err := dockerClient.Inspect(t.Context(), after[0])
+	s.Len(after, 3, "the replacement must have every node")
+	replaced, err := dockerClient.Inspect(t.Context(), after[0])
 	s.Require().NoError(err)
-	s.Equal(controlPlane.ID, kept.ID, "the refusal must not recreate the control plane")
+	s.NotEqual(controlPlane.ID, replaced.ID, "the replacement must recreate the control plane")
 }
 
 func requireMinikube(t *testing.T) {
@@ -483,10 +507,11 @@ func TestMinikubeOnPodman(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, r.Close()) })
 
 	env := plugin.Env{
-		Project: project, Workspace: t.TempDir(), Engine: plugin.EnginePodman, CAPath: statedir.ForUser().RootCert(),
-		Network: network, Domain: minikubeDomain, Relay: r.Addr(),
+		Project: project, Scope: plugin.ScopeEnv, Workspace: t.TempDir(), Engine: plugin.EnginePodman,
+		CAPath: statedir.ForUser().RootCert(), Network: network, Domain: minikubeDomain, Relay: r.Addr(),
 		ProxyEnv: kevinProxyEnv(r.ProxyEndpoint(), network),
 	}
+	name := clusterName(config{}, env.Project, env.Scope, minikubeStepName)
 	with := withDefaults(t, fmt.Sprintf(`{"driver":"minikube",`+
 		`"expose":{"apiserver":{"address":"kubernetes.default.svc:443"}},`+
 		`"mounts":[{"host":%q,"container":%q,"readonly":true}]}`, mountDir, minikubeMountPath))
@@ -497,19 +522,17 @@ func TestMinikubeOnPodman(t *testing.T) {
 	t.Cleanup(func() {
 		assert.NoError(t, down())
 		// minikube can leave named volumes behind after a partial Podman start.
-		for _, name := range []string{env.Project + "-cluster"} {
-			_, inspectErr := client.Inspect(context.WithoutCancel(t.Context()), name)
-			assert.ErrorIs(t, inspectErr, container.ErrNotFound, "Down must remove partial-start node %s", name)
-			assert.NoError(t, client.Remove(context.WithoutCancel(t.Context()), name))
-			removePodmanVolume(t, name)
-		}
-		assert.False(t, podmanHas(t, "network", env.Project+"-cluster"), "Down must remove the network that Create made")
+		_, inspectErr := client.Inspect(context.WithoutCancel(t.Context()), name)
+		assert.ErrorIs(t, inspectErr, container.ErrNotFound, "Down must remove partial-start node %s", name)
+		assert.NoError(t, client.Remove(context.WithoutCancel(t.Context()), name))
+		removePodmanVolume(t, name)
+		assert.False(t, podmanHas(t, "network", name), "Down must remove the network that Create made")
 	})
 
 	res, err := upLogged(t, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with})
 	require.NoError(t, err, "Up under podman")
 
-	name := res.Outputs["name"].Reveal()
+	require.Equal(t, name, res.Outputs["name"].Reveal())
 	kubeconfig := res.Outputs["kubeconfig"].Reveal()
 	nodes := strings.Split(res.Outputs["nodes"].Reveal(), ",")
 	require.Equal(t, []string{name}, nodes, "the control plane alone")
@@ -576,17 +599,15 @@ func TestMinikubeOnPodman(t *testing.T) {
 	require.NoError(t, err, "stop node %s: %s", name, stopped)
 
 	out := &capture{}
-	_, err = typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with}, out)
-	require.ErrorIs(t, err, ErrStoppedNodes)
-	assert.Contains(t, err.Error(), fmt.Sprintf("cluster %q", name))
-	assert.Contains(t, err.Error(), "stopped nodes: "+name)
-	assert.Contains(t, err.Error(), "start the cluster again or run kevin teardown and run again")
+	_, err = typed(Step{}).Up(t.Context(), &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with, Ownership: res.Ownership}, out)
+	require.NoError(t, err, "a stopped cluster must be replaced")
+	assert.Contains(t, strings.Join(out.stdout, "\n"), fmt.Sprintf("replacing cluster %s: it has stopped nodes: %s", name, name))
 	assert.NotContains(t, strings.Join(out.stdout, "\n"), "reusing cluster")
 
-	kept, err := client.Inspect(t.Context(), name)
+	replaced, err := client.Inspect(t.Context(), name)
 	require.NoError(t, err)
-	assert.Equal(t, info.ID, kept.ID, "the refusal must not recreate the node")
-	assert.False(t, kept.Running, "the refusal must leave the node stopped")
+	assert.NotEqual(t, info.ID, replaced.ID, "the replacement must recreate the node")
+	assert.True(t, replaced.Running)
 
 	require.NoError(t, down(), "Down under podman")
 	for _, node := range nodes {
@@ -598,6 +619,66 @@ func TestMinikubeOnPodman(t *testing.T) {
 	for _, node := range nodes {
 		assert.NotContains(t, left, node, "minikube containers survived Down")
 	}
+}
+
+// TestMinikubeEnsureOnPodman proves that Ensure keeps the node and data of a
+// setup cluster on podman, replaces it when the settings change or the record
+// is lost, and that a setup Down with no record removes the cluster. The
+// cluster has no workers, which a rootless podman refuses.
+//
+// Tier: integration.
+func TestMinikubeEnsureOnPodman(t *testing.T) {
+	requireMinikube(t)
+	client := podman.Client{}
+	if err := client.Available(t.Context()); err != nil {
+		t.Skip("podman is unavailable:", err)
+	}
+	relaytest.UseDevImage(t, plugin.EnginePodman)
+
+	t.Setenv(statedir.UserStateDirEnv, t.TempDir())
+	t.Setenv(statedir.ProjectStateDirEnv, t.TempDir())
+	project := integrationProject("minikube-podman-ensure")
+	m := ca.NewManager("cwd", "", project, ca.Options{})
+	_, err := m.LoadOrGenerateRoot()
+	require.NoError(t, err)
+	intermediate, err := m.LoadOrGenerateIntermediate()
+	require.NoError(t, err)
+
+	network := "kevin-" + project
+	t.Cleanup(func() { assert.NoError(t, client.NetworkRemove(context.WithoutCancel(t.Context()), network)) })
+	require.NoError(t, client.NetworkCreate(t.Context(), network, container.NetworkOptions{
+		Labels: map[string]string{container.LabelProject: project},
+	}))
+	r, err := relay.Start(t.Context(), client, relay.Options{
+		Project:   project,
+		Network:   network,
+		Domain:    minikubeDomain,
+		ProxyAddr: startKevinProxy(t, intermediate),
+		Image:     relay.Ref(""),
+		Authority: intermediate,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, r.Close())
+		assert.NoError(t, client.Remove(context.WithoutCancel(t.Context()), "kevin-"+project+"-relay"))
+	})
+
+	env := plugin.Env{
+		Project: project, Workspace: t.TempDir(), Engine: plugin.EnginePodman, CAPath: statedir.ForUser().RootCert(),
+		Network: network, Domain: minikubeDomain, Relay: r.Addr(),
+		ProxyEnv: kevinProxyEnv(r.ProxyEndpoint(), network),
+	}
+	name := clusterName(config{}, project, plugin.ScopeSetup, "keep")
+	// minikube can leave the volume of a node behind after a partial start.
+	t.Cleanup(func() { removePodmanVolume(t, name) })
+	c := newSetupCluster(t, client, env, "keep", `{"driver":"minikube","coredns":false,"minikube":{"memory":"2g"}}`)
+	c.createAndReuse(t)
+	c.replacesChange(t, `{"driver":"minikube","coredns":false,"minikube":{"memory":"3g"}}`)
+	c.replacesWithoutRecord(t)
+	c.owned = nil
+	c.downRemoves(t)
+	assert.False(t, podmanHas(t, "volume", name), "Down must remove the volume of the node")
+	assert.False(t, podmanHas(t, "network", name), "Down must remove the network that Create made")
 }
 
 func removeDockerVolume(t *testing.T, name string) {
@@ -640,8 +721,8 @@ func TestMinikubeRefusesWorkersOnRootlessPodman(t *testing.T) {
 		t.Skip("podman is rootful")
 	}
 
-	env := plugin.Env{Project: integrationProject("minikube-workers"), Workspace: t.TempDir(), Engine: plugin.EnginePodman}
-	name := env.Project + "-" + minikubeStepName
+	env := plugin.Env{Project: integrationProject("minikube-workers"), Scope: plugin.ScopeEnv, Workspace: t.TempDir(), Engine: plugin.EnginePodman}
+	name := clusterName(config{}, env.Project, env.Scope, minikubeStepName)
 	with := withDefaults(t, `{"driver":"minikube","workers":{"worker":{}}}`)
 	// A refusal leaves nothing to remove. This is for the run in which it
 	// stops refusing and a cluster starts.
@@ -667,7 +748,7 @@ func TestMinikubeDownIsIdempotent(t *testing.T) {
 
 	req := &plugin.DownRequest{
 		Step:   "never-created",
-		Env:    plugin.Env{Project: integrationProject("minikube-idempotent"), Workspace: t.TempDir()},
+		Env:    plugin.Env{Project: integrationProject("minikube-idempotent"), Scope: plugin.ScopeEnv, Workspace: t.TempDir()},
 		Config: withDefaults(t, `{"driver":"minikube"}`),
 	}
 	require.NoError(t, typed(Step{}).Down(t.Context(), req, &capture{}))
@@ -689,14 +770,14 @@ func TestMinikubeRetainKeepsAFailedCluster(t *testing.T) {
 		{name: "no retain removes the nodes", retain: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := plugin.Env{Project: integrationProject(fmt.Sprintf("minikube-retain-%t", tc.retain)), Workspace: t.TempDir()}
+			env := plugin.Env{Project: integrationProject(fmt.Sprintf("minikube-retain-%t", tc.retain)), Scope: plugin.ScopeEnv, Workspace: t.TempDir()}
 			with := withDefaults(t, fmt.Sprintf(`{"driver":"minikube","workers":{"worker":{}},"retain":%t,"coredns":false,"trust_ca":false}`, tc.retain))
 			t.Cleanup(func() {
 				assert.NoError(t, typed(Step{}).Down(context.WithoutCancel(t.Context()),
 					&plugin.DownRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{}))
 			})
 
-			drv, err := newMinikubeDriver(config{}, plugin.Env{}, env.Project+"-"+minikubeStepName, "", dockerClient)
+			drv, err := newMinikubeDriver(config{}, plugin.Env{}, clusterName(config{}, env.Project, env.Scope, minikubeStepName), "", dockerClient)
 			require.NoError(t, err)
 
 			// Cancel the start as soon as the control plane exists. Starting two
@@ -716,6 +797,7 @@ func TestMinikubeRetainKeepsAFailedCluster(t *testing.T) {
 
 			_, err = typed(Step{}).Up(ctx, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{})
 			require.Error(t, err, "a start cancelled once the control plane exists must fail")
+			require.ErrorIs(t, ctx.Err(), context.Canceled, "the control plane %s must have existed", drv.name)
 
 			nodes, err := drv.Nodes(context.WithoutCancel(t.Context()))
 			require.NoError(t, err)
@@ -739,10 +821,17 @@ func TestMinikubeDownAfterFailedStartOnPodman(t *testing.T) {
 		t.Skip("podman is unavailable:", err)
 	}
 
-	env := plugin.Env{Project: integrationProject("minikube-podman-failed"), Workspace: t.TempDir(), Engine: plugin.EnginePodman}
-	with := withDefaults(t, `{"driver":"minikube","workers":{"worker":{}},"coredns":false,"trust_ca":false}`)
-	name := env.Project + "-" + minikubeStepName
-	owned := []string{name, name + "-m02"}
+	rootless, err := client.Rootless(t.Context())
+	require.NoError(t, err)
+
+	env := plugin.Env{Project: integrationProject("minikube-podman-failed"), Scope: plugin.ScopeEnv, Workspace: t.TempDir(), Engine: plugin.EnginePodman}
+	name := clusterName(config{}, env.Project, env.Scope, minikubeStepName)
+	workers, owned := `{"worker":{}}`, []string{name, name + "-m02"}
+	// A rootless podman refuses workers before it creates any node.
+	if rootless {
+		workers, owned = `{}`, []string{name}
+	}
+	with := withDefaults(t, fmt.Sprintf(`{"driver":"minikube","workers":%s,"coredns":false,"trust_ca":false}`, workers))
 
 	// Remove what a failing Down leaves, so that the test does not leak it.
 	t.Cleanup(func() {
@@ -771,6 +860,7 @@ func TestMinikubeDownAfterFailedStartOnPodman(t *testing.T) {
 
 	_, err = typed(Step{}).Up(ctx, &plugin.UpRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{})
 	require.Error(t, err, "a start cancelled once the control plane exists must fail")
+	require.ErrorIs(t, ctx.Err(), context.Canceled, "the control plane %s must have existed", name)
 
 	require.NoError(t, typed(Step{}).Down(context.WithoutCancel(t.Context()),
 		&plugin.DownRequest{Step: minikubeStepName, Env: env, Config: with}, &capture{}))
@@ -826,6 +916,7 @@ func startProjectFixture(t *testing.T, project string, intermediate *ca.CA) plug
 
 	return plugin.Env{
 		Project:   project,
+		Scope:     plugin.ScopeEnv,
 		Workspace: t.TempDir(),
 		Network:   network,
 		CAPath:    statedir.ForUser().RootCert(),

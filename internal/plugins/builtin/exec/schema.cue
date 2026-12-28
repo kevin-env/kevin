@@ -3,6 +3,12 @@
 	// stdout, with surrounding whitespace removed, is the "stdout" output.
 	up: #Exec
 
+	// check tells a persistent step whether its effect exists. Exit 0 means
+	// it exists, and up does not run again. Exit 1 means it does not, and up
+	// runs. Any other exit is an error and up does not run. A step in setup
+	// needs a check. A step in env does not use it.
+	check?: #Exec
+
 	// down runs on teardown. Unset, teardown runs nothing.
 	down?: #Exec
 

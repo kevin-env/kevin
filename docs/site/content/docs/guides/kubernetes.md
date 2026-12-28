@@ -27,7 +27,7 @@ env: cluster: {
 
 `egress` lists the registries that the nodes pull images from when `proxy.egress.deny` is `true`. Pods and containers in the environment reach each other by name.
 
-To keep the cluster between runs, put the step in `setup` instead of `env` and start it with `kevin setup`.
+To keep the cluster between runs, put the step in `setup` instead of `env`. `kevin run` creates it, reuses it on later runs, and keeps it on exit. Remove it with `kevin teardown`.
 
 ## Use `kubectl` from the host
 
@@ -35,7 +35,7 @@ The step's `kubeconfig` output is the path of its kubeconfig file. For the examp
 
 ```sh
 kevin -C examples/kind run
-KUBECONFIG=examples/kind/.kevin/kubeconfig/kind-example-cluster kubectl get nodes
+KUBECONFIG=examples/kind/.kevin/kubeconfig/kind-example-env-cluster kubectl get nodes
 ```
 
 To avoid typing the path, add a command:
