@@ -38,11 +38,13 @@ summary	an example plugin that prints a message
 homepage	https://kevin-env.dev
 maintainer	Justen Walker
 repo	kevin-env (https://github.com/kevin-env/kevin-plugin-index)
-version	0.1.0 (latest)
+version	0.3.0 (latest)
+version	0.2.0
+version	0.1.0
 
 plugins: {
 	echo: {
-		oci: "ghcr.io/kevin-env/kevin/plugin-echo:0.1.0"
+		oci: "ghcr.io/kevin-env/kevin/plugin-echo:0.3.0"
 		signing: {
 			scheme: "minisign"
 		}
@@ -60,7 +62,7 @@ kevin plugin index install echo
 
 ```
 trusted	65a4ca28b7921128
-installed	echo	0.1.0
+installed	echo	0.3.0
 ```
 
 `install` does two things:
@@ -68,7 +70,7 @@ installed	echo	0.1.0
 1. Adds the signers that the plugin's index entry declares to your trust store.
 2. Adds the `plugins:` entry to your environment file.
 
-To install an older release, add `--version 0.1.0`. The version must match exactly. To review the signer before you trust it, add `--no-trust`, then trust it yourself (see below).
+To install a specific release, add `--version <version>`. The version must match exactly. To review the signer before you trust it, add `--no-trust`, then trust it yourself (see below).
 
 `install` fails if the environment file already declares a plugin with that name, or if the file is package-mode CUE. In those cases, copy the entry from `kevin plugin index show` into the file yourself.
 
