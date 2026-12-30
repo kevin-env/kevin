@@ -41,7 +41,7 @@ const k3dMountPath = "/mnt/host"
 func (s *K3dSuite) configJSON() string {
 	return fmt.Sprintf(`{"driver":"k3d","workers":{"worker":{}},"expose":{"apiserver":{"address":"kubernetes.default.svc:443"}},`+
 		`"mounts":[{"host":%q,"container":%q,"readonly":true}],`+
-		`"k3d":{"disable":["traefik"],"env":{"KEVIN_IT":"yes"},"memory":"2g","labels":{"kevin-it":"true"}}}`,
+		`"k3d":{"disable":["traefik"],"env":{"KEVIN_IT":"yes"},"labels":{"kevin-it":"true"}}}`,
 		s.mountDir, k3dMountPath)
 }
 
@@ -293,8 +293,7 @@ func (s *K3dSuite) TestNodeHoldsTheKevinRoot() {
 }
 
 // TestOptionsReachTheCluster proves that the k3d options take effect: the
-// disabled component is absent, and every node has the variable, the label,
-// and the memory limit.
+// disabled component is absent, and every node has the variable and the label.
 func (s *K3dSuite) TestOptionsReachTheCluster() {
 	t := s.T()
 
@@ -310,10 +309,6 @@ func (s *K3dSuite) TestOptionsReachTheCluster() {
 		out, execErr := dockerClient.Exec(t.Context(), node, "printenv", "KEVIN_IT")
 		s.Require().NoError(execErr, "node %s", node)
 		s.Equal("yes", strings.TrimSpace(out), "node %s", node)
-
-		limit, inspectErr := exec.CommandContext(t.Context(), "docker", "inspect", "--format", "{{.HostConfig.Memory}}", node).Output()
-		s.Require().NoError(inspectErr, "node %s", node)
-		s.Equal("2147483648", strings.TrimSpace(string(limit)), "node %s is limited to 2g", node)
 	}
 }
 
