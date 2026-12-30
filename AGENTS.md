@@ -56,8 +56,8 @@ go generate -C ./build -tags gnob .            # bootstrap, once
 
 `generate` regenerates `protos/pb` (buf), the templ components, and each
 builtin plugin's reference doc page from its `schema.cue`. `test` runs
-`go test -race -cover ./...`; `integration` runs `go test -tags
-integration ./...` and needs Docker.
+`go test -race -cover ./...`; `integration` runs the `integration`-tagged
+tests and needs Docker.
 
 Tool versions (buf, templ, golangci-lint, gofumpt, gci, protoc plugins,
 goreleaser) are pinned in `tools.mod`/`tools.sum` via Go's tool directive,
@@ -136,7 +136,9 @@ leaves no tag or GitHub release on GitHub.
   `internal/plugins/builtin/kubernetes`, `internal/plugins/builtin/container`, `internal/relay`,
   `internal/engine`, `internal/container/docker`, `internal/container/podman`) and generally require Docker (the k3d and minikube
   driver suites also need a real `k3d` or `minikube` binary on `PATH`). Run with
-  `go test -tags integration ./...`.
+  `./build/gnob integration`, which runs one package at a time with a
+  90-minute timeout. A plain `go test` stops at its 10-minute default, so add
+  `-timeout 90m` when you run a suite by hand.
 - Try a real environment end-to-end:
   ```sh
   ./build/gnob build
