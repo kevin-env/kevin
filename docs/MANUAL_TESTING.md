@@ -240,13 +240,14 @@ kevin -C examples/setup-env run
 ```
 
 - [ ] The run reaches `app ready`, and `app`'s log line shows the DSN that
-      `setup.db` reports.
-- [ ] `Ctrl-C` removes `app` and leaves `setup.db`. `kevin -C examples/setup-env
-      status` shows `setup.db` ready, and a second `run` brings `app` up again
-      without removing `setup.db`. The echo step has no reuse path, so its
-      message prints again.
+      `setup.db` reports. The console masks `app`'s `message` input, since
+      `DSN` is in `export_sensitive`.
+- [ ] `Ctrl-C` removes `app` and leaves `setup.db`, and a second `run` brings
+      `app` up again without removing `setup.db`. The echo step has no reuse
+      path, so its message prints again.
 - [ ] `kevin -C examples/setup-env teardown` removes `setup.db`, and a second
-      `teardown` is a no-op that exits 0.
+      `teardown` exits 0. It reports `removed` again, since `teardown` runs
+      removal for every declared `setup` step, present or not.
 
 A project where a `setup` step and an `env` step share a name:
 
