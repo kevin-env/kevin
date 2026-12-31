@@ -146,11 +146,13 @@ func CreateArgs(spec CreateSpec) []string {
 // stderr as it runs. A cluster that does not exist is not an error. env names
 // extra variables (DOCKER_HOST, ...) set for the k3d process only.
 func (c *Client) Delete(ctx context.Context, name string, env map[string]string, stderr io.Writer) error {
-	nodes, err := c.GetNodes(ctx, name, env)
+	clusters, err := c.list(ctx, env)
 	if err != nil {
 		return err
 	}
-	if len(nodes) == 0 {
+	// A cluster whose servers and agents are gone still has its load balancer,
+	// which holds the network, so GetNodes cannot answer this.
+	if !slices.ContainsFunc(clusters, func(cl listedCluster) bool { return cl.Name == name }) {
 		return nil
 	}
 	if err := c.runStreamed(ctx, io.Discard, stderr, envWith(env), "cluster", "delete", name); err != nil {
@@ -170,24 +172,39 @@ const (
 // does not exist reports (nil, nil), not an error. env names extra variables
 // (DOCKER_HOST, ...) set for the k3d process only.
 func (c *Client) GetNodes(ctx context.Context, name string, env map[string]string) ([]string, error) {
+	clusters, err := c.list(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	return nodeNames(clusters, name), nil
+}
+
+// listedCluster is one entry of k3d cluster list.
+type listedCluster struct {
+	Name  string `json:"name"`
+	Nodes []struct {
+		Name string `json:"name"`
+		Role string `json:"role"`
+	} `json:"nodes"`
+}
+
+func (c *Client) list(ctx context.Context, env map[string]string) ([]listedCluster, error) {
 	out, err := c.runBuffered(ctx, envWith(env), "cluster", "list", "-o", "json")
 	if err != nil {
 		return nil, fmt.Errorf("k3d: cluster list: %w", err)
 	}
-	return parseNodes(out, name)
+	return parseList(out)
 }
 
-func parseNodes(out, name string) ([]string, error) {
-	var clusters []struct {
-		Name  string `json:"name"`
-		Nodes []struct {
-			Name string `json:"name"`
-			Role string `json:"role"`
-		} `json:"nodes"`
-	}
+func parseList(out string) ([]listedCluster, error) {
+	var clusters []listedCluster
 	if err := json.Unmarshal([]byte(out), &clusters); err != nil {
 		return nil, fmt.Errorf("k3d: parse cluster list: %w", err)
 	}
+	return clusters, nil
+}
+
+func nodeNames(clusters []listedCluster, name string) []string {
 	var servers, agents []string
 	for _, cluster := range clusters {
 		if cluster.Name != name {
@@ -204,7 +221,7 @@ func parseNodes(out, name string) ([]string, error) {
 	}
 	slices.Sort(servers)
 	slices.Sort(agents)
-	return append(servers, agents...), nil
+	return append(servers, agents...)
 }
 
 // KubeconfigWrite runs k3d kubeconfig write, saving cluster name's

@@ -135,7 +135,7 @@ For each `expose` entry:
 
 ## Behavior
 
-- In `env` and in `setup`, the step reuses an existing cluster when kevin's record shows that it was created from the same settings and proxy address, and its nodes are the declared number and all running. Otherwise it deletes the cluster and creates it again: changed settings, no record, an unfinished creation, a different node count, or a stopped node. This holds for a cluster with a pinned `name` too, whoever created it.
+- In `env` and in `setup`, the step reuses an existing cluster when kevin's record shows that it was created from the same settings and proxy address, and its nodes are the declared number and all running. Otherwise it deletes the cluster and creates it again: changed settings, no record, an unfinished creation, a different node count, or a stopped node. When the record names a cluster that has no nodes, the step removes what is left of it before it creates the cluster. This holds for a cluster with a pinned `name` too, whoever created it.
 - The step removes whatever cluster has its name on teardown, in `env` and in `setup`.
 - The step supports export: a command, the MCP `export_step` tool, or `kevin teardown` can read `name`, `kubeconfig`, `context`, and `relay_addr`.
 - Each node is a container that [`builtin:fault`]({{< relref "/docs/reference/steps/fault" >}}) can target by its `workers` key, or by `control-plane` for the control-plane node.

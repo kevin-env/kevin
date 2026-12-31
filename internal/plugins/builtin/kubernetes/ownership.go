@@ -47,14 +47,6 @@ func (c clusterRef) recorded() bool {
 	return slices.ContainsFunc(c.Held, func(e plugin.Ownership) bool { return e.Key == c.Key })
 }
 
-// unfinished reports whether the record says that a creation of the cluster
-// began and did not finish.
-func (c clusterRef) unfinished() bool {
-	return slices.ContainsFunc(c.Held, func(e plugin.Ownership) bool {
-		return e.Key == c.Key && e.State == plugin.OwnershipStateCreating
-	})
-}
-
 // recollection is what the record says about the live nodes of a cluster. The
 // zero value says nothing.
 type recollection struct {

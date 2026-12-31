@@ -449,6 +449,38 @@ func TestK3dOnPodman(t *testing.T) {
 	}
 }
 
+// TestK3dRecoversFromALoneLoadBalancer proves that Ensure and Down succeed
+// after every server and agent node was removed outside kevin, which leaves the
+// load balancer on the cluster network.
+//
+// Tier: integration.
+func TestK3dRecoversFromALoneLoadBalancer(t *testing.T) {
+	requireDocker(t)
+	requireK3d(t)
+
+	env := plugin.Env{Project: integrationProject("k3dlb"), Workspace: t.TempDir(), Engine: plugin.EngineDocker}
+	c := newSetupCluster(t, dockerClient, env, "c", `{"driver":"k3d","coredns":false,"trust_ca":false}`)
+	removeNodes := func() {
+		for _, node := range c.nodes(t) {
+			require.NoError(t, dockerClient.Remove(t.Context(), node))
+		}
+		require.Empty(t, c.nodes(t))
+	}
+
+	_, err := c.ensure(t, c.with)
+	require.NoError(t, err)
+
+	removeNodes()
+	_, err = c.ensure(t, c.with)
+	require.NoError(t, err, "Ensure must replace what is left")
+
+	removeNodes()
+	c.ids = nil
+	c.downRemoves(t)
+	_, err = dockerClient.NetworkGateway(t.Context(), "kevin-k3d-"+c.name)
+	require.ErrorIs(t, err, container.ErrNotFound, "Down must remove the network that Create made")
+}
+
 func TestK3dDownIsIdempotent(t *testing.T) {
 	requireDocker(t)
 	requireK3d(t)

@@ -191,14 +191,14 @@ func reuseOrCreateCluster(ctx context.Context, rt container.Containers, drv driv
 		return acquired{}, fmt.Errorf("kubernetes: check for an existing cluster %q: %w", ref.Name, err)
 	}
 
-	// A creation that was killed can leave what the driver made before its first
-	// node, such as the k3d tools container or the minikube profile, which a
-	// listing of nodes does not show. Delete is idempotent, so run it whenever
-	// the record says that a creation did not finish.
-	if len(existingNodes) == 0 && ref.unfinished() {
-		out.Log("stdout", fmt.Sprintf("removing what an unfinished creation of cluster %s left", ref.Name))
+	// A creation that was killed, or nodes removed by hand, can leave what a
+	// listing of nodes does not show, such as the k3d load balancer or the
+	// minikube profile. Delete is idempotent, so run it whenever the record
+	// names the cluster.
+	if len(existingNodes) == 0 && ref.recorded() {
+		out.Log("stdout", "removing any leftovers of cluster "+ref.Name)
 		if err = drv.Delete(ctx, out); err != nil {
-			return acquired{}, fmt.Errorf("kubernetes: remove what the unfinished creation of %q left: %w", ref.Name, err)
+			return acquired{}, fmt.Errorf("kubernetes: remove what is left of %q: %w", ref.Name, err)
 		}
 	}
 

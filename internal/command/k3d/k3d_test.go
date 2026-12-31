@@ -105,6 +105,14 @@ func TestCreateArgs(t *testing.T) {
 }
 
 func TestParseNodes(t *testing.T) {
+	parseNodes := func(out, name string) ([]string, error) {
+		clusters, err := parseList(out)
+		if err != nil {
+			return nil, err
+		}
+		return nodeNames(clusters, name), nil
+	}
+
 	const out = `[
 	  {"name":"other","nodes":[{"name":"k3d-other-server-0","role":"server"}]},
 	  {"name":"demo","nodes":[
@@ -180,6 +188,14 @@ func TestClient(t *testing.T) {
 	t.Run("Delete removes a cluster that exists", func(t *testing.T) {
 		var got [][]string
 		c := run(t, []string{list, ""}, nil, func(cmd *exec.Cmd) { got = append(got, cmd.Args) })
+		require.NoError(t, c.Delete(t.Context(), "demo", nil, io.Discard))
+		assert.Equal(t, []string{"k3d", "cluster", "delete", "demo"}, got[1])
+	})
+
+	t.Run("Delete removes a cluster with only its load balancer left", func(t *testing.T) {
+		const lbOnly = `[{"name":"demo","nodes":[{"name":"k3d-demo-serverlb","role":"loadbalancer"}]}]`
+		var got [][]string
+		c := run(t, []string{lbOnly, ""}, nil, func(cmd *exec.Cmd) { got = append(got, cmd.Args) })
 		require.NoError(t, c.Delete(t.Context(), "demo", nil, io.Discard))
 		assert.Equal(t, []string{"k3d", "cluster", "delete", "demo"}, got[1])
 	})

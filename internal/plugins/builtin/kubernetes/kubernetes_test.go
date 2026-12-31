@@ -703,6 +703,35 @@ func TestReuseOrCreateClusterReplacement(t *testing.T) {
 		assert.Equal(t, []string{"delete", "create"}, calls)
 	})
 
+	t.Run("a recorded cluster that lost every node is cleaned up before the create", func(t *testing.T) {
+		var calls []string
+		drv := fakeDriver{
+			nodes:  func(context.Context) ([]string, error) { return nil, nil },
+			delete: func(context.Context) error { calls = append(calls, "delete"); return nil },
+			create: func(context.Context, createSpec) ([]string, error) {
+				calls = append(calls, "create")
+				return created, nil
+			},
+		}
+
+		_, err := reuseOrCreateCluster(t.Context(), nodeRuntime(nil), drv, testRef(madeFrom("fake", existing...)), createSpec{}, false, &capture{})
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"delete", "create"}, calls)
+	})
+
+	t.Run("a cluster with no node and no record is created without a delete", func(t *testing.T) {
+		drv := fakeDriver{
+			nodes:  func(context.Context) ([]string, error) { return nil, nil },
+			delete: func(context.Context) error { assert.Fail(t, "delete"); return nil },
+			create: func(context.Context, createSpec) ([]string, error) { return created, nil },
+		}
+
+		_, err := reuseOrCreateCluster(t.Context(), nodeRuntime(nil), drv, testRef(), createSpec{}, false, &capture{})
+
+		require.NoError(t, err)
+	})
+
 	t.Run("a failing cleanup of an unfinished creation is an error and creates nothing", func(t *testing.T) {
 		errDelete := errors.New("delete failed")
 		drv := fakeDriver{
