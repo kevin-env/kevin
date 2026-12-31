@@ -13,3 +13,6 @@ kinds:
   - label: Added
   - label: Changed
   - label: Fixed
+newlines:
+  endOfVersion: 1
+  afterChangelogVersion: 1

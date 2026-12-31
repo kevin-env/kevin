@@ -27,7 +27,8 @@ under Breaking.
 - `kevin rerun` names the step that is busy, as `setup.<name>` or `env.<name>`, and says when another rerun is running, instead of blaming the step you asked for.
 - The console step dialog no longer scrolls sideways for a long step name or shows a scrollbar of its own. The name wraps, the close button stays in view, and only the body scrolls in a short window.
 - The echo plugin example and the third-party plugins guide use plugin-echo 0.3.0, which works with this version of kevin. Before, following them failed because kevin refused the plugin as built for another protocol version.
-- When every node of a cluster was removed outside kevin, `run` and `setup` remove the leftovers and create the cluster again, and teardown removes them. Before, both failed for a k3d cluster, because its leftover load balancer kept the cluster network in use.## v0.2.0 (2026-11-30)
+- When every node of a cluster was removed outside kevin, `run` and `setup` remove the leftovers and create the cluster again, and teardown removes them. Before, both failed for a k3d cluster, because its leftover load balancer kept the cluster network in use.
+## v0.2.0 (2026-11-30)
 
 ### Added
 
@@ -65,7 +66,8 @@ under Breaking.
 - The relay starts on Podman when `KEVIN_RELAY_UDP_HOST_PORTS` is set. Before, Podman refused the relay's ports with `host and container port ranges have different lengths`.
 - `kevin plugin index install` keeps the file mode of `kevin.cue`. Before, it set the mode to 0600.
 - A struct or list element in a step's `with` block or a plugin's `config` block is checked against the plugin schema when the environment loads, even if every field in it is a `${...}` marker. Before, kevin reported a missing required field or an unknown field in it later, at run time, or not at all.
-- Reusing a stopped Kubernetes cluster reports the stopped nodes and how to recover. Before, reuse failed later with an unclear error.## v0.1.1 (2026-10-29)
+- Reusing a stopped Kubernetes cluster reports the stopped nodes and how to recover. Before, reuse failed later with an unclear error.
+## v0.1.1 (2026-10-29)
 
 ### Added
 
@@ -78,7 +80,8 @@ under Breaking.
 
 ### Fixed
 
-- The proxy logs a failed upstream request at debug level instead of writing it to stderr, where it corrupted the TUI.## v0.1.0 (2026-10-15)
+- The proxy logs a failed upstream request at debug level instead of writing it to stderr, where it corrupted the TUI.
+## v0.1.0 (2026-10-15)
 
 ### Changed
 
@@ -99,7 +102,8 @@ under Breaking.
 - KEVIN_PROJECT_STATE_DIR moves the environment's workspace, logs, run files, and extracted plugins, not just the CA files. The package cache, plugin index, and trust stores follow KEVIN_USER_STATE_DIR.
 - A plugin receives the scope of the step it acts on, including when kevin run or kevin do exports a step of the other scope.
 - A rerun replaces the proxy routes and egress hosts of its step, and a step that fails to come up or is removed leaves none behind.
-- A rerun, a failure or a removal releases the relay DNS names and extra listeners of an intercept route that the step no longer names.## v0.0.14 (2026-10-09)
+- A rerun, a failure or a removal releases the relay DNS names and extra listeners of an intercept route that the step no longer names.
+## v0.0.14 (2026-10-09)
 
 ### Added
 
@@ -120,7 +124,8 @@ under Breaking.
 - Started child processes are reaped.
 - A second interrupt forces quit, and shutdown is capped at 5 minutes.
 - A rerun of an unknown step is rejected.
-- Console: dependency arrows are drawn between group members.## v0.0.13 (2026-10-02)
+- Console: dependency arrows are drawn between group members.
+## v0.0.13 (2026-10-02)
 
 ### Added
 
@@ -140,6 +145,7 @@ under Breaking.
 - A step still in `Up` at cancellation now gets `Down` called.
 - k3d node addresses are kept out of the proxy.
 - The relay's DNS servers stop when the context ends before they start.
+
 ## v0.0.12 (2026-09-27)
 
 ### Breaking
@@ -159,6 +165,7 @@ under Breaking.
 ### Fixed
 
 - Console: dependency lines no longer double back on close steps.
+
 ## v0.0.11 (2026-09-21)
 
 ### Added
@@ -172,6 +179,7 @@ under Breaking.
 ### Fixed
 
 - The Docker network and relay are cleaned up when startup fails.
+
 ## v0.0.10 (2026-09-15)
 
 ### Added
@@ -187,6 +195,7 @@ under Breaking.
 ### Fixed
 
 - `kind` nodes are no longer dual-homed on kind's default network.
+
 ## v0.0.9 (2026-09-07)
 
 ### Added
@@ -199,6 +208,7 @@ under Breaking.
 
 - Console: a running step's progress bar updates in place.
 - Intercept and wildcard routes are not linked on their card.
+
 ## v0.0.8 (2026-09-05)
 
 ### Breaking
@@ -217,6 +227,7 @@ under Breaking.
 ### Fixed
 
 - A route claiming passthrough without TLS falls back to MITM.
+
 ## v0.0.7 (2026-09-04)
 
 ### Breaking
@@ -236,6 +247,7 @@ under Breaking.
 
 - Two relay routes no longer share one keep-alive connection.
 - A step's output is recorded when it completes, not after the whole walk.
+
 ## v0.0.6 (2026-09-04)
 
 ### Breaking
@@ -249,6 +261,7 @@ under Breaking.
 ### Fixed
 
 - `kind` cluster reuse accounts for the proxy address.
+
 ## v0.0.5 (2026-09-04)
 
 ### Breaking
@@ -261,6 +274,7 @@ under Breaking.
 - `kind`: `host_port` and resolved `extra_mounts.host_path`.
 - `exec` implements `Export`, so it can move to setup scope.
 - `project.dir` in the project CEL scope.
+
 ## v0.0.4 (2026-09-03)
 
 ### Breaking
@@ -281,6 +295,7 @@ under Breaking.
 
 - A `tls: true` upstream is verified by its real name against the kevin CA.
 - `kind` reuses a persistent cluster instead of recreating it on `Up`.
+
 ## v0.0.3 (2026-09-03)
 
 ### Added
@@ -294,6 +309,7 @@ under Breaking.
 ### Fixed
 
 - The `with` block is rendered before `Export`.
+
 ## v0.0.2 (2026-09-01)
 
 ### Breaking
@@ -310,6 +326,8 @@ under Breaking.
 ### Changed
 
 - Setup and env scopes coexist safely across process boundaries; `setup.<name>` needs resolve through `Export`.
+
 ## v0.0.1 (2026-08-29)
 
 Initial release.
+
