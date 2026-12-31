@@ -1,3 +1,0 @@
-kind: Fixed
-body: The console shows full step names. The step list and the log step list wrap long names, and Graph tab boxes wrap names onto two lines. Before, long names ended in an ellipsis.
-time: 2026-12-04T01:00:00.000000-05:00

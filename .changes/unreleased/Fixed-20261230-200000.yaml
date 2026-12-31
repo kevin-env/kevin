@@ -1,3 +1,0 @@
-kind: Fixed
-body: When every node of a cluster was removed outside kevin, `run` and `setup` remove the leftovers and create the cluster again, and teardown removes them. Before, both failed for a k3d cluster, because its leftover load balancer kept the cluster network in use.
-time: 2026-12-30T20:00:00.000000-05:00

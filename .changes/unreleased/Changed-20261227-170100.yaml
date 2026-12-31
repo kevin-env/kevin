@@ -1,3 +1,0 @@
-kind: Changed
-body: 'kevin run brings up the setup steps and the env steps in one graph, and keeps the setup steps when it exits. An env step that needs no setup step starts without waiting for setup. Setup steps need a step type that supports preserving resources, and kevin checks that, and the dependency graph, before it creates the network or any resource. `kevin teardown` removes the setup steps in reverse dependency order, then the relay and the project network. Before, kevin run only started env steps and read setup outputs from an earlier kevin setup.'
-time: 2026-12-27T17:01:00-05:00

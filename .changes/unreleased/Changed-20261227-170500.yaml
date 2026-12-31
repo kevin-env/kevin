@@ -1,3 +1,0 @@
-kind: Changed
-body: 'A failed step no longer stops steps that do not depend on it. Only the steps that need the failed step are skipped, and every failure is reported. After a rerun fails, a rerun of a step that depends on it is refused until the failed step succeeds. Before, the first failure canceled the steps still running, and the dependent step reran with outputs from before the failure.'
-time: 2026-12-27T17:05:00-05:00

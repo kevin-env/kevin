@@ -1,3 +1,0 @@
-kind: Changed
-body: 'Plugin authors: the plugin protocol is version 3. It adds an Ensure call, which brings a step up while keeping what already exists, and a read-only flag on tools. Implement plugin.Ensurer, or plugin.TypedEnsurer with plugin.Typed, and set ToolDef.ReadOnly on a tool that changes nothing. Configure receives an unspecified scope, since it applies to setup and env steps alike. kevin refuses a plugin built for protocol version 2.'
-time: 2026-12-27T17:04:00-05:00

@@ -1,3 +1,0 @@
-kind: Fixed
-body: 'The console step dialog no longer scrolls sideways for a long step name or shows a scrollbar of its own. The name wraps, the close button stays in view, and only the body scrolls in a short window.'
-time: 2026-12-27T17:09:00-05:00
